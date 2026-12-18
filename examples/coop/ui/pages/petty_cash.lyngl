@@ -1,0 +1,92 @@
+// examples/coop/ui/pages/petty_cash.lyngl — Petty Cash Imprest Fund
+module coop/pages
+
+// @Route("/petty-cash")
+
+// @Middleware("active_member")
+pub fn CoopPettyCash() {
+  Page.title("Petty Cash Imprest — BayaniCoop")
+  let data = context("coopData", call("coop_full_state"))
+  let msg = context("coopMsg", "")
+  context_set("pageTitle", "Petty Cash Imprest")
+  context_set("pageSub", "Track custodial balance, vouchers, liquidation, and replenishments")
+
+  let vCat = state("Office Supplies")
+  let vAmt = state(850)
+  let vDesc = state("")
+
+  fn fileVoucher() {
+    const res = submitPettyVoucher(vCat || "Operations", vDesc || "Expense", Number(vAmt || 0));
+    if (res && res.ok) vDesc = "";
+    data = coopState();
+    msg = (res && res.ok) ? ("Filed voucher " + res.voucherNo) : ((res && res.error) || "Failed.");
+  }
+
+  fn stepVoucher(vid, step, vno) {
+    const res = submitVoucherStep(Number(vid), step);
+    data = coopState();
+    msg = (res && res.ok) ? (step + " " + vno) : ((res && res.error) || "Failed.");
+  }
+
+  fn approveRepl(rpid, amt) {
+    const res = submitReplenish(Number(amt), "approve", Number(rpid));
+    data = coopState();
+    msg = (res && res.ok) ? "Replenishment approved." : ((res && res.error) || "Failed.");
+  }
+
+  return (
+    <div class="coop-page">
+      <div class="grid grid-3">
+        <div class="stat-card"><span class="stat-label">Imprest Ceiling</span><span class="stat-value">{fmtPhp(data.pettyCash && data.pettyCash.imprest_limit)}</span></div>
+        <div class="stat-card"><span class="stat-label">Cash on Hand</span><span class="stat-value">{fmtPhp(data.pettyCash && data.pettyCash.balance)}</span></div>
+        <div class="stat-card"><span class="stat-label">Vouchers Filed</span><span class="stat-value">{String((data.vouchers || []).length)}</span></div>
+      </div>
+
+      <div class="card">
+        <h2 class="card-title">File Petty Cash Voucher</h2>
+        <div class="form-grid" style="margin-top:10px;">
+          <div class="field"><label>Category</label><input type="text" value={vCat} onInput={e => vCat = e.target.value} /></div>
+          <div class="field"><label>Amount (₱)</label><input type="number" value={String(vAmt)} onInput={e => vAmt = e.target.value} /></div>
+          <div class="field full"><label>Description</label><input type="text" value={vDesc} onInput={e => vDesc = e.target.value} /></div>
+        </div>
+        <div style="margin-top:10px;">
+          <button type="button" class="btn btn-primary btn-sm" onClick={fileVoucher}>Create Voucher</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2 class="card-title">Petty Cash Vouchers &amp; Replenishments</h2>
+        <div class="table-wrap" style="margin-top:10px;">
+          <table>
+            <thead><tr><th>Voucher #</th><th>Requester</th><th>Description</th><th class="num">Amount</th><th>Status</th><th>Action</th></tr></thead>
+            <tbody>
+              {(data.vouchers || []).map(v => (
+                <tr key={"vc-" + v.id}>
+                  <td class="mono">{v.voucher_no}</td>
+                  <td>{v.requester_name}</td>
+                  <td>{v.description}</td>
+                  <td class="num">{fmtPhp(v.amount)}</td>
+                  <td><span class="badge badge-info">{v.status}</span></td>
+                  <td>
+                    {v.status === "requested" ? <button type="button" class="btn btn-primary btn-sm" onClick={() => stepVoucher(v.id, "disbursed", v.voucher_no)}>Disburse</button> : (v.status === "disbursed" ? <button type="button" class="btn btn-sm" onClick={() => stepVoucher(v.id, "liquidated", v.voucher_no)}>Liquidate</button> : null)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        {(data.replenishments || []).length ? (
+          <div style="margin-top:14px;">
+            <h3 style="margin:0 0 8px;font-size:0.9rem;">Replenishment Requests</h3>
+            {(data.replenishments || []).map(rp => (
+              <div key={"rp-" + rp.id} class="row-actions" style="margin-bottom:6px;align-items:center;">
+                <span>{rp.requester_name + " requested " + fmtPhp(rp.amount) + " (" + rp.status + ")"}</span>
+                {rp.status === "pending" ? <button type="button" class="btn btn-primary btn-sm" onClick={() => approveRepl(rp.id, rp.amount)}>Approve Replenishment</button> : null}
+              </div>
+            ))}
+          </div>
+        ) : null}
+      </div>
+    </div>
+  )
+}

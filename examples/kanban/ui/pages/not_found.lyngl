@@ -1,0 +1,17 @@
+// examples/kanban/ui/pages/not_found.lyngl — SprintFlow Static 0-Byte JS 404 Page
+module kanban/pages
+
+pub fn KanbanNotFound() {
+  Page.title("404 Not Found — SprintFlow")
+  let reqPath = prop(Page.path())
+
+  return (
+    <div class="page">
+      <div class="panel" style="max-width:520px;margin:48px auto;text-align:center;padding:32px">
+        <h1>404 · Board Not Found</h1>
+        <p class="muted" style="margin:12px 0 20px">There is no page at <code>{reqPath}</code>.</p>
+        <a class="btn btn-primary" href="/">Return to Kanban Board</a>
+      </div>
+    </div>
+  )
+}

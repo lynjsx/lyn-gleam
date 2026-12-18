@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+export LYN_FRAMEWORK_ROOT="$ROOT"
+
+if [ ! -f "$ROOT/build/dev/erlang/lyn_gleam/ebin/lyn_gleam.beam" ]; then
+  (cd "$ROOT" && gleam build >/dev/null)
+fi
+
+PA_ARGS=()
+for d in "$ROOT"/build/dev/erlang/*/ebin; do
+  if [ -d "$d" ]; then
+    PA_ARGS+=(-pa "$d")
+  fi
+done
+
+exec erl "${PA_ARGS[@]}" -noshell -eval 'lyn_gleam:main(), init:stop(0).' -extra "$@"

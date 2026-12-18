@@ -1,0 +1,138 @@
+// examples/roster/ui/pages/requests.lyngl — Shift Swaps & Time-Off Approvals
+module roster/pages
+
+pub fn RosterRequests() {
+  Page.title("Swaps & Time Off — ShiftGrid")
+  let toast = context("toast", "")
+  let data = live("approvals", call("roster_list_requests"), "list_requests")
+
+  let swapShiftId = state("")
+  let swapTargetId = state("")
+  let swapReason = state("")
+  let ptoStart = state("")
+  let ptoEnd = state("")
+  let ptoKind = state("pto")
+  let ptoReason = state("")
+
+  fn submitSwap() {
+    const res = create_swap_request(Number(swapShiftId || 0), swapTargetId || "", swapReason || "");
+    if (res && res.ok) {
+      swapReason = "";
+      data = list_requests();
+      toast = "Swap request submitted.";
+    } else {
+      toast = (res && res.error) || "Could not submit swap.";
+    }
+  }
+
+  fn decideSwap(id, dec) {
+    review_swap(Number(id), dec);
+    data = list_requests();
+    toast = "Swap " + dec + ".";
+  }
+
+  fn submitPto() {
+    const res = create_time_off(ptoStart || "", ptoEnd || ptoStart || "", ptoKind || "pto", ptoReason || "");
+    if (res && res.ok) {
+      ptoReason = "";
+      data = list_requests();
+      toast = "Time-off request submitted.";
+    } else {
+      toast = (res && res.error) || "Could not submit time off.";
+    }
+  }
+
+  fn decidePto(id, dec) {
+    review_time_off(Number(id), dec);
+    data = list_requests();
+    toast = "Time off " + dec + ".";
+  }
+
+  return (
+    <div class="page">
+      <header class="page-head">
+        <div>
+          <h1>Swaps &amp; Time Off</h1>
+          <p class="muted">Review pending shift swaps, PTO requests, or submit a new request</p>
+        </div>
+        <span class="pill pill-warn">{String((data && data.pendingCount) || 0) + " pending approvals"}</span>
+      </header>
+      <div class="two-col">
+        <section class="panel stack">
+          <h2>{"Shift Swap Requests (" + (data.swaps || []).length + ")"}</h2>
+          <div class="form-grid">
+            <label class="field">My Shift
+              <select value={String(swapShiftId || "")} onChange={e => swapShiftId = e.target.value}>
+                <option value="">Select shift...</option>
+                {(data.myShifts || []).map(sh => <option key={"ms-" + sh.id} value={String(sh.id)}>{sh.work_date + " " + sh.start_time + "–" + sh.end_time + " (" + sh.dept_code + ")"}</option>)}
+              </select>
+            </label>
+            <label class="field">Cover By
+              <select value={String(swapTargetId || "")} onChange={e => swapTargetId = e.target.value}>
+                <option value="">Any Qualified</option>
+                {(data.employees || []).map(emp => <option key={"se-" + emp.id} value={String(emp.id)}>{emp.name}</option>)}
+              </select>
+            </label>
+          </div>
+          <div class="row-gap">
+            <input type="text" style="flex:1;" placeholder="Reason for swap..." value={swapReason || ""} onInput={e => swapReason = e.target.value} />
+            <button type="button" class="btn btn-primary btn-sm" onClick={submitSwap}>Request Swap</button>
+          </div>
+          <div class="req-list">
+            {(data.swaps || []).map(r => (
+              <div key={"sw-" + r.id} class="req-card">
+                <div class="row-between">
+                  <strong>{r.requester_name + " → " + r.target_name}</strong>
+                  <span class={"pill pill-" + r.status}>{r.status}</span>
+                </div>
+                <div class="small muted">{r.work_date + " · " + r.start_time + "–" + r.end_time + " · " + r.dept_code}</div>
+                <p class="req-reason">{r.reason || "No note"}</p>
+                {(data.isManager && r.status === "pending") ? (
+                  <div class="row-gap">
+                    <button type="button" class="btn btn-primary btn-sm" onClick={() => decideSwap(r.id, "approved")}>Approve</button>
+                    <button type="button" class="btn btn-danger btn-sm" onClick={() => decideSwap(r.id, "rejected")}>Reject</button>
+                  </div>
+                ) : null}
+              </div>
+            ))}
+          </div>
+        </section>
+
+        <section class="panel stack">
+          <h2>{"Time Off Requests (" + (data.timeOff || []).length + ")"}</h2>
+          <div class="form-grid">
+            <label class="field">Start Date<input type="date" value={ptoStart || ""} onChange={e => ptoStart = e.target.value} /></label>
+            <label class="field">End Date<input type="date" value={ptoEnd || ""} onChange={e => ptoEnd = e.target.value} /></label>
+          </div>
+          <div class="row-gap">
+            <select value={ptoKind || "pto"} onChange={e => ptoKind = e.target.value}>
+              <option value="pto">PTO</option>
+              <option value="medical">Medical</option>
+              <option value="unpaid">Unpaid</option>
+            </select>
+            <input type="text" style="flex:1;" placeholder="Reason..." value={ptoReason || ""} onInput={e => ptoReason = e.target.value} />
+            <button type="button" class="btn btn-primary btn-sm" onClick={submitPto}>Submit PTO</button>
+          </div>
+          <div class="req-list">
+            {(data.timeOff || []).map(t => (
+              <div key={"pto-" + t.id} class="req-card">
+                <div class="row-between">
+                  <strong>{t.employee_name + " (" + String(t.kind || "").toUpperCase() + ")"}</strong>
+                  <span class={"pill pill-" + t.status}>{t.status}</span>
+                </div>
+                <div class="small muted">{t.start_date + " → " + t.end_date + " · " + t.dept_code}</div>
+                <p class="req-reason">{t.reason || "No note"}</p>
+                {(data.isManager && t.status === "pending") ? (
+                  <div class="row-gap">
+                    <button type="button" class="btn btn-primary btn-sm" onClick={() => decidePto(t.id, "approved")}>Approve</button>
+                    <button type="button" class="btn btn-danger btn-sm" onClick={() => decidePto(t.id, "rejected")}>Reject</button>
+                  </div>
+                ) : null}
+              </div>
+            ))}
+          </div>
+        </section>
+      </div>
+    </div>
+  )
+}

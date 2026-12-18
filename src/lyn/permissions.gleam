@@ -1,0 +1,134 @@
+//// Granular RBAC Permissions Engine (Roles, Groups, Wildcards, SSR Stripping & Client Meta).
+
+import gleam/list
+import gleam/string
+import lyn/auth
+import lyn/ffi
+import lyn/json.{type JVal, JNull}
+
+const active_key = "rbac_active"
+
+const roles_prefix = "rbac_role:"
+
+const user_roles_prefix = "rbac_urole:"
+
+const user_perms_prefix = "rbac_uperm:"
+
+const role_resolver_key = "rbac_role_resolver"
+
+pub fn reset() -> Nil {
+  ffi.kv_del(active_key)
+  ffi.kv_clear_prefix(roles_prefix)
+  ffi.kv_clear_prefix(user_roles_prefix)
+  ffi.kv_clear_prefix(user_perms_prefix)
+  ffi.kv_del(role_resolver_key)
+}
+
+pub fn is_active() -> Bool {
+  case ffi.kv_get(active_key) {
+    Ok(v) -> ffi.unsafe_coerce(v)
+    Error(_) -> False
+  }
+}
+
+pub fn define_role(role: String, perms: List(String)) -> Nil {
+  ffi.kv_put(active_key, True)
+  ffi.kv_put(roles_prefix <> role, perms)
+}
+
+pub fn assign_role(user_id: String, role: String) -> Nil {
+  ffi.kv_put(active_key, True)
+  let cur: List(String) = case ffi.kv_get(user_roles_prefix <> user_id) {
+    Ok(v) -> ffi.unsafe_coerce(v)
+    Error(_) -> []
+  }
+  case list.contains(cur, role) {
+    True -> Nil
+    False -> ffi.kv_put(user_roles_prefix <> user_id, [role, ..cur])
+  }
+}
+
+pub fn grant_user(user_id: String, perm: String) -> Nil {
+  ffi.kv_put(active_key, True)
+  let cur: List(String) = case ffi.kv_get(user_perms_prefix <> user_id) {
+    Ok(v) -> ffi.unsafe_coerce(v)
+    Error(_) -> []
+  }
+  case list.contains(cur, perm) {
+    True -> Nil
+    False -> ffi.kv_put(user_perms_prefix <> user_id, [perm, ..cur])
+  }
+}
+
+pub fn configure_role_resolver(resolver: fn(JVal) -> List(String)) -> Nil {
+  ffi.kv_put(active_key, True)
+  ffi.kv_put(role_resolver_key, resolver)
+}
+
+pub fn effective_permissions_for(u: JVal) -> List(String) {
+  case u == JNull {
+    True -> []
+    False -> {
+      let uid = json.get_str(u, "id", "")
+      let direct_roles: List(String) = case
+        ffi.kv_get(user_roles_prefix <> uid)
+      {
+        Ok(v) -> ffi.unsafe_coerce(v)
+        Error(_) -> []
+      }
+      let resolved_roles: List(String) = case ffi.kv_get(role_resolver_key) {
+        Ok(rv) -> {
+          let res_fn: fn(JVal) -> List(String) = ffi.unsafe_coerce(rv)
+          res_fn(u)
+        }
+        Error(_) ->
+          case json.get_str(u, "role", "") {
+            "" -> []
+            r -> [r]
+          }
+      }
+      let all_roles = list.unique(list.append(direct_roles, resolved_roles))
+      let role_perms =
+        list.flat_map(all_roles, fn(r) {
+          case ffi.kv_get(roles_prefix <> r) {
+            Ok(v) -> ffi.unsafe_coerce(v)
+            Error(_) -> []
+          }
+        })
+      let direct_perms: List(String) = case
+        ffi.kv_get(user_perms_prefix <> uid)
+      {
+        Ok(v) -> ffi.unsafe_coerce(v)
+        Error(_) -> []
+      }
+      list.unique(list.append(role_perms, direct_perms))
+    }
+  }
+}
+
+pub fn effective_permissions() -> List(String) {
+  effective_permissions_for(auth.user())
+}
+
+pub fn matches_perm(granted: String, required: String) -> Bool {
+  case granted == "*" || granted == required {
+    True -> True
+    False ->
+      case string.ends_with(granted, ".*") {
+        True -> {
+          let pfx = string.slice(granted, 0, string.length(granted) - 1)
+          string.starts_with(required, pfx)
+        }
+        False -> False
+      }
+  }
+}
+
+/// Without any roles configured, nobody has a permission.
+pub fn allowed_for(required: String, u: JVal) -> Bool {
+  list.any(effective_permissions_for(u), fn(g) { matches_perm(g, required) })
+}
+
+pub fn allowed(required: String) -> Bool {
+  allowed_for(required, auth.user())
+}

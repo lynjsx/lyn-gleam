@@ -1,0 +1,7 @@
+name = "coop_app"
+version = "1.0.0"
+description = "Lyn-Gleam BayaniCoop Member & Treasury Portal Showcase App"
+
+[dependencies]
+gleam_stdlib = ">= 0.44.0 and < 2.0.0"
+lyn_gleam = { path = "../.." }

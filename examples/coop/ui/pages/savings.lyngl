@@ -1,0 +1,98 @@
+// examples/coop/ui/pages/savings.lyngl — Savings & CBU Manager
+module coop/pages
+
+// @Middleware("active_member")
+pub fn CoopSavings() {
+  Page.title("Savings & CBU Manager — BayaniCoop")
+  let data = context("coopData", call("coop_full_state"))
+  let msg = context("coopMsg", "")
+  context_set("pageTitle", "Savings & CBU Manager")
+  context_set("pageSub", "Deposit, withdraw, transfer between accounts, and post patronage dividends")
+
+  let acct = state("regular_savings")
+  let amt = state(2500)
+  let fromAcct = state("regular_savings")
+  let toAcct = state("share_capital")
+  let trfAmt = state(1500)
+
+  fn doDeposit() {
+    const res = savingsDeposit(acct || "regular_savings", Number(amt || 0));
+    data = coopState();
+    msg = (res && res.ok) ? "Deposit posted successfully." : ((res && res.error) || "Deposit failed.");
+  }
+
+  fn doWithdraw() {
+    const res = savingsWithdraw(acct || "regular_savings", Number(amt || 0));
+    data = coopState();
+    msg = (res && res.ok) ? "Withdrawal completed." : ((res && res.error) || "Withdrawal failed.");
+  }
+
+  fn doTransfer() {
+    const res = savingsTransfer(fromAcct || "regular_savings", toAcct || "share_capital", Number(trfAmt || 0));
+    data = coopState();
+    msg = (res && res.ok) ? "Transfer completed." : ((res && res.error) || "Transfer failed.");
+  }
+
+  fn postDividends() {
+    const res = savingsPostDividends(6.5);
+    data = coopState();
+    msg = (res && res.ok) ? ("Posted 6.5% CBU dividends (" + fmtPhp(res.totalPosted) + ").") : ((res && res.error) || "Failed.");
+  }
+
+  return (
+    <div class="grid grid-2">
+      <div class="card">
+        <h2 class="card-title">Deposit / Withdraw</h2>
+        <div class="form-grid" style="margin-top:12px;">
+          <div class="field">
+            <label for="sav-acct">Account</label>
+            <select id="sav-acct" name="account" value={acct} onChange={e => acct = e.target.value}>
+              <option value="regular_savings">Regular Savings</option>
+              <option value="share_capital">Share Capital (CBU)</option>
+              <option value="time_deposit">Time Deposit</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="sav-amt">Amount (₱)</label>
+            <input id="sav-amt" name="amount" type="number" value={String(amt)} onInput={e => amt = e.target.value} />
+          </div>
+        </div>
+        <div class="row-actions" style="margin-top:12px;">
+          <button type="button" class="btn btn-primary" onClick={doDeposit}>Deposit</button>
+          <button type="button" class="btn" onClick={doWithdraw}>Withdraw</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2 class="card-title">Internal Transfer &amp; Dividends</h2>
+        <div class="form-grid" style="margin-top:12px;">
+          <div class="field">
+            <label for="trf-from">From</label>
+            <select id="trf-from" name="fromAccount" value={fromAcct} onChange={e => fromAcct = e.target.value}>
+              <option value="regular_savings">Regular Savings</option>
+              <option value="time_deposit">Time Deposit</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="trf-to">To</label>
+            <select id="trf-to" name="toAccount" value={toAcct} onChange={e => toAcct = e.target.value}>
+              <option value="share_capital">Share Capital (CBU)</option>
+              <option value="time_deposit">Time Deposit</option>
+              <option value="regular_savings">Regular Savings</option>
+            </select>
+          </div>
+          <div class="field full">
+            <label for="trf-amt">Transfer Amount (₱)</label>
+            <input id="trf-amt" name="transferAmount" type="number" value={String(trfAmt)} onInput={e => trfAmt = e.target.value} />
+          </div>
+        </div>
+        <div class="row-actions" style="margin-top:12px;">
+          <button type="button" class="btn btn-primary" onClick={doTransfer}>Transfer Funds</button>
+          {(data.member && (data.member.isEmployee || data.member.isDirector)) ? (
+            <button type="button" class="btn btn-accent" onClick={postDividends}>Post 6.5% CBU Dividends</button>
+          ) : null}
+        </div>
+      </div>
+    </div>
+  )
+}

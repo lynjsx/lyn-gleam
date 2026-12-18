@@ -1,0 +1,85 @@
+// examples/kanban/ui/pages/insights.lyngl — Insights, Exports & Vixie Cron
+module kanban/pages
+
+import kanban/components.{SizeCheck}
+
+pub fn KanbanInsights(project: String = "SFL") {
+  let user = call("kanban_current_user")
+  if is_null(user) {
+    Page.redirect("/login")
+  }
+
+  let code = upper(project)
+  Page.title("Insights & Cron — SprintFlow")
+  let toast = context("toast", "")
+  let data = state(call("kanban_load_insights", code))
+
+  fn exportCsv() {
+    const pid = Number((data && data.project && data.project.id) || 1);
+    try {
+      const r = dispatch_project_export(pid);
+      process_kanban_jobs(3);
+      toast = "Export job #" + (r && r.jobId) + " ready.";
+      if (r && r.jobId) navigate("/jobs/" + r.jobId);
+    } catch (err) {
+      toast = (err && err.message) || "Export failed.";
+    }
+  }
+
+  fn runCron() {
+    try {
+      const pc = (data && data.project && data.project.code) || "SFL";
+      trigger_scheduled_tasks();
+      data = load_insights(pc);
+      toast = "Triggered scheduled cron tasks.";
+    } catch (err) {
+      toast = (err && err.message) || "Cron trigger failed.";
+    }
+  }
+
+  return (
+    <div class="page">
+      <header class="page-head">
+        <div>
+          <h1>{"Insights, Exports & Cron · " + ((data.project && data.project.code) || "SFL")}</h1>
+          <p class="muted">Durable queue CSV exports, scheduled Vixie cron jobs, and workspace activity log</p>
+        </div>
+        <div class="head-actions">
+          <button type="button" class="btn btn-primary" onClick={exportCsv}>↓ Export Project CSV (Queue)</button>
+          <button type="button" class="btn btn-ghost" onClick={runCron}>⚡ Run Cron Now</button>
+        </div>
+      </header>
+
+      <section class="panel">
+        <h2 style={{ "margin-bottom": "10px" }}>Registered Cron Schedules</h2>
+        <div class="cron-list">
+          {(data.schedules || []).map((sc, i) => (
+            <div key={"sc-" + i} class="cron-row">
+              <div>
+                <strong>{sc.name}</strong>
+                <div class="muted small">{sc.description || ""}</div>
+              </div>
+              <code>{sc.expression}</code>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2 style={{ "margin-bottom": "10px" }}>Recent Workspace Activity</h2>
+        <div class="activity-list">
+          {(data.activities || []).map(a => (
+            <div key={"act-" + a.id} class="activity-row">
+              <div>
+                <strong>{a.actor_name || "System"}</strong>
+                {" · " + (a.summary || a.action || "")}
+              </div>
+              <span class="pill pill-subtle">{a.action || ""}</span>
+            </div>
+          ))}
+        </div>
+      </section>
+      <SizeCheck />
+    </div>
+  )
+}

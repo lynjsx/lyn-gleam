@@ -1,0 +1,65 @@
+// examples/kanban/ui/pages/login.lyngl — SprintFlow Sign In & Demo Personas
+module kanban/pages
+
+pub fn KanbanLogin() {
+  Page.title("Sign In — SprintFlow")
+  let email = state("maya@sprintflow.io")
+  let password = state("demo1234")
+  let err = state("")
+  let users = prop(call("kanban_demo_users"))
+
+  fn submitLogin(e) {
+    e.preventDefault();
+    err = "";
+    try {
+      const r = sign_in_user(email, password);
+      if (r && r.ok) {
+        navigate("/", { reload: true });
+      } else {
+        err = (r && r.error) || "Invalid email or password.";
+      }
+    } catch (ex) {
+      err = (ex && ex.message) || "Sign in failed.";
+    }
+  }
+
+  fn quickPick(uid) {
+    switch_user(Number(uid));
+    navigate("/", { reload: true });
+  }
+
+  return (
+    <div class="login-card panel">
+      <div class="brand" style={{ "margin-bottom": "18px" }}>
+        <div class="brand-mark">SF</div>
+        <div>
+          <div class="brand-name">SprintFlow</div>
+          <div class="brand-sub">Sign in to your workspace</div>
+        </div>
+      </div>
+      {err ? <div class="alert alert-danger" style={{ "margin-bottom": "12px" }}>{err}</div> : null}
+      <form class="stack" onSubmit={submitLogin}>
+        <label class="field">
+          <span>Email</span>
+          <input name="email" type="email" value={email} onInput={e => email = e.target.value} required="true" />
+        </label>
+        <label class="field">
+          <span>Password</span>
+          <input name="password" type="password" value={password} onInput={e => password = e.target.value} required="true" />
+        </label>
+        <button type="submit" class="btn btn-primary btn-block">Sign In</button>
+      </form>
+      <div class="demo-box">
+        <div class="muted small" style={{ "margin-bottom": "8px" }}>One-click demo personas (password: demo1234):</div>
+        <div class="demo-grid">
+          {(users || []).map(u => (
+            <button key={"du-" + u.id} type="button" class="persona-opt" onClick={() => quickPick(u.id)}>
+              <span>{u.name}</span>
+              <span class="pill pill-subtle">{u.role}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  )
+}

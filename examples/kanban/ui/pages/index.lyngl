@@ -1,0 +1,631 @@
+// examples/kanban/ui/pages/index.lyngl — SprintFlow Interactive Kanban Board
+module kanban/pages
+
+pub fn KanbanIndex(
+  project: String = "SFL",
+  priority: String = "ALL",
+  sprint: String = "ALL",
+  assignee: String = "0",
+  q: String = "",
+) {
+  let user = call("kanban_current_user")
+  if is_null(user) {
+    Page.redirect("/login")
+  }
+
+  let code = upper(project)
+  let initBoard = call("kanban_load_board", code)
+  let initMetrics = call("kanban_project_metrics", code)
+  Page.title(code + " Board — SprintFlow")
+
+  let toast = context("toast", "")
+  let board = live(["tasks", "columns", "sprints"], initBoard, "load_kanban_board", [code])
+  let metrics = state(initMetrics)
+
+  let priorityFilter = state(priority)
+  let sprintFilter = state(sprint)
+  let assigneeFilter = state(assignee)
+  let search = state(q)
+
+  let dragId = state(0)
+  let dropColId = state(0)
+  let dropBeforeId = state(0)
+  let quickColId = state(0)
+  let quickTitle = state("")
+
+  let drawerOpen = state(false)
+  let activeTask = state(null)
+  let dTitle = state("")
+  let dDesc = state("")
+  let dColId = state(0)
+  let dSprintId = state(0)
+  let dPrio = state("medium")
+  let dType = state("feature")
+  let dPts = state(3)
+  let dAssId = state(0)
+  let dDue = state("")
+  let dLabels = state("")
+  let newCheck = state("")
+  let newComment = state("")
+  let uploading = state(false)
+  let drawerErr = state("")
+
+  let colModalOpen = state(false)
+  let editColId = state(0)
+  let colName = state("")
+  let colColor = state("#6366f1")
+  let colWip = state(0)
+  let colErr = state("")
+
+  let canManageColumns = prop(allowed("board.manage_columns"))
+
+  fn syncUrl(pr, sp, ass, qv, rep) {
+    const params = [];
+    const pc = (board && board.project && board.project.code) || "SFL";
+    if (pc !== "SFL") params.push("project=" + encodeURIComponent(pc));
+    if (pr && pr !== "ALL") params.push("priority=" + encodeURIComponent(pr));
+    if (sp && sp !== "ALL") params.push("sprint=" + encodeURIComponent(sp));
+    if (ass && ass !== "0") params.push("assignee=" + encodeURIComponent(ass));
+    if (qv && qv.trim()) params.push("q=" + encodeURIComponent(qv.trim()));
+    const u = "/" + (params.length ? "?" + params.join("&") : "");
+    navigate(u, { shallow: true, replace: !!rep });
+  }
+
+  fn refreshBoard() {
+    const pc = (board && board.project && board.project.code) || "SFL";
+    board = load_kanban_board(pc);
+    metrics = get_project_metrics(pc);
+  }
+
+  fn executeMove(tid, targetColId, beforeTaskId) {
+    dragId = 0;
+    dropColId = 0;
+    dropBeforeId = 0;
+    if (!tid || Number(tid) <= 0) return;
+    try {
+      move_kanban_task(Number(tid), Number(targetColId), Number(beforeTaskId || 0));
+      refreshBoard();
+      toast = "Task moved.";
+    } catch (err) {
+      toast = (err && err.message) || "Could not move task.";
+    }
+  }
+
+  fn quickAdd(e, colId) {
+    e.preventDefault();
+    const title = (quickTitle || "").trim();
+    if (!title) return;
+    const projId = Number((board && board.project && board.project.id) || 1);
+    const activeSp = (board && board.sprints || []).find(sp => sp.status === "active");
+    const activeSpId = activeSp ? Number(activeSp.id) : 0;
+    const spId = (sprintFilter && sprintFilter !== "ALL" && sprintFilter !== "BACKLOG" && sprintFilter !== "active") ? Number(sprintFilter) : activeSpId;
+    quick_create_task(projId, Number(colId), title, spId);
+    quickTitle = "";
+    quickColId = 0;
+    refreshBoard();
+    toast = "Created task.";
+  }
+
+  fn openDrawer(taskId) {
+    try {
+      const det = get_task_detail(Number(taskId));
+      activeTask = det;
+      dTitle = det.title || "";
+      dDesc = det.description || "";
+      dColId = Number(det.column_id || 0);
+      dSprintId = Number(det.sprint_id || 0);
+      dPrio = det.priority || "medium";
+      dType = det.type || "feature";
+      dPts = Number(det.story_points || 0);
+      dAssId = Number(det.assignee_id || 0);
+      dDue = det.due_date || "";
+      dLabels = (det.labels || []).join(", ");
+      newCheck = "";
+      newComment = "";
+      drawerErr = "";
+      drawerOpen = true;
+    } catch (err) {
+      toast = (err && err.message) || "Failed to load task.";
+    }
+  }
+
+  fn saveTask(e) {
+    e.preventDefault();
+    if (!activeTask) return;
+    drawerErr = "";
+    try {
+      update_kanban_task(
+        Number(activeTask.id), dTitle, dDesc, Number(dColId),
+        Number(dSprintId), dPrio, dType, Number(dPts),
+        Number(dAssId), dDue, dLabels
+      );
+      activeTask = get_task_detail(Number(activeTask.id));
+      refreshBoard();
+      toast = "Saved " + activeTask.code + ".";
+    } catch (err) {
+      drawerErr = (err && err.message) || "Save failed.";
+    }
+  }
+
+  fn deleteTask() {
+    if (!activeTask) return;
+    if (!window.confirm("Delete " + activeTask.code + "?")) return;
+    delete_kanban_task(Number(activeTask.id));
+    drawerOpen = false;
+    activeTask = null;
+    refreshBoard();
+    toast = "Task deleted.";
+  }
+
+  fn addCheckItem(e) {
+    e.preventDefault();
+    if (!activeTask || !(newCheck || "").trim()) return;
+    add_checklist_item(Number(activeTask.id), newCheck.trim());
+    newCheck = "";
+    activeTask = get_task_detail(Number(activeTask.id));
+    refreshBoard();
+  }
+
+  fn toggleCheckItem(idx) {
+    if (!activeTask) return;
+    toggle_checklist_item(Number(activeTask.id), Number(idx));
+    activeTask = get_task_detail(Number(activeTask.id));
+    refreshBoard();
+  }
+
+  fn addComment(e) {
+    e.preventDefault();
+    if (!activeTask || !(newComment || "").trim()) return;
+    add_task_comment(Number(activeTask.id), newComment.trim());
+    newComment = "";
+    activeTask = get_task_detail(Number(activeTask.id));
+    refreshBoard();
+  }
+
+  fn doUpload(e) {
+    const f = e.target && e.target.files && e.target.files[0];
+    if (!f || !activeTask) return;
+    uploading = true;
+    try {
+      uploadFile("/api/tasks/" + activeTask.id + "/attachments", f);
+      activeTask = get_task_detail(Number(activeTask.id));
+      refreshBoard();
+      toast = "Uploaded " + f.name + ".";
+    } catch (err) {
+      drawerErr = (err && err.message) || "Upload failed.";
+    }
+    uploading = false;
+    e.target.value = "";
+  }
+
+  fn openColModal(col) {
+    editColId = col ? Number(col.id) : 0;
+    colName = col ? (col.name || "") : "";
+    colColor = col ? (col.color || "#6366f1") : "#6366f1";
+    colWip = col ? Number(col.wip_limit || 0) : 0;
+    colErr = "";
+    colModalOpen = true;
+  }
+
+  fn submitColModal(e) {
+    e.preventDefault();
+    colErr = "";
+    const projId = Number((board && board.project && board.project.id) || 1);
+    try {
+      save_column(projId, Number(editColId || 0), colName, colColor, Number(colWip || 0));
+      colModalOpen = false;
+      refreshBoard();
+      toast = editColId > 0 ? "Column updated." : "Column added.";
+    } catch (err) {
+      colErr = (err && err.message) || "Failed to save column.";
+    }
+  }
+
+  return (
+    <div class="page board-page">
+      <header class="page-head">
+        <div>
+          <div class="row-gap">
+            <span class="proj-key-badge" style={{ background: (board.project && board.project.color) || "#6366f1" }}>{(board.project && board.project.code) || "SFL"}</span>
+            <h1>{(board.project && board.project.name) || "SprintFlow Core"}</h1>
+          </div>
+          <p class="muted">{(board.project && board.project.description) || ""}</p>
+        </div>
+        <div class="head-actions">
+          {(board.projects || []).map(pr => (
+            <a key={"pr-" + pr.id} href={"/?project=" + encodeURIComponent(pr.code)} class={"chip" + (pr.code === ((board.project && board.project.code) || "SFL") ? " active" : "")}>
+              {pr.code}
+            </a>
+          ))}
+          {canManageColumns ? (
+            <button type="button" class="btn btn-ghost" onClick={() => openColModal(null)}>+ Column</button>
+          ) : null}
+          <a class="btn btn-ghost" href={"/api/projects/" + encodeURIComponent((board.project && board.project.code) || "SFL") + "/export.csv"} download="board.csv">↓ CSV</a>
+          <a class="btn btn-primary" href={"/sprints?project=" + encodeURIComponent((board.project && board.project.code) || "SFL")}>Sprints →</a>
+        </div>
+      </header>
+
+      <section class="kpi-strip">
+        <div class="kpi-card">
+          <div class="kpi-label">Active Tasks</div>
+          <div class="kpi-val">{String((metrics && metrics.openTasks) || (metrics && metrics.totalTasks) || 0)}</div>
+          <div class="kpi-sub">{String((metrics && metrics.totalTasks) || 0) + " total across " + String((board.columns || []).length) + " columns"}</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Sprint Completion</div>
+          <div class="kpi-val">{String((metrics && metrics.completionPct) || 0) + "%"}</div>
+          <div class="kpi-sub">{String((metrics && metrics.donePoints) || 0) + " / " + String((metrics && metrics.totalPoints) || 0) + " story points"}</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Unassigned</div>
+          <div class={"kpi-val" + (Number((metrics && metrics.unassignedTasks) || 0) > 0 ? " text-warn" : "")}>{String((metrics && metrics.unassignedTasks) || 0)}</div>
+          <div class="kpi-sub">Balance on Sprints page</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Alerts (WIP / Overdue)</div>
+          <div class={"kpi-val" + ((Number((metrics && metrics.wipAlerts) || 0) + Number((metrics && metrics.overdueTasks) || 0)) > 0 ? " text-danger" : "")}>{String(Number((metrics && metrics.wipAlerts) || 0) + Number((metrics && metrics.overdueTasks) || 0))}</div>
+          <div class="kpi-sub">{String((metrics && metrics.wipAlerts) || 0) + " WIP · " + String((metrics && metrics.overdueTasks) || 0) + " overdue"}</div>
+        </div>
+      </section>
+
+      <section class="toolbar">
+        <div class="filter-group">
+          {["ALL", "urgent", "high", "medium", "low"].map(pr => (
+            <button
+              key={"prio-" + pr}
+              type="button"
+              class={"chip" + (priorityFilter === pr ? " active" : "")}
+              onClick={() => { priorityFilter = pr; syncUrl(pr, sprintFilter, assigneeFilter, search, false); }}
+            >
+              {pr === "ALL" ? "All Priorities" : pr.charAt(0).toUpperCase() + pr.slice(1)}
+            </button>
+          ))}
+        </div>
+        <div class="toolbar-right">
+          <select
+            id="filter-sprint"
+            name="sprint"
+            aria-label="Filter by sprint"
+            class="compact-select"
+            value={sprintFilter}
+            onChange={e => { sprintFilter = e.target.value; syncUrl(priorityFilter, e.target.value, assigneeFilter, search, false); }}
+          >
+            <option value="ALL">All Sprints &amp; Backlog</option>
+            <option value="active">Active Sprint Only</option>
+            <option value="BACKLOG">Backlog Only</option>
+            {(board.sprints || []).map(sp => (
+              <option key={"fsp-" + sp.id} value={String(sp.id)}>{sp.name}</option>
+            ))}
+          </select>
+          <select
+            id="filter-assignee"
+            name="assignee"
+            aria-label="Filter by assignee"
+            class="compact-select"
+            value={assigneeFilter}
+            onChange={e => { assigneeFilter = e.target.value; syncUrl(priorityFilter, sprintFilter, e.target.value, search, false); }}
+          >
+            <option value="0">All Assignees</option>
+            <option value="UNASSIGNED">Unassigned</option>
+            {(board.users || []).map(u => (
+              <option key={"fu-" + u.id} value={String(u.id)}>{u.name}</option>
+            ))}
+          </select>
+          <input
+            id="filter-search"
+            name="q"
+            aria-label="Search tasks"
+            type="search"
+            class="search-input"
+            placeholder="Search code, title, label..."
+            value={search || ""}
+            onInput={e => { search = e.target.value; syncUrl(priorityFilter, sprintFilter, assigneeFilter, e.target.value, true); }}
+          />
+        </div>
+      </section>
+
+      <section class="kanban-board">
+        {(board.columns || []).map(col => {
+          const cols = board.columns || [];
+          const colIdx = cols.findIndex(c => Number(c.id) === Number(col.id));
+          const activeSp = (board.sprints || []).find(sp => sp.status === "active");
+          const activeSpId = activeSp ? Number(activeSp.id) : 0;
+          const qLower = (search || "").trim().toLowerCase();
+          const colTasks = (board.tasks || []).filter(t => {
+            if (Number(t.column_id) !== Number(col.id)) return false;
+            if (priorityFilter && priorityFilter !== "ALL" && t.priority !== priorityFilter) return false;
+            if (sprintFilter === "active" && activeSpId > 0 && Number(t.sprint_id || 0) !== activeSpId) return false;
+            if (sprintFilter === "BACKLOG" && Number(t.sprint_id || 0) > 0) return false;
+            if (sprintFilter && sprintFilter !== "ALL" && sprintFilter !== "active" && sprintFilter !== "BACKLOG" && Number(t.sprint_id || 0) !== Number(sprintFilter)) return false;
+            if (assigneeFilter === "UNASSIGNED" && Number(t.assignee_id || 0) > 0) return false;
+            if (assigneeFilter && assigneeFilter !== "0" && assigneeFilter !== "UNASSIGNED" && Number(t.assignee_id || 0) !== Number(assigneeFilter)) return false;
+            if (qLower) {
+              const hay = ((t.code || "") + " " + (t.title || "") + " " + ((t.labels || []).join(" "))).toLowerCase();
+              if (hay.indexOf(qLower) < 0) return false;
+            }
+            return true;
+          });
+          const wip = Number(col.wip_limit || 0);
+          const overWip = wip > 0 && colTasks.length > wip;
+          const isDrop = Number(dropColId) === Number(col.id) && Number(dragId) > 0;
+          return (
+            <div
+              key={"col-" + col.id}
+              data-col-id={String(col.id)}
+              class={"kanban-col" + (overWip ? " wip-exceeded" : "") + (isDrop ? " drop-target" : "")}
+              onDragOver={e => {
+                e.preventDefault();
+                if (Number(dropColId) !== Number(col.id)) dropColId = Number(col.id);
+                if (Number(dropBeforeId) !== 0) dropBeforeId = 0;
+              }}
+              onDrop={e => {
+                e.preventDefault();
+                const tid = Number(dragId) || (e.dataTransfer ? Number(e.dataTransfer.getData("text/plain")) : 0);
+                executeMove(tid, Number(col.id), 0);
+              }}
+            >
+              <div class="col-head">
+                <div class="row-gap">
+                  <span class="dot" style={{ background: col.color || "#64748b" }}></span>
+                  <h2 class="col-title">{col.name}</h2>
+                  <span class={"col-count" + (overWip ? " wip-warn" : "")}>{wip > 0 ? (colTasks.length + "/" + wip) : String(colTasks.length)}</span>
+                </div>
+                <div class="row-gap">
+                  {canManageColumns ? (
+                    <button type="button" class="icon-btn" title="Edit column &amp; WIP limit" onClick={() => openColModal(col)}>✎</button>
+                  ) : null}
+                  <button type="button" class="icon-btn" title="Quick-add task" onClick={() => { quickColId = Number(quickColId) === Number(col.id) ? 0 : Number(col.id); quickTitle = ""; }}>+</button>
+                </div>
+              </div>
+
+              {Number(quickColId) === Number(col.id) ? (
+                <form class="quick-form" onSubmit={e => quickAdd(e, col.id)}>
+                  <input name="quickTitle" type="text" class="quick-input" placeholder="Task title (Enter to add)..." value={quickTitle || ""} onInput={e => quickTitle = e.target.value} />
+                  <div class="row-gap">
+                    <button type="submit" class="btn btn-primary btn-sm">Add</button>
+                    <button type="button" class="btn btn-ghost btn-sm" onClick={() => quickColId = 0}>Cancel</button>
+                  </div>
+                </form>
+              ) : null}
+
+              <div class="col-cards">
+                {colTasks.length === 0 ? <div class="empty-col">Drop task here</div> : null}
+                {colTasks.map(task => (
+                  <article
+                    key={"task-" + task.id}
+                    data-task-id={String(task.id)}
+                    class={"task-card prio-border-" + (task.priority || "medium") + (Number(dragId) === Number(task.id) ? " dragging" : "") + (Number(dropBeforeId) === Number(task.id) && Number(dragId) !== Number(task.id) ? " drop-before" : "")}
+                    draggable="true"
+                    onDragStart={e => {
+                      dragId = Number(task.id);
+                      if (e.dataTransfer) { e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", String(task.id)); }
+                    }}
+                    onDragOver={e => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      if (Number(dropColId) !== Number(col.id)) dropColId = Number(col.id);
+                      if (Number(dropBeforeId) !== Number(task.id)) dropBeforeId = Number(task.id);
+                    }}
+                    onDrop={e => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      const tid = Number(dragId) || (e.dataTransfer ? Number(e.dataTransfer.getData("text/plain")) : 0);
+                      executeMove(tid, Number(col.id), Number(task.id));
+                    }}
+                    onDragEnd={() => { dragId = 0; dropColId = 0; dropBeforeId = 0; }}
+                    onClick={() => openDrawer(task.id)}
+                  >
+                    <div class="card-top">
+                      <span class="task-code">{task.code}</span>
+                      <div class="row-gap">
+                        <span class={"type-pill type-" + (task.type || "feature")}>{task.type || "feature"}</span>
+                        <span class="pts-pill">{String(task.story_points || 0) + "pt"}</span>
+                      </div>
+                    </div>
+                    <div class="card-title">{task.title}</div>
+                    {(task.labels && task.labels.length > 0) ? (
+                      <div class="label-row">
+                        {task.labels.map(lb => <span key={"lb-" + lb} class="label-chip">{lb}</span>)}
+                      </div>
+                    ) : null}
+                    <div class="card-foot">
+                      <div class="card-meta">
+                        {Number(task.checklist_total || 0) > 0 ? <span class="meta-tag">{"☑ " + task.checklist_done + "/" + task.checklist_total}</span> : null}
+                        {Number(task.comments_count || 0) > 0 ? <span class="meta-tag">{"💬 " + task.comments_count}</span> : null}
+                        {Number(task.attachments_count || 0) > 0 ? <span class="meta-tag">{"📎 " + task.attachments_count}</span> : null}
+                        {task.due_date ? <span class={"meta-tag" + (task.is_overdue && !col.is_done ? " meta-overdue" : "")}>{"📅 " + String(task.due_date).slice(5)}</span> : null}
+                      </div>
+                      <div class="card-controls" onClick={e => e.stopPropagation()}>
+                        {colIdx > 0 ? (
+                          <button type="button" class="move-btn" title={"Move to " + cols[colIdx - 1].name} onClick={() => executeMove(Number(task.id), Number(cols[colIdx - 1].id), 0)}>←</button>
+                        ) : null}
+                        {colIdx >= 0 && colIdx < cols.length - 1 ? (
+                          <button type="button" class="move-btn" title={"Move to " + cols[colIdx + 1].name} onClick={() => executeMove(Number(task.id), Number(cols[colIdx + 1].id), 0)}>→</button>
+                        ) : null}
+                        {task.assignee_name ? (
+                          <span class="mini-avatar" title={task.assignee_name} style={{ background: task.assignee_color || "#6366f1" }}>{task.assignee_initials || initials(task.assignee_name)}</span>
+                        ) : (
+                          <span class="mini-avatar" title="Unassigned" style={{ background: "#94a3b8" }}>?</span>
+                        )}
+                      </div>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            </div>
+          );
+        })}
+      </section>
+
+      {(drawerOpen && activeTask) ? (
+        <div class="drawer-backdrop" style={{ "z-index": 500 }} onClick={() => drawerOpen = false}>
+          <aside class="drawer-panel" onClick={e => e.stopPropagation()}>
+            <div class="drawer-head">
+              <div class="row-gap">
+                <span class="task-code">{activeTask.code}</span>
+                <span class={"pill prio-" + (dPrio || "medium")}>{dPrio}</span>
+              </div>
+              <button type="button" class="icon-btn" onClick={() => drawerOpen = false}>×</button>
+            </div>
+            <div class="drawer-body">
+              {drawerErr ? <div class="alert alert-danger">{drawerErr}</div> : null}
+              <form class="stack" onSubmit={saveTask}>
+                <label class="field">
+                  <span>Title</span>
+                  <input name="title" type="text" value={dTitle} onInput={e => dTitle = e.target.value} required="true" />
+                </label>
+                <label class="field">
+                  <span>Description</span>
+                  <textarea name="description" rows="3" value={dDesc} onInput={e => dDesc = e.target.value}></textarea>
+                </label>
+                <div class="form-grid-2">
+                  <label class="field">
+                    <span>Column</span>
+                    <select name="column_id" value={String(dColId)} onChange={e => dColId = Number(e.target.value)}>
+                      {(board.columns || []).map(c => <option key={"dc-" + c.id} value={String(c.id)}>{c.name}</option>)}
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>Sprint</span>
+                    <select name="sprint_id" value={String(dSprintId)} onChange={e => dSprintId = Number(e.target.value)}>
+                      <option value="0">Product Backlog</option>
+                      {(board.sprints || []).map(sp => <option key={"dsp-" + sp.id} value={String(sp.id)}>{sp.name}</option>)}
+                    </select>
+                  </label>
+                </div>
+                <div class="form-grid-3">
+                  <label class="field">
+                    <span>Priority</span>
+                    <select name="priority" value={dPrio} onChange={e => dPrio = e.target.value}>
+                      <option value="urgent">Urgent</option>
+                      <option value="high">High</option>
+                      <option value="medium">Medium</option>
+                      <option value="low">Low</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>Type</span>
+                    <select name="type" value={dType} onChange={e => dType = e.target.value}>
+                      <option value="feature">Feature</option>
+                      <option value="bug">Bug</option>
+                      <option value="chore">Chore</option>
+                      <option value="spike">Spike</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>Story Pts</span>
+                    <input name="points" type="number" min="0" max="40" value={String(dPts)} onInput={e => dPts = Number(e.target.value)} />
+                  </label>
+                </div>
+                <div class="form-grid-2">
+                  <label class="field">
+                    <span>Assignee</span>
+                    <select name="assignee_id" value={String(dAssId)} onChange={e => dAssId = Number(e.target.value)}>
+                      <option value="0">Unassigned</option>
+                      {(board.users || []).map(u => <option key={"du-" + u.id} value={String(u.id)}>{u.name}</option>)}
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>Due Date</span>
+                    <input name="due_date" type="date" value={dDue || ""} onInput={e => dDue = e.target.value} />
+                  </label>
+                </div>
+                <label class="field">
+                  <span>Labels (comma-separated)</span>
+                  <input name="labels" type="text" value={dLabels} onInput={e => dLabels = e.target.value} />
+                </label>
+                <div class="row-between">
+                  <button type="button" class="btn btn-danger btn-sm" onClick={deleteTask}>Delete Task</button>
+                  <button type="submit" class="btn btn-primary">Save Changes</button>
+                </div>
+              </form>
+
+              <section class="drawer-section">
+                <h3>{"Checklist (" + (activeTask.checklist || []).length + ")"}</h3>
+                <div class="checklist">
+                  {(activeTask.checklist || []).map((item, idx) => (
+                    <label key={"chk-" + idx} class={"check-row" + (item.done ? " done" : "")}>
+                      <input type="checkbox" checked={!!item.done} onChange={() => toggleCheckItem(idx)} />
+                      <span>{item.text}</span>
+                    </label>
+                  ))}
+                </div>
+                <form class="inline-form" onSubmit={addCheckItem}>
+                  <input name="newCheck" type="text" placeholder="Add checklist item..." value={newCheck} onInput={e => newCheck = e.target.value} />
+                  <button type="submit" class="btn btn-ghost btn-sm">Add</button>
+                </form>
+              </section>
+
+              <section class="drawer-section">
+                <h3>{"Attachments (" + (activeTask.attachments || []).length + ")"}</h3>
+                <div class="att-list">
+                  {(activeTask.attachments || []).map(att => (
+                    <a key={"att-" + att.id} class="att-item" href={att.download_url} target="_blank">
+                      <span>{"📎 " + att.file_name}</span>
+                      <span class="muted small">{String(att.size_bytes || 0) + " B"}</span>
+                    </a>
+                  ))}
+                </div>
+                <label class="btn btn-ghost btn-sm" style={{ "margin-top": "8px" }}>
+                  <span>{uploading ? "Uploading..." : "+ Upload File"}</span>
+                  <input type="file" style={{ display: "none" }} onChange={doUpload} />
+                </label>
+              </section>
+
+              <section class="drawer-section">
+                <h3>{"Comments (" + (activeTask.comments || []).length + ")"}</h3>
+                <div class="comment-list">
+                  {(activeTask.comments || []).map(cm => (
+                    <div key={"cm-" + cm.id} class="comment-card">
+                      <div class="row-between">
+                        <strong>{cm.author_name || "Team"}</strong>
+                        <span class="muted small">{cm.created_at || ""}</span>
+                      </div>
+                      <p>{cm.body}</p>
+                    </div>
+                  ))}
+                </div>
+                <form class="inline-form" onSubmit={addComment}>
+                  <input name="newComment" type="text" placeholder="Add a comment..." value={newComment} onInput={e => newComment = e.target.value} />
+                  <button type="submit" class="btn btn-primary btn-sm">Post</button>
+                </form>
+              </section>
+            </div>
+          </aside>
+        </div>
+      ) : null}
+
+      {colModalOpen ? (
+        <div class="modal-backdrop" style={{ "z-index": 520 }} onClick={() => colModalOpen = false}>
+          <div class="modal-card" onClick={e => e.stopPropagation()}>
+            <div class="modal-head">
+              <h2>{editColId > 0 ? "Edit Column" : "New Column"}</h2>
+              <button type="button" class="icon-btn" onClick={() => colModalOpen = false}>×</button>
+            </div>
+            {colErr ? <div class="alert alert-danger" style={{ "margin-bottom": "10px" }}>{colErr}</div> : null}
+            <form class="stack" onSubmit={submitColModal}>
+              <label class="field">
+                <span>Column Name</span>
+                <input name="colName" type="text" value={colName} onInput={e => colName = e.target.value} required="true" />
+              </label>
+              <div class="form-grid-2">
+                <label class="field">
+                  <span>Accent Color</span>
+                  <input name="colColor" type="color" value={colColor} onInput={e => colColor = e.target.value} />
+                </label>
+                <label class="field">
+                  <span>WIP Limit (0 = none)</span>
+                  <input name="colWip" type="number" min="0" max="50" value={String(colWip)} onInput={e => colWip = Number(e.target.value)} />
+                </label>
+              </div>
+              <div class="row-between">
+                <button type="button" class="btn btn-ghost" onClick={() => colModalOpen = false}>Cancel</button>
+                <button type="submit" class="btn btn-primary">Save Column</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  )
+}

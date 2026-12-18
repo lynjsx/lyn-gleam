@@ -1,0 +1,79 @@
+// examples/coop/ui/pages/raffles.lyngl — Cooperative Raffle Draws
+module coop/pages
+
+// @Middleware("active_member")
+pub fn CoopRaffles() {
+  Page.title("Cooperative Raffle Draws — BayaniCoop")
+  let data = context("coopData", call("coop_full_state"))
+  let msg = context("coopMsg", "")
+  context_set("pageTitle", "Cooperative Raffle Draws")
+  context_set("pageSub", "Purchase member raffle tickets and run transparent prize draws")
+
+  let rfTitle = state("")
+  let rfPrize = state("")
+
+  fn buyTicket(rfid) {
+    const res = submitRaffleTickets(Number(rfid), 1);
+    data = coopState();
+    msg = (res && res.ok) ? "Purchased 1 ticket!" : ((res && res.error) || "Purchase failed.");
+  }
+
+  fn bulkIssue(rfid) {
+    const res = submitRaffleBulkTickets(Number(rfid), 1);
+    data = coopState();
+    msg = (res && res.ok) ? ("Issued " + res.issued + " member tickets.") : ((res && res.error) || "Bulk issue failed.");
+  }
+
+  fn drawWinner(rfid) {
+    const res = submitRaffleDraw(Number(rfid));
+    data = coopState();
+    msg = (res && res.ok) ? ("Winning ticket drawn: " + res.winnerTicket) : ((res && res.error) || "Draw failed.");
+  }
+
+  fn launchCampaign() {
+    const res = submitNewRaffleCampaign(rfTitle || "", rfPrize || "", 100);
+    if (res && res.ok) { rfTitle = ""; rfPrize = ""; }
+    data = coopState();
+    msg = (res && res.ok) ? ("Created campaign " + res.code) : ((res && res.error) || "Creation failed.");
+  }
+
+  return (
+    <div class="coop-page">
+      <div class="grid grid-2">
+        {(data.raffles || []).map(rf => (
+          <div key={"rf-" + rf.id} class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">{rf.title}</h2>
+                <div class="card-sub">{rf.code + " · Prize: " + rf.prize}</div>
+              </div>
+              <span class={"badge " + (rf.status === "open" ? "badge-success" : "badge-info")}>{rf.status}</span>
+            </div>
+            <p>{"Ticket: " + fmtPhp(rf.ticketPrice) + " · Total Tickets: " + rf.totalTickets + " · Your Tickets: " + rf.myTickets}</p>
+            {rf.winnerTicket ? <div class="alert alert-success" style="margin-bottom:10px;">{"🏆 Winner: " + rf.winnerName + " (" + rf.winnerTicket + ")"}</div> : null}
+            {rf.status === "open" ? (
+              <div class="row-actions">
+                <button type="button" class="btn btn-primary btn-sm" onClick={() => buyTicket(rf.id)}>Buy 1 Ticket</button>
+                {(data.member && (data.member.isEmployee || data.member.isDirector)) ? <button type="button" class="btn btn-sm" onClick={() => bulkIssue(rf.id)}>Bulk Issue</button> : null}
+                {(data.member && (data.member.isEmployee || data.member.isDirector)) ? <button type="button" class="btn btn-accent btn-sm" onClick={() => drawWinner(rf.id)}>Draw Winner</button> : null}
+              </div>
+            ) : null}
+          </div>
+        ))}
+      </div>
+
+      {(data.member && (data.member.isEmployee || data.member.isDirector)) ? (
+        <div class="card">
+          <h2 class="card-title">Create New Raffle Campaign</h2>
+          <div class="form-grid" style="margin-top:10px;">
+            <div class="field"><label>Campaign Title</label><input type="text" value={rfTitle} onInput={e => rfTitle = e.target.value} /></div>
+            <div class="field"><label>Grand Prize</label><input type="text" value={rfPrize} onInput={e => rfPrize = e.target.value} /></div>
+          </div>
+          <div style="margin-top:10px;">
+            <button type="button" class="btn btn-primary btn-sm" onClick={launchCampaign}>Launch Campaign</button>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  )
+}

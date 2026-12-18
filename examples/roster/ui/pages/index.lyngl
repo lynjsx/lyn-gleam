@@ -1,0 +1,360 @@
+// examples/roster/ui/pages/index.lyngl — ShiftGrid Weekly Roster & Compliance Engine
+module roster/pages
+
+import roster/components.{ShiftCheck}
+
+pub fn RosterIndex(week: String = "") {
+  Page.title("Weekly Roster — ShiftGrid")
+  let toast = context("toast", "")
+  let roster = live("roster", call("roster_list_week", week), "list_week_roster", [week])
+
+  let deptFilter = state(0)
+  let search = state("")
+  let statusFilter = state("all")
+  let viewMode = state("grid")
+
+  let modalOpen = state(false)
+  let edId = state(0)
+  let edEmpId = state("")
+  let edDate = state("")
+  let edStart = state("07:00")
+  let edEnd = state("15:00")
+  let edBreak = state(30)
+  let edDeptId = state("1")
+  let edRole = state("General Shift")
+  let edStatus = state("draft")
+  let edNotes = state("")
+  let edError = state("")
+  let compliance = state(null)
+
+  fn reloadWeek(wk) {
+    const target = wk !== undefined ? wk : (roster && roster.week) || "";
+    roster = list_week_roster(target);
+  }
+
+  fn runCompliance() {
+    if (!edEmpId) {
+      compliance = { ok: true, blockers: [], warnings: [], projectedHours: 0, overtimeHours: 0 };
+      return;
+    }
+    compliance = preview_shift_conflicts(edEmpId, edDate, edStart, edEnd, Number(edBreak || 30), Number(edId || 0));
+  }
+
+  fn openNewShift(empId, dateStr, deptId) {
+    const days = (roster && roster.days) || [];
+    const depts = (roster && roster.departments) || [];
+    edId = 0;
+    edEmpId = empId ? String(empId) : "";
+    edDate = dateStr || (days[0] ? days[0].date : "");
+    edStart = "07:00";
+    edEnd = "15:00";
+    edBreak = 30;
+    edDeptId = String(deptId || (depts[0] ? depts[0].id : 1));
+    edRole = "General Shift";
+    edStatus = "draft";
+    edNotes = "";
+    edError = "";
+    modalOpen = true;
+    runCompliance();
+  }
+
+  fn openEditShift(sh) {
+    edId = Number(sh.id || 0);
+    edEmpId = sh.employee_id ? String(sh.employee_id) : "";
+    edDate = sh.work_date || "";
+    edStart = sh.start_time || "07:00";
+    edEnd = sh.end_time || "15:00";
+    edBreak = Number(sh.break_mins || 30);
+    edDeptId = String(sh.department_id || 1);
+    edRole = sh.role_label || "";
+    edStatus = sh.status || "draft";
+    edNotes = sh.notes || "";
+    edError = "";
+    modalOpen = true;
+    runCompliance();
+  }
+
+  fn copyPrev() {
+    const wk = (roster && roster.week) || "";
+    const res = copy_previous_week(wk);
+    reloadWeek(wk);
+    toast = "Copied " + ((res && res.copied) || 0) + " shift(s) from previous week.";
+  }
+
+  fn autoSchedule() {
+    const wk = (roster && roster.week) || "";
+    const res = dispatch_auto_schedule(wk);
+    if (res && res.ok && res.url) navigate(res.url);
+  }
+
+  fn publishWeek() {
+    const wk = (roster && roster.week) || "";
+    const res = publish_week(wk);
+    reloadWeek(wk);
+    toast = "Published " + ((res && res.published) || 0) + " draft shift(s).";
+  }
+
+  fn claimShift(sid, wdate) {
+    const res = claim_open_shift(Number(sid));
+    if (res && res.ok) {
+      reloadWeek((roster && roster.week) || "");
+      toast = "Claimed open shift on " + wdate + ".";
+    } else {
+      toast = (res && res.error) || "Could not claim shift.";
+    }
+  }
+
+  fn saveShift() {
+    const res = save_shift(
+      Number(edId || 0), edDate, edStart, edEnd,
+      Number(edBreak || 30), Number(edDeptId || 1),
+      edEmpId || "", edRole || "General", edStatus || "draft", edNotes || ""
+    );
+    if (res && res.ok) {
+      modalOpen = false;
+      reloadWeek((roster && roster.week) || "");
+      toast = "Shift saved.";
+    } else {
+      edError = (res && res.error) || "Failed to save shift.";
+    }
+  }
+
+  fn deleteShift() {
+    delete_shift(Number(edId));
+    modalOpen = false;
+    reloadWeek((roster && roster.week) || "");
+    toast = "Shift deleted.";
+  }
+
+  return (
+    <div class="page">
+      <header class="page-head">
+        <div class="week-nav">
+          <button type="button" class="btn btn-sm" onClick={() => reloadWeek(roster.prevWeek)}>← Prev</button>
+          <h1 class="week-title">{(roster && roster.weekLabel) || "Weekly Roster"}</h1>
+          <button type="button" class="btn btn-sm" onClick={() => reloadWeek(roster.nextWeek)}>Next →</button>
+          <button type="button" class="btn btn-sm btn-ghost" onClick={() => reloadWeek("")}>This Week</button>
+        </div>
+        {(roster && roster.isManager) ? (
+          <div class="head-actions">
+            <button type="button" class="btn btn-sm" onClick={copyPrev}>Copy Prev Week</button>
+            <button type="button" class="btn btn-sm" onClick={autoSchedule}>⚡ Auto-Schedule</button>
+            <button type="button" class="btn btn-sm btn-primary" onClick={publishWeek}>{"Publish Week (" + ((roster.forecast && roster.forecast.draftCount) || 0) + ")"}</button>
+            <button type="button" class="btn btn-sm btn-primary" onClick={() => openNewShift("", (roster.days && roster.days[0] ? roster.days[0].date : ""), deptFilter || (roster.departments && roster.departments[0] ? roster.departments[0].id : 1))}>+ New Shift</button>
+          </div>
+        ) : null}
+      </header>
+
+      <section class="kpi-strip">
+        <div class="kpi-card">
+          <div class="kpi-label">Projected Labor Cost</div>
+          <div class="kpi-val">{fmtMoney(roster.forecast && roster.forecast.projectedCost)}</div>
+          <div class="kpi-sub">{String((roster.forecast && roster.forecast.budgetPct) || 0) + "% of " + fmtMoney(roster.forecast && roster.forecast.totalBudget) + " budget"}</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Scheduled Hours</div>
+          <div class="kpi-val">{String((roster.forecast && roster.forecast.totalHours) || 0) + "h"}</div>
+          <div class="kpi-sub">{String((roster.forecast && roster.forecast.overtimeHours) || 0) + "h overtime (" + String((roster.forecast && roster.forecast.overtimeEmployees) || 0) + " staff)"}</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Open Shifts</div>
+          <div class="kpi-val">{String((roster.forecast && roster.forecast.openCount) || 0)}</div>
+          <div class="kpi-sub">{String((roster.forecast && roster.forecast.publishedCount) || 0) + " published · " + String((roster.forecast && roster.forecast.draftCount) || 0) + " draft"}</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Coverage Health</div>
+          <div class="kpi-val">{Number((roster.forecast && roster.forecast.understaffedDays) || 0) === 0 ? "100% Met" : String(roster.forecast.understaffedDays) + " Gaps"}</div>
+          <div class="kpi-sub">{Number((roster.forecast && roster.forecast.understaffedDays) || 0) === 0 ? "All daily targets met" : "Days below min staffing"}</div>
+        </div>
+      </section>
+
+      <section class="toolbar">
+        <div class="dept-pills">
+          <button type="button" class={"chip" + (Number(deptFilter) === 0 ? " active" : "")} onClick={() => deptFilter = 0}>All Depts</button>
+          {(roster.departments || []).map(d => (
+            <button key={"dept-" + d.id} type="button" class={"chip" + (Number(deptFilter) === Number(d.id) ? " active" : "")} onClick={() => deptFilter = Number(d.id)}>
+              <span class="dot" style={{ background: d.color }}></span>
+              {d.code + " · " + d.name}
+            </button>
+          ))}
+        </div>
+        <div class="toolbar-right">
+          <input name="search" type="search" class="search-input" placeholder="Filter staff or skill..." value={search || ""} onInput={e => search = e.target.value} />
+          <select name="statusFilter" class="compact-select" value={statusFilter} onChange={e => statusFilter = e.target.value}>
+            <option value="all">All Statuses</option>
+            <option value="published">Published</option>
+            <option value="draft">Draft Only</option>
+          </select>
+          <div class="seg">
+            <button type="button" class={"seg-btn" + (viewMode === "grid" ? " active" : "")} onClick={() => viewMode = "grid"}>Grid</button>
+            <button type="button" class={"seg-btn" + (viewMode === "coverage" ? " active" : "")} onClick={() => viewMode = "coverage"}>Coverage</button>
+          </div>
+        </div>
+      </section>
+
+      {viewMode === "coverage" ? (
+        <section class="panel">
+          <h2>Daily Staffing Coverage vs Target</h2>
+          <div class="cov-grid">
+            {((roster.forecast && roster.forecast.daily) || []).map(d => {
+              const ok = Number(d.assigned) >= Number(d.target);
+              const pct = Number(d.target) > 0 ? Math.min(100, Math.round((Number(d.assigned) / Number(d.target)) * 100)) : 100;
+              return (
+                <div key={"cov-" + d.date} class="cov-card">
+                  <div class="cov-date">{d.dow + " · " + d.date}</div>
+                  <div class="cov-num">{String(d.assigned) + " "}<span>{"/ " + d.target + " target"}</span></div>
+                  <div class="progress-track">
+                    <div class={"progress-fill" + (ok ? "" : " fill-warn")} style={{ width: pct + "%" }}></div>
+                  </div>
+                  <div class="small muted" style="margin-top:6px;">{Number(d.open) > 0 ? (d.open + " open shift(s)") : "No open shifts"}</div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      ) : (
+        <section class="roster-wrap">
+          <table class="roster-table">
+            <thead>
+              <tr>
+                <th class="col-emp">{"Employee (" + (roster.employees || []).filter(emp => (Number(deptFilter) === 0 || Number(emp.department_id) === Number(deptFilter)) && (!(search || "").trim() || String(emp.name + " " + emp.title + " " + emp.skills).toLowerCase().indexOf((search || "").trim().toLowerCase()) >= 0)).length + ")"}</th>
+                {(roster.days || []).map(d => (
+                  <th key={"dh-" + d.date} class={"col-day" + (d.isToday ? " today" : "") + (d.isWeekend ? " weekend" : "")}>
+                    <div class="day-head">
+                      <span class="day-dow">{d.dow}</span>
+                      <span class="day-num">{d.label}</span>
+                    </div>
+                    {d.holiday ? <div class="holiday-pill">{"★ " + d.holiday}</div> : null}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              <tr class="open-row">
+                <td class="emp-cell">
+                  <div class="emp-top">
+                    <span class="open-badge">OPEN</span>
+                    <strong>Unassigned Shifts</strong>
+                  </div>
+                  <div class="small muted">{(roster.shifts || []).filter(sh => sh.employee_id == null && (Number(deptFilter) === 0 || Number(sh.department_id) === Number(deptFilter)) && (statusFilter === "all" || sh.status === statusFilter)).length + " available to claim"}</div>
+                </td>
+                {(roster.days || []).map(d => {
+                  const dayOpen = (roster.shifts || []).filter(sh => sh.employee_id == null && sh.work_date === d.date && (Number(deptFilter) === 0 || Number(sh.department_id) === Number(deptFilter)) && (statusFilter === "all" || sh.status === statusFilter));
+                  return (
+                    <td key={"open-" + d.date} class={"shift-cell" + (d.isToday ? " today" : "") + (d.isWeekend ? " weekend" : "")}>
+                      {dayOpen.map(sh => (
+                        <div key={"osh-" + sh.id} class={"shift-pill shift-open" + (sh.status === "draft" ? " shift-draft" : "")} style={{ "border-left-color": sh.dept_color || "#f59e0b" }}>
+                          <div class="shift-top">
+                            <span class="shift-time">{sh.start_time + "–" + sh.end_time}</span>
+                            <span class="shift-dept">{sh.dept_code}</span>
+                          </div>
+                          <div class="shift-meta">{sh.role_label}</div>
+                          <div class="shift-actions">
+                            <button type="button" class="mini-btn mini-claim" onClick={() => claimShift(sh.id, sh.work_date)}>Claim</button>
+                            {(roster && roster.isManager) ? <button type="button" class="mini-btn" onClick={() => openEditShift(sh)}>Edit</button> : null}
+                          </div>
+                        </div>
+                      ))}
+                      {(roster && roster.isManager) ? (
+                        <button type="button" class="cell-add" onClick={() => openNewShift("", d.date, deptFilter || (roster.departments && roster.departments[0] ? roster.departments[0].id : 1))}>+ Open</button>
+                      ) : null}
+                    </td>
+                  );
+                })}
+              </tr>
+              {(roster.employees || []).filter(emp => (Number(deptFilter) === 0 || Number(emp.department_id) === Number(deptFilter)) && (!(search || "").trim() || String(emp.name + " " + emp.title + " " + emp.skills).toLowerCase().indexOf((search || "").trim().toLowerCase()) >= 0)).map(emp => (
+                <tr key={"emp-" + emp.id}>
+                  <td class="emp-cell">
+                    <div class="emp-top">
+                      <span class="dot" style={{ background: emp.dept_color || "#4f46e5" }}></span>
+                      <strong>{emp.name}</strong>
+                    </div>
+                    <div class="small muted">{emp.dept_code + " · " + emp.title}</div>
+                    <div class="util-row">
+                      <div class="util-bar">
+                        <div class={"util-fill" + (emp.is_overtime ? " over" : "")} style={{ width: Math.min(100, Number(emp.util_pct || 0)) + "%" }}></div>
+                      </div>
+                      <span class={"small " + (emp.is_overtime ? "text-danger" : "muted")}>{String(emp.week_hours || 0) + "/" + String(emp.max_hours_week || 40) + "h"}</span>
+                    </div>
+                  </td>
+                  {(roster.days || []).map(d => {
+                    const cellShifts = (roster.shifts || []).filter(sh => Number(sh.employee_id) === Number(emp.id) && sh.work_date === d.date && (Number(deptFilter) === 0 || Number(sh.department_id) === Number(deptFilter)) && (statusFilter === "all" || sh.status === statusFilter));
+                    const off = (roster.timeOff || []).some(t => Number(t.employee_id) === Number(emp.id) && t.start_date <= d.date && t.end_date >= d.date);
+                    return (
+                      <td key={"ec-" + emp.id + "-" + d.date} class={"shift-cell" + (d.isToday ? " today" : "") + (d.isWeekend ? " weekend" : "")}>
+                        {off ? <div class="off-pill">Approved PTO</div> : null}
+                        {cellShifts.map(sh => (
+                          <button key={"sh-" + sh.id} type="button" class={"shift-pill" + (sh.status === "draft" ? " shift-draft" : "") + (sh.is_night ? " shift-night" : "")} style={{ "border-left-color": sh.dept_color || "#4f46e5" }} onClick={() => { if (roster && roster.isManager) openEditShift(sh); }}>
+                            <div class="shift-top">
+                              <span class="shift-time">{sh.start_time + "–" + sh.end_time}</span>
+                              <span class="shift-dept">{sh.dept_code}</span>
+                            </div>
+                            <div class="shift-meta">{sh.role_label + " · " + sh.paid_hours + "h"}</div>
+                          </button>
+                        ))}
+                        {(roster && roster.isManager) ? (
+                          <button type="button" class="cell-add" onClick={() => openNewShift(emp.id, d.date, emp.department_id)}>+ Add</button>
+                        ) : null}
+                      </td>
+                    );
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+      )}
+
+      {modalOpen ? (
+        <div class="modal-backdrop" style={{ "z-index": 400 }}>
+          <div class="modal-card">
+            <div class="modal-head">
+              <h2 style="margin:0;">{edId ? "Edit Shift #" + edId : "Create Shift"}</h2>
+              <button type="button" class="btn btn-sm btn-ghost" onClick={() => modalOpen = false}>✕</button>
+            </div>
+            {edError ? <div class="alert alert-danger" style="margin-bottom:10px;">{edError}</div> : null}
+            <div class="form-grid">
+              <label class="field">Date<input type="date" value={edDate || ""} onChange={e => { edDate = e.target.value; runCompliance(); }} /></label>
+              <label class="field">Department
+                <select value={String(edDeptId || "")} onChange={e => edDeptId = e.target.value}>
+                  {(roster.departments || []).map(d => <option key={"md-" + d.id} value={String(d.id)}>{d.code + " — " + d.name}</option>)}
+                </select>
+              </label>
+              <label class="field">Start Time<input type="time" value={edStart || "07:00"} onChange={e => { edStart = e.target.value; runCompliance(); }} /></label>
+              <label class="field">End Time<input type="time" value={edEnd || "15:00"} onChange={e => { edEnd = e.target.value; runCompliance(); }} /></label>
+              <label class="field">Employee (blank = Open Shift)
+                <select value={String(edEmpId || "")} onChange={e => { edEmpId = e.target.value; runCompliance(); }}>
+                  <option value="">— Open Shift —</option>
+                  {(roster.employees || []).map(emp => <option key={"me-" + emp.id} value={String(emp.id)}>{emp.name + " (" + emp.dept_code + ")"}</option>)}
+                </select>
+              </label>
+              <label class="field">Role Label<input type="text" value={edRole || ""} onInput={e => edRole = e.target.value} /></label>
+              <label class="field">Break (mins)<input type="number" value={String(edBreak || 30)} onInput={e => edBreak = e.target.value} /></label>
+              <label class="field">Status
+                <select value={edStatus || "draft"} onChange={e => edStatus = e.target.value}>
+                  <option value="draft">Draft</option>
+                  <option value="published">Published</option>
+                </select>
+              </label>
+            </div>
+            {compliance ? (
+              <div class="compliance-box" style="margin-top:12px;">
+                {(compliance.blockers || []).map((b, i) => <div key={"cb-" + i} class="alert alert-danger">{"⛔ " + b}</div>)}
+                {(compliance.warnings || []).map((w, i) => <div key={"cw-" + i} class="alert alert-warn">{"⚠ " + w}</div>)}
+                {(compliance.ok && !(compliance.warnings || []).length && edEmpId) ? <div class="alert alert-ok">{"✓ Compliant (" + compliance.projectedHours + "h projected)"}</div> : null}
+              </div>
+            ) : null}
+            <div class="modal-foot">
+              {edId ? <button type="button" class="btn btn-danger btn-sm" onClick={deleteShift}>Delete Shift</button> : <span></span>}
+              <div class="row-gap">
+                <button type="button" class="btn btn-ghost" onClick={() => modalOpen = false}>Cancel</button>
+                <button type="button" class="btn btn-primary" disabled={compliance && !compliance.ok} onClick={saveShift}>Save Shift</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
+      <ShiftCheck />
+    </div>
+  )
+}

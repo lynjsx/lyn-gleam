@@ -1,0 +1,14 @@
+// examples/roster/ui/pages/not_found.lyngl — ShiftGrid Static 0-Byte JS 404 Page
+module roster/pages
+
+pub fn RosterNotFound() {
+  Page.title("Page Not Found — ShiftGrid")
+
+  return (
+    <div class="empty-page">
+      <h1>404 — Page Not Found</h1>
+      <p class="muted">The requested ShiftGrid route does not exist.</p>
+      <a class="btn btn-primary" href="/">Return to Weekly Roster</a>
+    </div>
+  )
+}

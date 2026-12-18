@@ -1,0 +1,18 @@
+module ui/components
+
+/// Shows the text that any component puts in the context "toast":
+/// let toast = context("toast", "") … toast = "Saved"
+pub fn Toast() {
+  let toast = context("toast", "")
+
+  if toast == "" {
+    return <div class="ui-toast-none"></div>
+  }
+
+  return (
+    <div class="ui-toast" role="status">
+      {toast}
+      <button type="button" class="ui-button" aria-label="Close" onClick={() => toast = ""}>×</button>
+    </div>
+  )
+}

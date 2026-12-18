@@ -1,0 +1,61 @@
+// examples/coop/ui/pages/store.lyngl — Coop Mart Online Store
+module coop/pages
+
+// @Middleware("active_member")
+pub fn CoopStore() {
+  Page.title("Coop Mart Online Store — BayaniCoop")
+  let data = context("coopData", call("coop_full_state"))
+  let msg = context("coopMsg", "")
+  context_set("pageTitle", "Coop Mart Online Store")
+  context_set("pageSub", "Member-priced groceries, home essentials, and appliances with savings checkout")
+
+  fn orderItem(pid) {
+    const res = submitStoreOrder(Number(pid), 1, "savings");
+    data = coopState();
+    msg = (res && res.ok) ? ("Placed order " + res.orderNumber + "!") : ((res && res.error) || "Order failed.");
+  }
+
+  fn fulfillOrder(oid, onum) {
+    submitStoreOrderStatus(Number(oid), "fulfilled");
+    data = coopState();
+    msg = "Order " + onum + " fulfilled.";
+  }
+
+  return (
+    <div class="coop-page">
+      <div class="grid grid-4">
+        {(data.products || []).map(pr => (
+          <div key={"sp-" + pr.id} class="card">
+            <span class="badge badge-primary">{pr.category}</span>
+            <h3 style="margin:8px 0 4px;font-size:0.95rem;">{pr.name}</h3>
+            <div class="stat-value" style="font-size:1.2rem;">{fmtPhp(pr.price)}</div>
+            <div class="card-sub" style="margin-bottom:10px;">{pr.sku + " · " + pr.stock + " in stock"}</div>
+            <button type="button" class="btn btn-primary btn-sm" style="width:100%" disabled={Number(pr.stock) < 1} onClick={() => orderItem(pr.id)}>Order via Savings</button>
+          </div>
+        ))}
+      </div>
+
+      <div class="card">
+        <h2 class="card-title">{"Recent Store Orders (" + (data.orders || []).length + ")"}</h2>
+        <div class="table-wrap" style="margin-top:10px;">
+          <table>
+            <thead><tr><th>Order #</th><th>Member</th><th>Product</th><th>Qty</th><th class="num">Total</th><th>Status</th><th>Action</th></tr></thead>
+            <tbody>
+              {(data.orders || []).map(o => (
+                <tr key={"ord-" + o.id}>
+                  <td class="mono">{o.order_number}</td>
+                  <td>{o.member_name}</td>
+                  <td>{o.product_name}</td>
+                  <td>{String(o.qty)}</td>
+                  <td class="num">{fmtPhp(o.total_amount)}</td>
+                  <td><span class={"badge " + (o.status === "fulfilled" ? "badge-success" : "badge-warning")}>{o.status}</span></td>
+                  <td>{(data.member && (data.member.isEmployee || data.member.isDirector) && o.status === "pending") ? <button type="button" class="btn btn-primary btn-sm" onClick={() => fulfillOrder(o.id, o.order_number)}>Fulfill</button> : null}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  )
+}

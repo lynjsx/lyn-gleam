@@ -1,0 +1,8 @@
+{
+  "sources": ["ui/pages", "ui/components"],
+  "pages": "ui/pages",
+  "public": "public",
+  "cache": ".lyn-cache",
+  "navigation": "spa",
+  "boot_module": "roster_app"
+}

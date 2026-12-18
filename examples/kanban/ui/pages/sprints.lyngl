@@ -1,0 +1,274 @@
+// examples/kanban/ui/pages/sprints.lyngl — Sprints & Product Backlog Drag-and-Drop
+module kanban/pages
+
+pub fn KanbanSprints(project: String = "SFL") {
+  let user = call("kanban_current_user")
+  if is_null(user) {
+    Page.redirect("/login")
+  }
+
+  let code = upper(project)
+  Page.title("Sprints & Backlog — SprintFlow")
+
+  let toast = context("toast", "")
+  let data = live(["sprints", "tasks"], call("kanban_load_sprints", code), "load_sprints_overview", [code])
+  let dragTaskId = state(0)
+  let dropSprintId = state(-1)
+  let modalOpen = state(false)
+  let sName = state("")
+  let sGoal = state("")
+  let sStart = state(date_iso())
+  let sEnd = state(date_add_days(14))
+  let sErr = state("")
+  let balJob = state(null)
+  let balBusy = state(false)
+  let isLead = prop(can("manage_board"))
+
+  fn moveToSprint(taskId, targetSprintId) {
+    dragTaskId = 0;
+    dropSprintId = -1;
+    if (!taskId || Number(taskId) <= 0) return;
+    try {
+      const pc = (data && data.project && data.project.code) || "SFL";
+      assign_task_sprint(Number(taskId), Number(targetSprintId));
+      data = load_sprints_overview(pc);
+      toast = Number(targetSprintId) > 0 ? "Task moved to sprint." : "Task returned to backlog.";
+    } catch (err) {
+      toast = (err && err.message) || "Failed to assign sprint.";
+    }
+  }
+
+  fn changeSprintStatus(sprintId, status) {
+    try {
+      const pc = (data && data.project && data.project.code) || "SFL";
+      const r = transition_sprint(Number(sprintId), status);
+      data = load_sprints_overview(pc);
+      toast = (r && Number(r.rolledOver) > 0)
+        ? ("Sprint completed — " + r.rolledOver + " unfinished task(s) rolled over.")
+        : ("Sprint marked " + status + ".");
+    } catch (err) {
+      toast = (err && err.message) || "Could not transition sprint.";
+    }
+  }
+
+  fn submitSprint(e) {
+    e.preventDefault();
+    sErr = "";
+    try {
+      const projId = Number((data && data.project && data.project.id) || 1);
+      const pc = (data && data.project && data.project.code) || "SFL";
+      create_sprint(projId, sName, sGoal, sStart, sEnd);
+      data = load_sprints_overview(pc);
+      toast = "Created sprint '" + sName + "'.";
+      modalOpen = false;
+    } catch (err) {
+      sErr = (err && err.message) || "Failed to create sprint.";
+    }
+  }
+
+  fn runBalance() {
+    balBusy = true;
+    try {
+      const projId = Number((data && data.project && data.project.id) || 1);
+      const pc = (data && data.project && data.project.code) || "SFL";
+      const r = dispatch_auto_balance(projId);
+      process_kanban_jobs(3);
+      balJob = r;
+      data = load_sprints_overview(pc);
+      toast = "Auto-balance job #" + (r && r.jobId) + " finished.";
+    } catch (err) {
+      toast = (err && err.message) || "Auto-balance failed.";
+    }
+    balBusy = false;
+  }
+
+  return (
+    <div class="page">
+      <header class="page-head">
+        <div>
+          <div class="row-gap">
+            <span class="proj-key-badge" style={{ background: (data.project && data.project.color) || "#6366f1" }}>{(data.project && data.project.code) || "SFL"}</span>
+            <h1>Sprints &amp; Backlog</h1>
+          </div>
+          <p class="muted">Drag tasks between sprints and backlog, start/complete cycles, or auto-balance capacity</p>
+        </div>
+        <div class="head-actions">
+          {(data.projects || []).map(pr => (
+            <a key={"spr-" + pr.id} href={"/sprints?project=" + encodeURIComponent(pr.code)} class={"chip" + (pr.code === ((data.project && data.project.code) || "SFL") ? " active" : "")}>
+              {pr.code}
+            </a>
+          ))}
+          {isLead ? (
+            <>
+              <button type="button" class="btn btn-ghost" disabled={balBusy} onClick={runBalance}>
+                {balBusy ? "⚡ Balancing..." : "⚡ Auto-Balance Unassigned"}
+              </button>
+              <button type="button" class="btn btn-primary" onClick={() => { sName = ""; sGoal = ""; sErr = ""; modalOpen = true; }}>
+                + New Sprint
+              </button>
+            </>
+          ) : null}
+        </div>
+      </header>
+
+      {(balJob && balJob.jobId) ? (
+        <div class="alert alert-ok row-between">
+          <span>{"Auto-balance job #" + balJob.jobId + " finished!"}</span>
+          <a class="btn btn-sm btn-primary" href={"/jobs/" + balJob.jobId}>View Job Report →</a>
+        </div>
+      ) : null}
+
+      <div class="sprint-stack">
+        {(data.sprints || []).map(sp => (
+          <section
+            key={"sp-" + sp.id}
+            class={"panel" + (Number(dropSprintId) === Number(sp.id) && Number(dragTaskId) > 0 ? " drop-target" : "")}
+            onDragOver={e => { e.preventDefault(); if (Number(dropSprintId) !== Number(sp.id)) dropSprintId = Number(sp.id); }}
+            onDrop={e => {
+              e.preventDefault();
+              const tid = Number(dragTaskId) || (e.dataTransfer ? Number(e.dataTransfer.getData("text/plain")) : 0);
+              moveToSprint(tid, Number(sp.id));
+            }}
+          >
+            <div class="row-between">
+              <div>
+                <div class="row-gap">
+                  <h2>{sp.name}</h2>
+                  <span class={"pill pill-" + (sp.status || "planned")}>{String(sp.status || "planned").toUpperCase()}</span>
+                  <span class="muted small">{(sp.start_date || "") + " → " + (sp.end_date || "")}</span>
+                </div>
+                {sp.goal ? <p class="muted small">{sp.goal}</p> : null}
+              </div>
+              <div class="row-gap">
+                <span class="muted small">{String(sp.done_pts || 0) + " / " + String(sp.total_pts || 0) + " pts (" + String(sp.pct || 0) + "%)"}</span>
+                {(isLead && sp.status === "planned") ? (
+                  <button type="button" class="btn btn-sm btn-primary" onClick={() => changeSprintStatus(sp.id, "active")}>Start Sprint</button>
+                ) : null}
+                {(isLead && sp.status === "active") ? (
+                  <button type="button" class="btn btn-sm btn-ghost" onClick={() => changeSprintStatus(sp.id, "completed")}>Complete &amp; Roll Over</button>
+                ) : null}
+              </div>
+            </div>
+
+            <div class="progress-track">
+              <div class="progress-fill" style={{ width: String(sp.pct || 0) + "%" }}></div>
+            </div>
+
+            <div class="sprint-rows">
+              {(sp.tasks || []).length === 0 ? <div class="empty-col">Drag tasks here to schedule in this sprint</div> : null}
+              {(sp.tasks || []).map(t => (
+                <div
+                  key={"st-" + t.id}
+                  class={"sprint-row" + (t.is_done ? " row-done" : "") + (Number(dragTaskId) === Number(t.id) ? " dragging" : "")}
+                  draggable="true"
+                  onDragStart={e => {
+                    dragTaskId = Number(t.id);
+                    if (e.dataTransfer) { e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", String(t.id)); }
+                  }}
+                  onDragEnd={() => { dragTaskId = 0; dropSprintId = -1; }}
+                >
+                  <div class="row-gap">
+                    <span class={"prio-dot prio-" + (t.priority || "medium")}></span>
+                    <span class="task-code">{t.code}</span>
+                    <span>{t.title}</span>
+                  </div>
+                  <div class="row-gap">
+                    {t.col_name ? <span class="pill pill-subtle">{t.col_name}</span> : null}
+                    <span class="pts-pill">{String(t.story_points || 0) + "pt"}</span>
+                    {t.assignee_name ? (
+                      <span class="mini-avatar" title={t.assignee_name} style={{ background: t.assignee_color || "#6366f1" }}>{t.assignee_initials || initials(t.assignee_name)}</span>
+                    ) : (
+                      <span class="mini-avatar" title="Unassigned" style={{ background: "#94a3b8" }}>?</span>
+                    )}
+                    <button type="button" class="btn btn-sm btn-ghost" onClick={() => moveToSprint(Number(t.id), 0)}>→ Backlog</button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+        ))}
+
+        <section
+          class={"panel" + (Number(dropSprintId) === 0 && Number(dragTaskId) > 0 ? " drop-target" : "")}
+          onDragOver={e => { e.preventDefault(); if (Number(dropSprintId) !== 0) dropSprintId = 0; }}
+          onDrop={e => {
+            e.preventDefault();
+            const tid = Number(dragTaskId) || (e.dataTransfer ? Number(e.dataTransfer.getData("text/plain")) : 0);
+            moveToSprint(tid, 0);
+          }}
+        >
+          <div class="row-between" style={{ "margin-bottom": "10px" }}>
+            <div>
+              <h2>{"Product Backlog (" + (data.backlog || []).length + ")"}</h2>
+              <p class="muted small">Unscheduled items ready to be pulled into an active or planned sprint</p>
+            </div>
+          </div>
+          <div class="sprint-rows">
+            {(data.backlog || []).length === 0 ? <div class="empty-col">Backlog is empty — drop tasks here to unschedule</div> : null}
+            {(data.backlog || []).map(t => (
+              <div
+                key={"bl-" + t.id}
+                class={"sprint-row" + (Number(dragTaskId) === Number(t.id) ? " dragging" : "")}
+                draggable="true"
+                onDragStart={e => {
+                  dragTaskId = Number(t.id);
+                  if (e.dataTransfer) { e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", String(t.id)); }
+                }}
+                onDragEnd={() => { dragTaskId = 0; dropSprintId = -1; }}
+              >
+                <div class="row-gap">
+                  <span class={"prio-dot prio-" + (t.priority || "medium")}></span>
+                  <span class="task-code">{t.code}</span>
+                  <span>{t.title}</span>
+                </div>
+                <div class="row-gap">
+                  {t.col_name ? <span class="pill pill-subtle">{t.col_name}</span> : null}
+                  <span class="pts-pill">{String(t.story_points || 0) + "pt"}</span>
+                  {Number(data.activeSprintId || 0) > 0 ? (
+                    <button type="button" class="btn btn-sm btn-primary" onClick={() => moveToSprint(Number(t.id), Number(data.activeSprintId))}>→ Active Sprint</button>
+                  ) : null}
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      </div>
+
+      {modalOpen ? (
+        <div class="modal-backdrop" style={{ "z-index": 500 }} onClick={() => modalOpen = false}>
+          <div class="modal-card" onClick={e => e.stopPropagation()}>
+            <div class="modal-head">
+              <h2>Create New Sprint</h2>
+              <button type="button" class="icon-btn" onClick={() => modalOpen = false}>×</button>
+            </div>
+            {sErr ? <div class="alert alert-danger" style={{ "margin-bottom": "10px" }}>{sErr}</div> : null}
+            <form class="stack" onSubmit={submitSprint}>
+              <label class="field">
+                <span>Sprint Name</span>
+                <input name="sName" type="text" placeholder="Sprint 16 · Mobile Polish" value={sName} onInput={e => sName = e.target.value} required="true" />
+              </label>
+              <label class="field">
+                <span>Sprint Goal</span>
+                <input name="sGoal" type="text" placeholder="What outcome defines success?" value={sGoal} onInput={e => sGoal = e.target.value} />
+              </label>
+              <div class="form-grid-2">
+                <label class="field">
+                  <span>Start Date</span>
+                  <input name="sStart" type="date" value={sStart} onInput={e => sStart = e.target.value} />
+                </label>
+                <label class="field">
+                  <span>End Date</span>
+                  <input name="sEnd" type="date" value={sEnd} onInput={e => sEnd = e.target.value} />
+                </label>
+              </div>
+              <div class="row-between">
+                <button type="button" class="btn btn-ghost" onClick={() => modalOpen = false}>Cancel</button>
+                <button type="submit" class="btn btn-primary">Create Sprint</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  )
+}

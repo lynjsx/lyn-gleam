@@ -1,0 +1,42 @@
+// examples/site/ui/pages/products/product.lyngl — Tea Shop Product Detail & Shared Cart Context
+module site/pages
+
+// @Route("/products/{sku}")
+
+pub fn SiteProduct(sku: String = "") {
+  if sku == "tea" {
+    Page.redirect("/products/green-tea", 301)
+  }
+  let found = call("site_find_product", sku)
+  if is_null(found) {
+    Page.not_found("No product matching '" + sku + "'")
+  }
+  Page.title(found.name)
+  let prodName = prop(found.name)
+  let prodPrice = prop(found.price)
+  let prodAbout = prop(found.about)
+  let qty = state(1)
+  let cart = context("cart", empty_obj())
+
+  fn addToCart() {
+    const c = Object.assign({}, cart || {});
+    c[sku] = (Number(c[sku]) || 0) + (Number(qty) || 1);
+    cart = c;
+  }
+
+  return (
+    <section>
+      <h1>{prodName}</h1>
+      <p class="price">{prodPrice}</p>
+      <p>{prodAbout}</p>
+      <div class="stepper">
+        <button type="button" onClick={() => qty = Math.max(1, (Number(qty) || 1) - 1)}>-</button>
+        <span>{qty}</span>
+        <button type="button" onClick={() => qty = (Number(qty) || 1) + 1}>+</button>
+        <button type="button" onClick={addToCart}>Add to cart</button>
+      </div>
+      <p class="in-cart">{Number((cart || {})[sku]) > 0 ? Number((cart || {})[sku]) + " in your cart" : ""}</p>
+      <p><a href="/products">← All products</a></p>
+    </section>
+  )
+}

@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# What can't run here: a real browser (the tests run the JavaScript in Node.js, with an imitation of the document), macOS and
+# Windows, and real SMTP, S3 and Redis servers (tested against stand-ins).
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: OTP ${{ matrix.otp }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        otp: ['27', '29']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: ${{ matrix.otp }}
+          gleam-version: '1.19.2'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - name: SQLite
+        run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev
+      - name: The browser runtime in priv/runtime is built from its sources
+        run: |
+          npm ci
+          npm run build
+          git diff --exit-code priv/runtime
+      - run: gleam format --check src test examples/site/src examples/kanban/src examples/roster/src examples/coop/src
+      - run: gleam build --warnings-as-errors
+      - name: The example apps compile
+        run: |
+          for ex in site kanban roster coop; do
+            ./bin/lyngl check "examples/$ex"
+            ./bin/lyngl build "examples/$ex"
+          done
+      - name: All tests (compiler, server, services, command line, the example apps, the code in the guides)
+        run: gleam test

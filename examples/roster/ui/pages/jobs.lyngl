@@ -1,0 +1,44 @@
+// examples/roster/ui/pages/jobs.lyngl — Background Job Progress (Owner Isolated)
+module roster/pages
+
+// @Route("/jobs/{jobId}")
+
+pub fn RosterJobs(jobId: Int = 0) {
+  let jid = int(jobId)
+  let ok = call("roster_owns_job", jid)
+  if !ok {
+    Page.not_found("Job not found")
+  }
+  let snap = call("roster_job_progress", jid)
+  Page.title("Job #" + str(jid) + " — ShiftGrid")
+  let job = live("job:" + str(jid), snap, "job_progress", [jid])
+
+  return (
+    <div class="page">
+      <header class="page-head">
+        <h1>{"Background Job #" + (job.id || jobId)}</h1>
+        <a href="/analytics" class="btn btn-sm">← Back to Analytics</a>
+      </header>
+      <div class="job-card">
+        <div class="job-head">
+          <strong>{job.name || "Queued Job"}</strong>
+          <span class={"pill pill-" + (job.status || "pending")}>{job.status || "pending"}</span>
+        </div>
+        <div class="progress-track">
+          <div class="progress-fill" style={{ width: Number(job.progress || 0) + "%" }}></div>
+        </div>
+        <p class="job-msg">{job.message || ""}</p>
+        {(job.details && job.details.length) ? (
+          <ul class="job-details">
+            {job.details.map((d, i) => <li key={"jd-" + i}>{d}</li>)}
+          </ul>
+        ) : null}
+        {job.downloadUrl ? (
+          <div>
+            <a href={job.downloadUrl} class="btn btn-primary btn-sm" data-reload="true">⬇ Download Payroll CSV</a>
+          </div>
+        ) : null}
+      </div>
+    </div>
+  )
+}

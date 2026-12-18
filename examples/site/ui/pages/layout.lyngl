@@ -1,0 +1,23 @@
+// examples/site/ui/pages/layout.lyngl — Tea Shop Shared Layout (Compiled to SSR + Reactive JS)
+module site/pages
+
+pub fn SiteLayout(children: String = "") {
+  Page.title("Tea shop")
+  Page.head("<link rel=\"stylesheet\" href=\"/site.css\">")
+  let dark = state(false)
+  let cart = context("cart", empty_obj())
+
+  return (
+    <div class={dark ? "site dark" : "site"}>
+      <nav>
+        <a href="/">Home</a>
+        <a href="/products">Products</a>
+        <a href="/about">About</a>
+        <span class="spacer"></span>
+        <span class="cart">Cart: {Object.values(cart || {}).reduce((a, b) => a + (Number(b) || 0), 0)}</span>
+        <button type="button" onClick={() => dark = !dark}>{dark ? "Light" : "Dark"}</button>
+      </nav>
+      <main>{$children}</main>
+    </div>
+  )
+}

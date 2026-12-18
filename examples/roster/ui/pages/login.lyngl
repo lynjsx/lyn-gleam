@@ -1,0 +1,52 @@
+// examples/roster/ui/pages/login.lyngl — ShiftGrid Sign In & Demo Personas
+module roster/pages
+
+pub fn RosterLogin() {
+  Page.title("Sign In — ShiftGrid")
+  let accounts = prop(call("roster_demo_accounts"))
+  let email = state("elena@shiftgrid.io")
+  let password = state("demo1234")
+  let err = state("")
+
+  fn submitLogin() {
+    err = "";
+    const res = sign_in_employee(email || "", password || "");
+    if (res && res.ok) {
+      navigate("/", { reload: true });
+    } else {
+      err = (res && res.error) || "Sign in failed.";
+    }
+  }
+
+  fn pickDemo(eid) {
+    switch_persona(Number(eid));
+    navigate("/", { reload: true });
+  }
+
+  return (
+    <div class="login-card">
+      <div class="brand" style="margin-bottom:14px;">
+        <span class="brand-mark">SG</span>
+        <div>
+          <div class="brand-name">ShiftGrid Sign In</div>
+          <div class="brand-sub">Demo password: demo1234</div>
+        </div>
+      </div>
+      {err ? <div class="alert alert-danger" style="margin-bottom:10px;">{err}</div> : null}
+      <div class="stack">
+        <label class="field">Email<input name="email" type="email" value={email} onInput={e => email = e.target.value} /></label>
+        <label class="field">Password<input name="password" type="password" value={password} onInput={e => password = e.target.value} /></label>
+        <button type="button" class="btn btn-primary btn-block" onClick={submitLogin}>Sign In</button>
+      </div>
+      <div class="divider">Or sign in with one click</div>
+      <div class="demo-grid">
+        {(accounts || []).slice(0, 4).map(acc => (
+          <button key={"da-" + acc.id} type="button" class="demo-btn" onClick={() => pickDemo(acc.id)}>
+            <strong>{acc.name}</strong>
+            <span class="muted">{acc.role + " · " + acc.title}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  )
+}

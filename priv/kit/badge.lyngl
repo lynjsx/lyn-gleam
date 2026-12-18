@@ -1,0 +1,6 @@
+module ui/components
+
+/// A small label: <Badge text="Paid" tone="good" />. Tones: plain, good, warn, bad.
+pub fn Badge(text: String, tone: String = "plain") {
+  return <span class={"ui-badge ui-" + tone}>{text}</span>
+}

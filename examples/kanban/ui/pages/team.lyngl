@@ -1,0 +1,75 @@
+// examples/kanban/ui/pages/team.lyngl — Team Workload & Sprint Digest Mailer
+module kanban/pages
+
+pub fn KanbanTeam() {
+  let user = call("kanban_current_user")
+  if is_null(user) {
+    Page.redirect("/login")
+  }
+
+  Page.title("Team & Workload — SprintFlow")
+  let toast = context("toast", "")
+  let data = state(call("kanban_load_team"))
+  let digestEmail = state("maya@sprintflow.io")
+
+  fn sendDigest(e) {
+    e.preventDefault();
+    try {
+      const r = send_sprint_digest(digestEmail);
+      toast = (r && r.message) || ("Sent digest to " + digestEmail + ".");
+    } catch (err) {
+      toast = (err && err.message) || "Failed to send digest.";
+    }
+  }
+
+  return (
+    <div class="page">
+      <header class="page-head">
+        <div>
+          <h1>Team Workload &amp; Digest</h1>
+          <p class="muted">Story-point allocation per teammate and instant sprint digest mailer</p>
+        </div>
+      </header>
+
+      <section class="team-grid">
+        {(data.members || []).map(m => {
+          const cap = Number(m.capacity_pts || 20);
+          const openPts = Number(m.open_points || 0);
+          const pct = Math.min(100, Math.round((openPts / Math.max(1, cap)) * 100));
+          const over = openPts > cap;
+          return (
+            <article key={"mem-" + m.id} class="panel">
+              <div class="row-gap" style={{ "margin-bottom": "10px" }}>
+                <div class="avatar" style={{ background: m.avatar_color || "#6366f1" }}>{initials(m.name)}</div>
+                <div>
+                  <h3>{m.name}</h3>
+                  <div class="muted small">{String(m.role || "").toUpperCase() + " · " + (m.title || "")}</div>
+                </div>
+              </div>
+              <div class="row-between small" style={{ "margin-bottom": "6px" }}>
+                <span>{"Open: " + openPts + " / " + cap + " pts"}</span>
+                <span class={over ? "text-danger" : "ok-text"}>{String(m.open_tasks || 0) + " tasks · " + String(m.done_tasks || 0) + " done"}</span>
+              </div>
+              <div class="progress-track">
+                <div class={"progress-fill" + (over ? " fill-danger" : "")} style={{ width: pct + "%" }}></div>
+              </div>
+            </article>
+          );
+        })}
+      </section>
+
+      <section class="panel">
+        <div class="row-between" style={{ "margin-bottom": "10px" }}>
+          <div>
+            <h2>Send Sprint Digest Email</h2>
+            <p class="muted small">Dispatches a MIME summary via Lyn Mailer (logged cleanly in development)</p>
+          </div>
+        </div>
+        <form class="inline-form" onSubmit={sendDigest}>
+          <input name="digestEmail" type="email" value={digestEmail} onInput={e => digestEmail = e.target.value} required="true" />
+          <button type="submit" class="btn btn-primary">Send Digest</button>
+        </form>
+      </section>
+    </div>
+  )
+}

@@ -1,0 +1,134 @@
+// examples/kanban/ui/pages/layout.lyngl — SprintFlow Shared Layout (Compiled to SSR + Reactive JS)
+module kanban/pages
+
+pub fn KanbanLayout(children: String = "") {
+  Page.title("SprintFlow — Zero-JS Lyn Kanban")
+  Page.head("<link rel=\"icon\" type=\"image/svg+xml\" href=\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%234f46e5'/%3E%3Ctext x='16' y='21' text-anchor='middle' fill='white' font-family='system-ui' font-weight='800' font-size='14'%3ESF%3C/text%3E%3C/svg%3E\">")
+  Page.head("<link rel=\"stylesheet\" href=\"/style.css\">")
+
+  let darkCss = ":root{--bg:#0b1120;--surface:#111827;--surface-2:#1e293b;--surface-3:#243247;--border:#26344d;--text:#f1f5f9;--muted:#94a3b8;--accent:#818cf8;--accent-soft:rgba(129,140,248,.16);--shadow:0 12px 32px rgba(0,0,0,.48)}"
+  let theme = context("theme", "light")
+  let toast = context("toast", "")
+  let switcherOpen = state(false)
+  let projects = live("projects", call("kanban_list_projects"), "list_projects")
+
+  if theme == "dark" {
+    Page.head("<meta name=\"theme-color\" content=\"#0b1120\"><style>" + darkCss + "</style>")
+  } else {
+    Page.head("<meta name=\"theme-color\" content=\"#f4f6fb\">")
+  }
+
+  Page.head_reactive { theme === "dark" ? "<style>:root{--bg:#0b1120;--surface:#111827;--surface-2:#1e293b;--surface-3:#243247;--border:#26344d;--text:#f1f5f9;--muted:#94a3b8;--accent:#818cf8;--accent-soft:rgba(129,140,248,.16);--shadow:0 12px 32px rgba(0,0,0,.48)}</style>" : "" }
+
+  let user = prop(call("kanban_current_user"))
+  let accounts = prop(call("kanban_demo_users"))
+
+  fn toggleTheme() {
+    theme = theme === "dark" ? "light" : "dark";
+  }
+
+  fn doSignOut() {
+    sign_out_user();
+    navigate("/login", { reload: true });
+  }
+
+  fn pickUser(uid) {
+    switch_user(Number(uid));
+    switcherOpen = false;
+    navigate(Page.path(), { reload: true });
+  }
+
+  return (
+    <div class={Page.path() === "/login" ? "app-shell auth-shell" : "app-shell"}>
+      {Page.path() !== "/login" ? (
+        <aside class="sidebar">
+          <div class="brand">
+            <div class="brand-mark">SF</div>
+            <div>
+              <div class="brand-name">SprintFlow</div>
+              <div class="brand-sub">Zero-JS Lyn Kanban</div>
+            </div>
+          </div>
+          <div class="nav-section">Workspace</div>
+          <nav class="nav-list">
+            <a href="/" class={"nav-item" + (Page.path() === "/" ? " active" : "")}>
+              <span class="nav-ic">▦</span><span>Kanban Board</span>
+            </a>
+            <a href="/sprints" class={"nav-item" + (Page.path() === "/sprints" ? " active" : "")}>
+              <span class="nav-ic">⟳</span><span>Sprints &amp; Backlog</span>
+            </a>
+            <a href="/team" class={"nav-item" + (Page.path() === "/team" ? " active" : "")}>
+              <span class="nav-ic">◎</span><span>Team &amp; Digest</span>
+            </a>
+            <a href="/insights" class={"nav-item" + (Page.path() === "/insights" ? " active" : "")}>
+              <span class="nav-ic">◩</span><span>Insights &amp; Cron</span>
+            </a>
+          </nav>
+          <div class="nav-section">Projects</div>
+          <div class="proj-list">
+            {(projects || []).map(pr => (
+              <a key={"pr-" + pr.id} href={"/?project=" + encodeURIComponent(pr.code)} class="proj-item">
+                <span class="dot" style={{ background: pr.color || "#6366f1" }}></span>
+                <span class="proj-name">{pr.name}</span>
+                <span class="proj-badge">{String(pr.open_count || 0)}</span>
+              </a>
+            ))}
+          </div>
+          <div class="sidebar-spacer"></div>
+          <div class="sidebar-tools">
+            <button type="button" class="btn btn-ghost btn-sm btn-block" onClick={toggleTheme}>
+              {theme === "dark" ? "☀ Light Theme" : "☾ Dark Theme"}
+            </button>
+            <a class="btn btn-ghost btn-sm btn-block" href="/_lyn/studio" data-reload="true">⚙ Lyn Studio</a>
+            <a class="btn btn-ghost btn-sm btn-block" href="/_lyn/admin" data-reload="true">🛡 Admin Console</a>
+          </div>
+          <div class="persona-box">
+            {user ? (
+              <div>
+                <div class="persona-row">
+                  <div class="avatar" style={{ background: user.avatar_color || "#4f46e5" }}>{initials(user.name)}</div>
+                  <div class="persona-meta">
+                    <div class="persona-name">{user.name}</div>
+                    <div class="persona-role">{String(user.role || "").toUpperCase() + " · " + (user.title || "")}</div>
+                  </div>
+                </div>
+                <div class="persona-actions">
+                  <button type="button" class="btn btn-sm btn-ghost" onClick={() => switcherOpen = !switcherOpen}>
+                    {switcherOpen ? "Hide" : "Switch Role"}
+                  </button>
+                  <button type="button" class="btn btn-sm btn-ghost" onClick={doSignOut}>Sign Out</button>
+                </div>
+                {switcherOpen ? (
+                  <div class="persona-list">
+                    {(accounts || []).map(acc => (
+                      <button
+                        key={"acc-" + acc.id}
+                        type="button"
+                        class={"persona-opt" + (Number(acc.id) === Number(user.id) ? " current" : "")}
+                        onClick={() => pickUser(acc.id)}
+                      >
+                        <span>{acc.name}</span>
+                        <span class="pill pill-subtle">{acc.role}</span>
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            ) : (
+              <a class="btn btn-primary btn-block" href="/login">Sign In</a>
+            )}
+          </div>
+        </aside>
+      ) : null}
+      <main class={Page.path() === "/login" ? "main-area auth-main" : "main-area"}>
+        {$children}
+      </main>
+      {toast ? (
+        <div class="toast" style={{ "z-index": 600 }}>
+          <span>{toast}</span>
+          <button type="button" class="toast-close" onClick={() => toast = ""}>×</button>
+        </div>
+      ) : null}
+    </div>
+  )
+}

@@ -1,0 +1,56 @@
+// examples/coop/ui/pages/login.lyngl — BayaniCoop Member Sign In
+module coop/pages
+
+pub fn CoopLogin() {
+  Page.title("Sign In — BayaniCoop")
+  let email = state("elena@coop.local")
+  let password = state("coop1234")
+  let err = state("")
+
+  fn doSignIn() {
+    err = "";
+    const res = signIn(email || "", password || "");
+    if (res && res.ok) {
+      navigate(res.redirect || "/", { reload: true });
+    } else {
+      err = (res && res.error) || "Sign in failed.";
+    }
+  }
+
+  fn pickDemo(em) {
+    const dest = switchDemo(em);
+    navigate(dest || "/", { reload: true });
+  }
+
+  return (
+    <div class="auth-page">
+      <div class="auth-card">
+        <div class="brand" style="padding:0;margin-bottom:16px;">
+          <div class="brand-mark">BC</div>
+          <div>
+            <div class="brand-title" style="color:var(--text);">BayaniCoop Portal</div>
+            <div class="card-sub">Sign in (demo password: coop1234)</div>
+          </div>
+        </div>
+        {err ? <div class="alert alert-danger" style="margin-bottom:12px;">{err}</div> : null}
+        <div class="field" style="margin-bottom:10px;"><label>Email</label><input type="email" value={email} onInput={e => email = e.target.value} /></div>
+        <div class="field" style="margin-bottom:14px;"><label>Password</label><input type="password" value={password} onInput={e => password = e.target.value} /></div>
+        <button type="button" class="btn btn-primary" style="width:100%" onClick={doSignIn}>Sign In</button>
+        <div class="demo-grid">
+          {[
+            ["elena@coop.local", "Elena Santos", "Board Chair"],
+            ["marco@coop.local", "Marco Reyes", "Loan Officer"],
+            ["carla@coop.local", "Carla Mendoza", "Regular Member"],
+            ["sofia@coop.local", "Sofia Lim", "Store & Petty Cash"]
+          ].map(dm => (
+            <button key={dm[0]} type="button" class="demo-btn" onClick={() => pickDemo(dm[0])}>
+              <span class="demo-name">{dm[1]}</span>
+              <span class="demo-role">{dm[2]}</span>
+            </button>
+          ))}
+        </div>
+        <div style="margin-top:14px;text-align:center;"><a href="/signup">Apply for BayaniCoop Membership →</a></div>
+      </div>
+    </div>
+  )
+}

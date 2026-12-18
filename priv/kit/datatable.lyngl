@@ -1,0 +1,42 @@
+module ui/components
+
+/// Rows that can be searched and sorted:
+/// <DataTable rows={orders} columns={[{ key: "name", label: "Name" }]} />
+pub fn DataTable(rows: List, columns: List, empty: String = "Nothing here") {
+  let search = state("")
+  let by = state("")
+  let down = state(false)
+
+  fn shown() {
+    const q = search.trim().toLowerCase();
+    const found = rows.filter(r => columns.some(c => String(r[c.key] ?? "").toLowerCase().includes(q)));
+    if (by === "") return found;
+    return [...found].sort((a, b) => (a[by] < b[by] ? -1 : a[by] > b[by] ? 1 : 0) * (down ? -1 : 1));
+  }
+
+  fn sort(key) {
+    down = by === key ? !down : false;
+    by = key;
+  }
+
+  return (
+    <div class="ui-table">
+      <input class="ui-input" type="search" placeholder="Search" value={search} onInput={e => search = e.target.value} />
+      <table>
+        <thead>
+          <tr>
+            {columns.map(c => (
+              <th key={c.key}><button type="button" class="ui-button" onClick={() => sort(c.key)}>{c.label}{by === c.key ? (down ? " ↓" : " ↑") : ""}</button></th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {shown().map((r, i) => (
+            <tr key={i}>{columns.map(c => <td key={c.key}>{String(r[c.key] ?? "")}</td>)}</tr>
+          ))}
+        </tbody>
+      </table>
+      {shown().length === 0 ? <p class="ui-empty">{empty}</p> : null}
+    </div>
+  )
+}

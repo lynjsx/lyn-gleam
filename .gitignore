@@ -1,0 +1,9 @@
+*.beam
+*.ez
+build/
+erl_crash.dump
+/priv/sqlite/lyn_sqlite_port
+/priv/sqlite/lyn_sqlite_port.*[0-9]
+.lyn-cache/
+examples/*/data/
+node_modules/

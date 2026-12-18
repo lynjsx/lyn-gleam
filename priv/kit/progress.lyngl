@@ -1,0 +1,13 @@
+module ui/components
+
+/// A bar: <Progress percent={40} label="Importing" />
+pub fn Progress(percent: Int, label: String = "") {
+  let width = Math.max(0, Math.min(100, percent))
+
+  return (
+    <div class="ui-progress" role="progressbar" aria-valuenow={width} aria-valuemin="0" aria-valuemax="100" aria-label={label}>
+      <div style={"width:" + width + "%"}></div>
+      <span>{label}</span>
+    </div>
+  )
+}

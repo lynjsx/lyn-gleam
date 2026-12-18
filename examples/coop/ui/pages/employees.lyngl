@@ -1,0 +1,54 @@
+// examples/coop/ui/pages/employees.lyngl — Employees & Loan Product Configuration
+module coop/pages
+
+// @Middleware("active_member")
+pub fn CoopEmployees() {
+  Page.title("Employees & Configuration — BayaniCoop")
+  let data = context("coopData", call("coop_full_state"))
+  context_set("pageTitle", "Employees & Configuration")
+  context_set("pageSub", "Manage loan product interest rates, staff roles, and Coop Mart catalog")
+
+  return (
+    <div class="coop-page">
+      <div class="card">
+        <h2 class="card-title">Loan Product Configurations</h2>
+        <div class="table-wrap" style="margin-top:10px;">
+          <table>
+            <thead><tr><th>Code</th><th>Name</th><th>Method</th><th class="num">Rate %</th><th class="num">Max Amount</th><th>Max Term</th></tr></thead>
+            <tbody>
+              {(data.loanConfigs || []).map(c => (
+                <tr key={"cfg-" + c.id}>
+                  <td class="mono">{c.code}</td>
+                  <td>{c.name}</td>
+                  <td>{c.method}</td>
+                  <td class="num">{c.annual_rate + "%"}</td>
+                  <td class="num">{fmtPhp(c.max_amount)}</td>
+                  <td>{c.max_term_months + " mos"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2 class="card-title">Directory &amp; Governance Roles</h2>
+        <div class="table-wrap" style="margin-top:10px;">
+          <table>
+            <thead><tr><th>Code</th><th>Member</th><th>Role</th><th>Status</th></tr></thead>
+            <tbody>
+              {(data.members || []).map(m => (
+                <tr key={"dir-" + m.id}>
+                  <td class="mono">{m.memberCode}</td>
+                  <td>{m.name}</td>
+                  <td>{(m.boardRole || m.employeeRole) || (m.status === "active" ? "Active Member" : "Pending Approval")}</td>
+                  <td><span class={"badge " + (m.status === "active" ? "badge-success" : "badge-warning")}>{m.status}</span></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  )
+}

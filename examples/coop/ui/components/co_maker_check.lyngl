@@ -1,0 +1,33 @@
+module coop/components
+
+/// @Server
+pub fn check_co_maker(amount: Int) -> String {
+  case amount >= 5000 {
+    True -> "This loan needs a co-maker"
+    False -> "No co-maker needed"
+  }
+}
+
+/// Asks the server with check_co_maker() and shows the answer: the `if` follows the state in the browser.
+pub fn CoMakerCheck() {
+  let amount = state(1000)
+  let answer = state("")
+
+  if answer != "" {
+    return (
+      <div class="card" style="display:block;margin-top:16px;padding:16px">
+        <strong>{answer}</strong>
+        {" "}<button type="button" class="btn btn-sm" onClick={fn() { answer = "" }}>Change</button>
+      </div>
+    )
+  }
+
+  return (
+    <div class="card" style="display:block;margin-top:16px;padding:16px">
+      <strong>Co-maker check:</strong> {amount} to borrow
+      {" "}<button type="button" class="btn btn-sm" disabled={amount <= 1000} onClick={fn() { amount = amount - 1000 }}>Less</button>
+      {" "}<button type="button" class="btn btn-sm" onClick={fn() { amount = amount + 1000 }}>More</button>
+      {" "}<button type="button" class="btn btn-sm btn-primary" onClick={fn() { answer = check_co_maker(amount) }}>Ask the co-op</button>
+    </div>
+  )
+}

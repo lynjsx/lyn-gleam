@@ -1,0 +1,129 @@
+// examples/coop/ui/pages/loans.lyngl — Loans, Amortization Quote & Repayments
+module coop/pages
+
+// @Middleware("active_member")
+pub fn CoopLoans() {
+  Page.title("Loans & Co-Makers — BayaniCoop")
+  let data = context("coopData", call("coop_full_state"))
+  let msg = context("coopMsg", "")
+  context_set("pageTitle", "Loans & Co-Makers")
+  context_set("pageSub", "Preview amortization quotes, apply for loans, make repayments, and manage guarantees")
+
+  let cfgId = state("1")
+  let principal = state(30000)
+  let term = state(12)
+  let comakerId = state("0")
+  let purpose = state("Working capital")
+  let quote = state(null)
+
+  fn previewQuote() {
+    quote = loansQuote(Number(cfgId || 1), Number(principal || 30000), Number(term || 12));
+  }
+
+  fn applyLoan() {
+    const res = loansApply(Number(cfgId || 1), Number(principal || 30000), Number(term || 12), purpose || "Loan", Number(comakerId || 0));
+    data = coopState();
+    msg = (res && res.ok) ? ("Application " + res.loanNumber + " submitted.") : ((res && res.error) || "Application failed.");
+  }
+
+  fn payInstallment(lid, amt, lnum) {
+    const res = loansRepay(Number(lid), Number(amt));
+    data = coopState();
+    msg = (res && res.ok) ? ("Installment recorded for " + lnum) : ((res && res.error) || "Payment failed.");
+  }
+
+  return (
+    <div class="coop-page">
+      <div class="grid grid-2">
+        <div class="card">
+          <h2 class="card-title">Loan Calculator &amp; Application</h2>
+          <div class="form-grid" style="margin-top:12px;">
+            <div class="field">
+              <label>Loan Product</label>
+              <select value={String(cfgId)} onChange={e => cfgId = e.target.value}>
+                {(data.loanConfigs || []).map(c => <option key={"lc-" + c.id} value={String(c.id)}>{c.code + " — " + c.name + " (" + c.annual_rate + "% " + c.method + ")"}</option>)}
+              </select>
+            </div>
+            <div class="field">
+              <label>Principal (₱)</label>
+              <input type="number" value={String(principal)} onInput={e => principal = e.target.value} />
+            </div>
+            <div class="field">
+              <label>Term (Months)</label>
+              <input type="number" value={String(term)} onInput={e => term = e.target.value} />
+            </div>
+            <div class="field">
+              <label>Co-Maker</label>
+              <select value={String(comakerId)} onChange={e => comakerId = e.target.value}>
+                <option value="0">None / Self-Backed</option>
+                {(data.members || []).filter(x => x.status === "active").map(x => <option key={"mk-" + x.id} value={String(x.id)}>{x.name + " (" + x.memberCode + ")"}</option>)}
+              </select>
+            </div>
+            <div class="field full">
+              <label>Purpose</label>
+              <input type="text" value={purpose} onInput={e => purpose = e.target.value} />
+            </div>
+          </div>
+          <div class="row-actions" style="margin-top:12px;">
+            <button type="button" class="btn" onClick={previewQuote}>Preview Quote</button>
+            <button type="button" class="btn btn-primary" onClick={applyLoan}>Submit Application</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2 class="card-title">Amortization Quote</h2>
+          {quote ? (
+            <div>
+              <div class="grid grid-2" style="margin:10px 0;">
+                <div><div class="muted">Monthly Payment</div><strong>{fmtPhp(quote.monthlyPayment)}</strong></div>
+                <div><div class="muted">Net Proceeds</div><strong>{fmtPhp(quote.netProceeds)}</strong></div>
+                <div><div class="muted">Total Interest</div><strong>{fmtPhp(quote.totalInterest)}</strong></div>
+                <div><div class="muted">Total Payable</div><strong>{fmtPhp(quote.totalPayable)}</strong></div>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead><tr><th>Mo</th><th class="num">Payment</th><th class="num">Principal</th><th class="num">Interest</th><th class="num">Balance</th></tr></thead>
+                  <tbody>
+                    {(quote.schedule || []).slice(0, 6).map(row => (
+                      <tr key={"qm-" + row.month}>
+                        <td>{String(row.month)}</td>
+                        <td class="num">{fmtPhp(row.payment)}</td>
+                        <td class="num">{fmtPhp(row.principal)}</td>
+                        <td class="num">{fmtPhp(row.interest)}</td>
+                        <td class="num">{fmtPhp(row.balance)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ) : (
+            <div class="empty-state">Click &quot;Preview Quote&quot; to compute monthly amortization.</div>
+          )}
+        </div>
+      </div>
+
+      <div class="card">
+        <h2 class="card-title">{"Cooperative Loans (" + (data.loans || []).length + ")"}</h2>
+        <div class="table-wrap" style="margin-top:10px;">
+          <table>
+            <thead><tr><th>Loan #</th><th>Member</th><th>Product</th><th class="num">Principal</th><th class="num">Balance</th><th>Status</th><th>Action</th></tr></thead>
+            <tbody>
+              {(data.loans || []).map(l => (
+                <tr key={"ln-" + l.id}>
+                  <td class="mono">{l.loan_number}</td>
+                  <td>{l.member_name}</td>
+                  <td>{l.config_code}</td>
+                  <td class="num">{fmtPhp(l.principal)}</td>
+                  <td class="num">{fmtPhp(l.balance)}</td>
+                  <td><span class={"badge " + (l.status === "active" ? "badge-success" : (l.status === "paid" ? "badge-primary" : "badge-warning"))}>{l.status}</span></td>
+                  <td>{l.status === "active" ? <button type="button" class="btn btn-primary btn-sm" onClick={() => payInstallment(l.id, l.monthly_payment, l.loan_number)}>Pay Installment</button> : null}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  )
+}

@@ -1,0 +1,119 @@
+// examples/roster/ui/pages/layout.lyngl — ShiftGrid Shared Layout
+module roster/pages
+
+pub fn RosterLayout(children: String = "") {
+  Page.title("ShiftGrid — Lyn Employee Shift Roster")
+  Page.head("<link rel=\"icon\" type=\"image/svg+xml\" href=\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%234f46e5'/%3E%3Ctext x='16' y='21' text-anchor='middle' fill='white' font-family='system-ui' font-weight='800' font-size='14'%3ESG%3C/text%3E%3C/svg%3E\">")
+  Page.head("<link rel=\"stylesheet\" href=\"/style.css\">")
+
+  let darkCss = ":root{--bg:#0b1120;--surface:#111827;--surface-2:#1e293b;--border:#263248;--text:#f1f5f9;--muted:#94a3b8;--accent:#6366f1;--accent-soft:rgba(99,102,241,.18);--shadow:0 10px 30px rgba(0,0,0,.45)}"
+  let theme = context("theme", "light")
+  let toast = context("toast", "")
+  let pending = live("approvals", call("roster_pending_count"), "pending_approvals_count")
+  let switcherOpen = state(false)
+
+  if theme == "dark" {
+    Page.head("<meta name=\"theme-color\" content=\"#0f172a\"><style>" + darkCss + "</style>")
+  } else {
+    Page.head("<meta name=\"theme-color\" content=\"#f8fafc\">")
+  }
+
+  Page.head_reactive { theme === "dark" ? "<style>:root{--bg:#0b1120;--surface:#111827;--surface-2:#1e293b;--border:#263248;--text:#f1f5f9;--muted:#94a3b8;--accent:#6366f1;--accent-soft:rgba(99,102,241,.18);--shadow:0 10px 30px rgba(0,0,0,.45)}</style>" : "" }
+
+  let user = prop(call("roster_current_persona"))
+  let accounts = prop(call("roster_demo_accounts"))
+
+  fn doSignOut() {
+    sign_out_employee();
+    navigate("/login", { reload: true });
+  }
+
+  fn pickPersona(eid) {
+    switch_persona(Number(eid));
+    switcherOpen = false;
+    navigate(Page.path(), { reload: true });
+  }
+
+  return (
+    <div class={Page.path() === "/login" ? "app-shell auth-shell" : "app-shell"}>
+      {Page.path() !== "/login" ? (
+        <aside class="sidebar">
+          <div class="brand">
+            <span class="brand-mark">SG</span>
+            <div>
+              <div class="brand-name">ShiftGrid</div>
+              <div class="brand-sub">Zero-JS Lyn Roster</div>
+            </div>
+          </div>
+          <nav class="nav-list">
+            <a href="/" class={"nav-item" + (Page.path() === "/" ? " active" : "")}>
+              <span class="nav-ic">▦</span><span>Weekly Roster</span>
+            </a>
+            <a href="/requests" class={"nav-item" + (Page.path() === "/requests" ? " active" : "")}>
+              <span class="nav-ic">⇄</span><span>Swaps &amp; Time Off</span>
+              {Number(pending || 0) > 0 ? <span class="nav-badge">{String(pending)}</span> : null}
+            </a>
+            <a href="/staff" class={"nav-item" + (Page.path() === "/staff" ? " active" : "")}>
+              <span class="nav-ic">◎</span><span>Staff &amp; Depts</span>
+            </a>
+            <a href="/analytics" class={"nav-item" + (Page.path() === "/analytics" ? " active" : "")}>
+              <span class="nav-ic">◩</span><span>Budget &amp; Payroll</span>
+            </a>
+          </nav>
+          <div class="sidebar-spacer"></div>
+          <div class="sidebar-tools">
+            <button type="button" class="btn btn-ghost btn-block" onClick={() => theme = theme === "dark" ? "light" : "dark"}>
+              {theme === "dark" ? "☀ Switch to Light" : "☾ Switch to Dark"}
+            </button>
+            <a href="/_lyn/studio" class="btn btn-ghost btn-block" data-reload="true">⚙ Lyn Studio</a>
+          </div>
+          <div class="persona-box">
+            {user ? (
+              <div>
+                <div class="persona-row">
+                  <div class="avatar">{initials(user.name)}</div>
+                  <div class="persona-meta">
+                    <div class="persona-name">{user.name}</div>
+                    <div class="persona-role">{String(user.role || "").toUpperCase() + " · " + (user.title || "")}</div>
+                  </div>
+                </div>
+                <div class="persona-actions">
+                  <button type="button" class="btn btn-sm btn-ghost" onClick={() => switcherOpen = !switcherOpen}>
+                    {switcherOpen ? "Hide Switcher" : "Switch Role"}
+                  </button>
+                  <button type="button" class="btn btn-sm btn-ghost" onClick={doSignOut}>Sign Out</button>
+                </div>
+                {switcherOpen ? (
+                  <div class="persona-list">
+                    {(accounts || []).slice(0, 5).map(acc => (
+                      <button
+                        key={"acc-" + acc.id}
+                        type="button"
+                        class={"persona-opt" + (Number(acc.id) === Number(user.id) ? " current" : "")}
+                        onClick={() => pickPersona(acc.id)}
+                      >
+                        <span>{acc.name}</span>
+                        <span class="pill pill-subtle">{acc.role}</span>
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            ) : (
+              <a href="/login" class="btn btn-primary btn-block">Sign In</a>
+            )}
+          </div>
+        </aside>
+      ) : null}
+      <main class={Page.path() === "/login" ? "main-area auth-main" : "main-area"}>
+        {$children}
+      </main>
+      {toast ? (
+        <div class="toast" style={{ "z-index": 600 }}>
+          <span>{toast}</span>
+          <button type="button" class="toast-close" onClick={() => toast = ""}>×</button>
+        </div>
+      ) : null}
+    </div>
+  )
+}

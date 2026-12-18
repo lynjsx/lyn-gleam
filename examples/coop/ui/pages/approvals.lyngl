@@ -1,0 +1,98 @@
+// examples/coop/ui/pages/approvals.lyngl — Approvals Queue
+module coop/pages
+
+// @Middleware("active_member")
+pub fn CoopApprovals() {
+  Page.title("Approvals Queue — BayaniCoop")
+  let data = context("coopData", call("coop_full_state"))
+  let msg = context("coopMsg", "")
+  context_set("pageTitle", "Approvals Queue")
+  context_set("pageSub", "Approve new member applications, evaluate loans, and disburse funds")
+
+  fn decideMember(mid, name, dec) {
+    const res = submitMemberDecision(Number(mid), dec);
+    data = coopState();
+    msg = (res && res.ok) ? (name + " " + dec + "d.") : ((res && res.error) || "Action failed.");
+  }
+
+  fn staffApprove(lid, lnum) {
+    const res = submitStaffLoanDecision(Number(lid), "approve");
+    data = coopState();
+    msg = (res && res.ok) ? ("Staff approved " + lnum) : ((res && res.error) || "Failed.");
+  }
+
+  fn boardApprove(lid, lnum) {
+    const res = submitBoardLoanDecision(Number(lid), "approve");
+    data = coopState();
+    msg = (res && res.ok) ? ("Board approved " + lnum) : ((res && res.error) || "Failed.");
+  }
+
+  fn disburse(lid, lnum) {
+    const res = submitDisburseLoan(Number(lid));
+    data = coopState();
+    msg = (res && res.ok) ? ("Disbursed " + lnum) : ((res && res.error) || "Failed.");
+  }
+
+  return (
+    <div class="coop-page">
+      <div class="card">
+        <h2 class="card-title">{"Pending Member Applications (" + (data.members || []).filter(x => x.status === "pending").length + ")"}</h2>
+        {(data.members || []).filter(x => x.status === "pending").length === 0 ? (
+          <div class="empty-state">No pending membership applications.</div>
+        ) : (
+          <div class="table-wrap" style="margin-top:10px;">
+            <table>
+              <thead><tr><th>Code</th><th>Applicant</th><th>Email</th><th class="num">Initial CBU</th><th>Action</th></tr></thead>
+              <tbody>
+                {(data.members || []).filter(x => x.status === "pending").map(pm => (
+                  <tr key={"pm-" + pm.id}>
+                    <td class="mono">{pm.memberCode}</td>
+                    <td>{pm.name}</td>
+                    <td>{pm.email}</td>
+                    <td class="num">{fmtPhp(pm.shareCapital)}</td>
+                    <td>
+                      <div class="row-actions">
+                        <button type="button" class="btn btn-primary btn-sm" onClick={() => decideMember(pm.id, pm.name, "approve")}>Approve</button>
+                        <button type="button" class="btn btn-danger btn-sm" onClick={() => decideMember(pm.id, pm.name, "reject")}>Reject</button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      <div class="card">
+        <h2 class="card-title">{"Loan Evaluation & Disbursement (" + (data.loans || []).filter(l => ["pending_staff", "pending_board", "approved_for_disbursement"].indexOf(l.status) >= 0).length + ")"}</h2>
+        {(data.loans || []).filter(l => ["pending_staff", "pending_board", "approved_for_disbursement"].indexOf(l.status) >= 0).length === 0 ? (
+          <div class="empty-state">All loans processed.</div>
+        ) : (
+          <div class="table-wrap" style="margin-top:10px;">
+            <table>
+              <thead><tr><th>Loan #</th><th>Borrower</th><th class="num">Principal</th><th>Stage</th><th>Action</th></tr></thead>
+              <tbody>
+                {(data.loans || []).filter(l => ["pending_staff", "pending_board", "approved_for_disbursement"].indexOf(l.status) >= 0).map(l => (
+                  <tr key={"pl-" + l.id}>
+                    <td class="mono">{l.loan_number}</td>
+                    <td>{l.member_name}</td>
+                    <td class="num">{fmtPhp(l.principal)}</td>
+                    <td><span class="badge badge-warning">{l.status}</span></td>
+                    <td>
+                      <div class="row-actions">
+                        {l.status === "pending_staff" ? <button type="button" class="btn btn-primary btn-sm" onClick={() => staffApprove(l.id, l.loan_number)}>Staff Approve</button> : null}
+                        {l.status === "pending_board" ? <button type="button" class="btn btn-primary btn-sm" onClick={() => boardApprove(l.id, l.loan_number)}>Board Approve</button> : null}
+                        {l.status === "approved_for_disbursement" ? <button type="button" class="btn btn-accent btn-sm" onClick={() => disburse(l.id, l.loan_number)}>Disburse</button> : null}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}

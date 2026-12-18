@@ -1,0 +1,29 @@
+// examples/site/ui/pages/products/index.lyngl — Product catalog: the list is plain HTML, the delivery quote runs in the browser
+module site/pages
+
+import site/components.{DeliveryQuote}
+
+pub fn SiteProductsIndex(sort: String = "name", q: String = "") {
+  Page.title(q == "" ? "Products" : "Products matching " + q)
+  let items = prop(call("site_catalog_list", sort, q))
+  let sortBy = prop(sort)
+  let filterQ = prop(q)
+
+  return (
+    <section>
+      <h1>Products</h1>
+      <p class="controls">
+        Sort: <a href="/products?sort=name">name</a> · <a href="/products?sort=price">price</a>
+      </p>
+      <ul class="products">
+        {items.map(it => (
+          <li>
+            <a href={"/products/" + it.sku}>{it.name}</a>
+            <span> — {it.price}</span>
+          </li>
+        ))}
+      </ul>
+      <DeliveryQuote />
+    </section>
+  )
+}

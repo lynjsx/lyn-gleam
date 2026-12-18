@@ -1,0 +1,13 @@
+name = "lyn_gleam"
+version = "0.1.0"
+description = "Pages, the parts that react in the browser, and server functions together in .lyngl files"
+licences = ["MIT"]
+repository = { type = "github", user = "lynjsx", repo = "lyn-gleam" }
+links = [{ title = "Website", href = "https://lynjsx.com" }]
+target = "erlang"
+
+[dependencies]
+gleam_stdlib = ">= 1.0.0 and < 2.0.0"
+
+[dev_dependencies]
+gleeunit = ">= 1.0.0 and < 2.0.0"

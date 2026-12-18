@@ -1,0 +1,6 @@
+{
+  "private": true,
+  "description": "Only to rebuild the browser runtime (runtime/build.mjs)",
+  "scripts": { "build": "node runtime/build.mjs" },
+  "devDependencies": { "terser": "5.51.4" }
+}

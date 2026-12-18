@@ -1,0 +1,33 @@
+module kanban/components
+
+/// @Server
+pub fn check_task_size(points: Int) -> String {
+  case points >= 8 {
+    True -> "Split this task"
+    False -> "Fits in one sprint"
+  }
+}
+
+/// Asks the server with check_task_size() and shows the answer: the `if` follows the state in the browser.
+pub fn SizeCheck() {
+  let points = state(1)
+  let answer = state("")
+
+  if answer != "" {
+    return (
+      <div class="card" style="display:block;margin-top:16px;padding:16px">
+        <strong>{answer}</strong>
+        {" "}<button type="button" class="btn btn-sm" onClick={fn() { answer = "" }}>Change</button>
+      </div>
+    )
+  }
+
+  return (
+    <div class="card" style="display:block;margin-top:16px;padding:16px">
+      <strong>Task size:</strong> {points} points
+      {" "}<button type="button" class="btn btn-sm" disabled={points <= 1} onClick={fn() { points = points - 1 }}>Less</button>
+      {" "}<button type="button" class="btn btn-sm" onClick={fn() { points = points + 1 }}>More</button>
+      {" "}<button type="button" class="btn btn-sm btn-primary" onClick={fn() { answer = check_task_size(points) }}>Check the size</button>
+    </div>
+  )
+}

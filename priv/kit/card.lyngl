@@ -1,0 +1,11 @@
+module ui/components
+
+/// A box with a title: <Card title="Orders">…</Card>
+pub fn Card(title: String = "", children: String = "") {
+  return (
+    <section class="ui-card">
+      {title != "" ? <h3>{title}</h3> : null}
+      {children}
+    </section>
+  )
+}

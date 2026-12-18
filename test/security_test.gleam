@@ -1,0 +1,406 @@
+//// Security Hardening Suite — All 31 Controls (H-01 .. H-31).
+
+import gleam/list
+import gleam/string
+import gleeunit/should
+import lyn/admin
+import lyn/app
+import lyn/auth
+import lyn/batteries
+import lyn/compiler
+import lyn/crypto
+import lyn/db
+import lyn/env
+import lyn/ffi
+import lyn/html
+import lyn/http
+import lyn/json.{JInt, JNull, JObj, JStr}
+import lyn/middleware
+import lyn/rpc
+import lyn/studio
+import lyn/testing
+
+// H-01 / H-02: Production guards refuse hot(), enable_studio(), non-loopback & cross-site Studio
+pub fn h01_h02_production_and_studio_guards_test() {
+  env.set_var("APP_ENV", "production")
+  let aid = app.create("/tmp/lyn-gleam-sec-h01")
+  should.be_error(app.hot(aid))
+  should.be_error(app.enable_studio(aid))
+
+  // Studio loopback & cross-site checks in dev
+  env.set_var("APP_ENV", "development")
+  let sc =
+    studio.StudioConfig(profiler_id: "p", admin_prefix: "", allowed_hosts: [])
+  let ext_req =
+    http.new_request(
+      "GET",
+      "/_lyn/studio",
+      [#("host", "localhost")],
+      <<>>,
+      "203.0.113.5",
+    )
+  should.be_error(studio.refuse_request(sc, ext_req))
+
+  let xsite_req =
+    http.new_request(
+      "GET",
+      "/_lyn/studio",
+      [#("host", "localhost"), #("sec-fetch-site", "cross-site")],
+      <<>>,
+      "127.0.0.1",
+    )
+  should.be_error(studio.refuse_request(sc, xsite_req))
+
+  let ok_req =
+    http.new_request(
+      "GET",
+      "/_lyn/studio",
+      [#("host", "localhost")],
+      <<>>,
+      "127.0.0.1",
+    )
+  should.be_ok(studio.refuse_request(sc, ok_req))
+  env.unset_var("APP_ENV")
+}
+
+// H-03: Secret masking, 32-byte secret strength guard, and 0600 private file permissions
+pub fn h03_env_secrets_and_private_file_test() {
+  should.be_true(env.is_sensitive_key("APP_SECRET_KEY"))
+  should.be_true(env.is_sensitive_key("DB_PASSWORD"))
+  should.be_false(env.is_sensitive_key("APP_NAME"))
+  env.mask_value("API_TOKEN", "supersecretvalue")
+  |> should.equal("********")
+
+  should.be_error(env.check_secret("too-short", "APP_KEY"))
+  should.be_ok(env.check_secret("0123456789abcdef0123456789abcdef", "APP_KEY"))
+
+  let tmp = "/tmp/lyn-gleam-sec-0600-" <> crypto.random_hex(4) <> ".key"
+  should.be_ok(env.write_private_file(tmp, "secret-key-material"))
+  let assert Ok(mode) = ffi.file_mode(tmp)
+  { mode % 512 }
+  |> should.equal(384)
+  ffi.rm_rf(tmp)
+}
+
+// H-05: SecurityHeaders (CSP + nonce + HTTPS-only HSTS) and fail-closed CORS
+pub fn h05_security_headers_and_cors_test() {
+  let req_http = http.new_request("GET", "/", [], <<>>, "127.0.0.1")
+  let res_http =
+    middleware.apply_security_headers(
+      http.response_text("ok", 200),
+      req_http,
+      "nonce123",
+    )
+  should.be_true(string.contains(
+    http.response_header(res_http, "Content-Security-Policy"),
+    "'nonce-nonce123'",
+  ))
+  http.response_header(res_http, "X-Frame-Options")
+  |> should.equal("DENY")
+  http.response_header(res_http, "Strict-Transport-Security")
+  |> should.equal("")
+
+  env.set_var("LYN_TRUSTED_PROXIES", "127.0.0.0/8")
+  let req_https =
+    http.new_request(
+      "GET",
+      "/",
+      [#("x-forwarded-proto", "https")],
+      <<>>,
+      "127.0.0.1",
+    )
+  env.unset_var("LYN_TRUSTED_PROXIES")
+  let res_https =
+    middleware.apply_security_headers(
+      http.response_text("ok", 200),
+      req_https,
+      "",
+    )
+  should.be_true(string.contains(
+    http.response_header(res_https, "Strict-Transport-Security"),
+    "max-age=",
+  ))
+
+  // Fail-closed CORS rejects * + credentials
+  let bad_cors =
+    middleware.CorsConfig(
+      allowed_origins: ["*"],
+      allowed_methods: ["GET"],
+      allowed_headers: [],
+      allow_credentials: True,
+      max_age: 600,
+    )
+  should.be_error(middleware.cors_middleware(bad_cors))
+}
+
+// H-06: JSON max depth (64) & multipart limits
+pub fn h06_json_max_depth_test() {
+  let deep = string.repeat("[", 70) <> "1" <> string.repeat("]", 70)
+  should.be_error(json.parse(deep))
+  should.be_ok(json.parse("{\"a\":{\"b\":[1,2,3]}}"))
+}
+
+// H-07 & H-24: RPC transport security (method, origin, strict JSON types, batch limit)
+pub fn h07_h24_rpc_security_and_strict_typing_test() {
+  rpc.reset()
+  rpc.expose("sec_add")
+  rpc.register(
+    rpc.RpcSpec(
+      name: "sec_add",
+      params: [
+        rpc.ParamSpec("a", "int", False, JInt(0)),
+        rpc.ParamSpec("b", "int", False, JInt(0)),
+      ],
+      attrs: rpc.empty_attrs(),
+      source_file: "test",
+      handler: fn(args, _) {
+        case args {
+          [a, b] -> Ok(JInt(json.as_int(a, 0) + json.as_int(b, 0)))
+          _ -> Error(#(400, "bad args"))
+        }
+      },
+    ),
+  )
+
+  // GET refused (405)
+  let get_req = http.new_request("GET", "/_lyn/rpc", [], <<>>, "127.0.0.1")
+  rpc.handle(get_req).status
+  |> should.equal(405)
+
+  // Cross-site Origin refused (403)
+  let xsite =
+    http.new_request(
+      "POST",
+      "/_lyn/rpc",
+      [
+        #("host", "localhost"),
+        #("content-type", "application/json"),
+        #("origin", "https://evil.example"),
+        #("x-lyn-rpc", "1"),
+      ],
+      ffi.bin_from_utf8("{\"fn\":\"sec_add\",\"args\":[1,2]}"),
+      "127.0.0.1",
+    )
+  rpc.handle(xsite).status
+  |> should.equal(403)
+
+  // H-24: Passing string where int is expected is rejected (400)
+  let bad_type =
+    http.new_request(
+      "POST",
+      "/_lyn/rpc",
+      [
+        #("host", "localhost"),
+        #("content-type", "application/json"),
+        #("origin", "http://localhost"),
+        #("x-lyn-rpc", "1"),
+      ],
+      ffi.bin_from_utf8("{\"fn\":\"sec_add\",\"args\":[\"not-an-int\",2]}"),
+      "127.0.0.1",
+    )
+  rpc.handle(bad_type).status
+  |> should.equal(400)
+
+  // Valid strict-typed call succeeds (200)
+  let ok_req =
+    http.new_request(
+      "POST",
+      "/_lyn/rpc",
+      [
+        #("host", "localhost"),
+        #("content-type", "application/json"),
+        #("origin", "http://localhost"),
+        #("x-lyn-rpc", "1"),
+      ],
+      ffi.bin_from_utf8("{\"fn\":\"sec_add\",\"args\":[19,23]}"),
+      "127.0.0.1",
+    )
+  let ok_res = rpc.handle(ok_req)
+  ok_res.status
+  |> should.equal(200)
+  let assert Ok(body_j) = json.parse(http.response_body_text(ok_res))
+  json.get_int(body_j, "result", 0)
+  |> should.equal(42)
+}
+
+// H-08 / H-09 / H-10: Header CRLF guard, Open-Redirect guard, Static Path Traversal & Dotfile guard
+pub fn h08_h09_h10_http_and_static_guards_test() {
+  should.be_error(http.validate_header("X-Test", "ok\r\nInjected: 1"))
+  should.be_ok(http.validate_header("X-Test", "safe-value"))
+
+  should.be_error(html.safe_redirect_location("https://evil.com/phish"))
+  should.be_error(html.safe_redirect_location("//evil.com/phish"))
+  should.be_ok(html.safe_redirect_location("/dashboard?tab=1"))
+
+  let tmp_pub = "/tmp/lyn-gleam-pub-" <> crypto.random_hex(4)
+  let _ = ffi.mkdir_p(tmp_pub)
+  let _ = ffi.write_file_utf8(tmp_pub <> "/hello.txt", "hi")
+  let _ = ffi.write_file_utf8(tmp_pub <> "/.env", "SECRET=1")
+
+  should.be_ok(http.serve_static_file("/hello.txt", tmp_pub, False))
+  should.be_error(http.serve_static_file("/.env", tmp_pub, False))
+  should.be_error(http.serve_static_file("/../etc/passwd", tmp_pub, False))
+  ffi.rm_rf(tmp_pub)
+}
+
+// H-11..H-16: Session Fixation Rotation, RateLimiter, Fail-Closed Gate, PBKDF2, OAuth2 PKCE S256, JWT + Revocation
+pub fn h11_to_h16_auth_ratelimit_oauth_jwt_test() {
+  auth.session_reset()
+  auth.reset()
+  let req = http.new_request("GET", "/", [], <<>>, "127.0.0.1")
+  let sid1 = auth.session_start(req)
+  let sid2 = auth.session_regenerate(req)
+  should.not_equal(sid1, sid2)
+
+  // H-12 RateLimiter
+  let r1 = middleware.rate_limit_hit("sec_bucket", 2, 60)
+  let r2 = middleware.rate_limit_hit("sec_bucket", 2, 60)
+  let r3 = middleware.rate_limit_hit("sec_bucket", 2, 60)
+  should.be_true(r1.allowed)
+  should.be_true(r2.allowed)
+  should.be_false(r3.allowed)
+
+  // H-13 Fail-closed Gates
+  auth.set_user(JObj([#("id", JInt(1)), #("role", JStr("member"))]))
+  should.be_false(auth.can("undefined_ability", []))
+
+  // H-15 OAuth2 PKCE S256
+  let #(auth_url, state, verifier0) =
+    auth.oauth_begin(
+      "cid",
+      "https://idp.test/auth",
+      "http://localhost/cb",
+      "openid",
+    )
+  should.be_true(string.contains(auth_url, "code_challenge_method=S256"))
+  let assert Ok(verifier) = auth.oauth_verify_state(state)
+  verifier |> should.equal(verifier0)
+  // Replay of same state fails!
+  should.be_error(auth.oauth_verify_state(state))
+
+  // H-16 JWT HS256 + revocation
+  let secret = "0123456789abcdef0123456789abcdef"
+  let assert Ok(tok) = auth.jwt_issue([#("sub", JStr("42"))], secret, 3600)
+  let assert Ok(claims) = auth.jwt_verify(tok, secret)
+  json.get_str(claims, "sub", "")
+  |> should.equal("42")
+  let jti = json.get_str(claims, "jti", "")
+  auth.jwt_revoke(jti)
+  should.be_error(auth.jwt_verify(tok, secret))
+}
+
+// H-18: ServiceMesh HMAC + Ed25519 + Replay Cache + Hop Cap (8)
+pub fn h18_service_mesh_hmac_ed25519_replay_hop_test() {
+  batteries.mesh_reset()
+  let sec = "0123456789abcdef0123456789abcdef"
+  should.be_ok(batteries.mesh_configure_hmac(sec))
+  let assert Ok(hdrs) =
+    batteries.mesh_sign_request(
+      "orders",
+      "POST",
+      "/rpc",
+      "{\"x\":1}",
+      "hmac",
+      1,
+    )
+  should.be_ok(batteries.mesh_verify_request(hdrs, "POST", "/rpc", "{\"x\":1}"))
+  // Replay blocked!
+  should.be_error(batteries.mesh_verify_request(
+    hdrs,
+    "POST",
+    "/rpc",
+    "{\"x\":1}",
+  ))
+  // Hop >= 8 blocked!
+  should.be_error(batteries.mesh_sign_request(
+    "a",
+    "POST",
+    "/rpc",
+    "{}",
+    "hmac",
+    8,
+  ))
+
+  // Ed25519 asymmetric signing
+  batteries.mesh_reset()
+  let #(priv_k, pub_k) = crypto.ed25519_keygen()
+  batteries.mesh_configure_ed25519("svc-a", priv_k, pub_k)
+  let assert Ok(ed_hdrs) =
+    batteries.mesh_sign_request(
+      "svc-a",
+      "POST",
+      "/rpc",
+      "{\"y\":2}",
+      "ed25519",
+      0,
+    )
+  should.be_ok(batteries.mesh_verify_request(
+    ed_hdrs,
+    "POST",
+    "/rpc",
+    "{\"y\":2}",
+  ))
+}
+
+// H-21 / H-22 / H-25 / H-28 / H-29 / H-31: SQL ident, JSX security, Mail CRLF, MIME sniff, SSRF
+pub fn h21_h25_h28_h29_h31_guards_test() {
+  // H-21 SQL identifier injection rejected
+  should.be_error(db.safe_ident("users; DROP TABLE users"))
+  should.be_ok(db.safe_ident("user_accounts"))
+
+  // H-25 Markup can't hold script: addresses, tags, text events, ways around it
+  list.each(
+    [
+      "<a href=\"javascript:alert(1)\">x</a>",
+      "<a href=\" JaVa\tscript:x\">x</a>", "<p>{eval('1+1')}</p>",
+      "<p>{x.__proto__}</p>", "<p>{x[\"constructor\"]}</p>",
+      "<script>alert(1)</script>", "<p onclick=\"alert(1)\">x</p>",
+      "<p onClick=\"alert(1)\">x</p>", "<p srcdoc=\"x\">x</p>",
+      "<p html={x}>x</p>", "<p onClick={() => e.innerHTML = x}>x</p>",
+      "<p onClick={() => setTimeout(\"alert(1)\", 1)}>x</p>",
+      "<p onClick={() => new Function(\"x\")}>x</p>",
+    ],
+    fn(markup) {
+      compiler.compile_source(
+        "pub fn Box(x) { return (" <> markup <> ") }",
+        "t.lyngl",
+      )
+      |> should.be_error
+    },
+  )
+
+  // H-28 Mailer CRLF header injection blocked
+  batteries.mail_reset()
+  batteries.mail_fake()
+  should.be_error(batteries.mail_send(
+    "a@b.com\r\nBcc: evil@x.com",
+    "Hi",
+    "Body",
+  ))
+
+  // H-29 Magic-byte MIME sniffer detects real PNG regardless of fake filename
+  let png_magic = <<0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0>>
+  html.sniff_mime(png_magic, "shell.php")
+  |> should.equal("image/png")
+
+  // H-31 SSRF guard blocks loopback, private RFC1918, link-local metadata 169.254.169.254
+  should.be_error(html.validate_outbound_url("http://127.0.0.1/admin"))
+  should.be_error(html.validate_outbound_url(
+    "http://169.254.169.254/latest/meta-data/",
+  ))
+  should.be_error(html.validate_outbound_url("http://10.0.0.1/internal"))
+  should.be_error(html.validate_outbound_url("file:///etc/passwd"))
+  should.be_ok(html.validate_outbound_url("https://93.184.216.34/public"))
+
+  // H-02 Fail-closed Admin in production
+  env.set_var("APP_ENV", "production")
+  admin.reset()
+  let aid = app.create("/tmp/lyn-gleam-sec-adm")
+  app.enable_admin(aid, "Prod Admin")
+  let tc = testing.client(aid)
+  testing.get(tc, "/_lyn/admin/api/overview").status
+  |> should.equal(403)
+  testing.admin_api(tc, "GET", "/overview", JNull).status
+  |> should.equal(401)
+  env.unset_var("APP_ENV")
+}

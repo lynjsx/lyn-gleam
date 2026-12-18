@@ -1,0 +1,71 @@
+// examples/coop/ui/pages/board.lyngl — Board of Directors Governance Portal
+module coop/pages
+
+// @Middleware("active_member")
+pub fn CoopBoard() {
+  Page.title("Board of Directors — BayaniCoop")
+  let data = context("coopData", call("coop_full_state"))
+  let msg = context("coopMsg", "")
+  context_set("pageTitle", "Board of Directors")
+  context_set("pageSub", "Propose and vote on cooperative governance resolutions")
+
+  let resTitle = state("")
+  let resSummary = state("")
+
+  fn propose() {
+    const res = submitResolution(resTitle || "", resSummary || "");
+    if (res && res.ok) { resTitle = ""; resSummary = ""; }
+    data = coopState();
+    msg = (res && res.ok) ? ("Proposed " + res.code) : ((res && res.error) || "Failed.");
+  }
+
+  fn vote(rid, choice) {
+    const res = submitResolutionVote(Number(rid), choice);
+    data = coopState();
+    msg = (res && res.ok) ? ("Recorded " + choice.toUpperCase() + " vote.") : ((res && res.error) || "Vote failed.");
+  }
+
+  return (
+    <div class="coop-page">
+      {(data.member && data.member.isDirector) ? (
+        <div class="card">
+          <h2 class="card-title">Propose Board Resolution</h2>
+          <div class="form-grid" style="margin-top:10px;">
+            <div class="field"><label>Title</label><input type="text" value={resTitle} onInput={e => resTitle = e.target.value} /></div>
+            <div class="field"><label>Summary</label><input type="text" value={resSummary} onInput={e => resSummary = e.target.value} /></div>
+          </div>
+          <div style="margin-top:10px;">
+            <button type="button" class="btn btn-primary btn-sm" onClick={propose}>Submit Resolution</button>
+          </div>
+        </div>
+      ) : null}
+
+      <div class="card">
+        <h2 class="card-title">{"Resolutions (" + (data.resolutions || []).length + ")"}</h2>
+        <div class="table-wrap" style="margin-top:10px;">
+          <table>
+            <thead><tr><th>Code</th><th>Resolution</th><th>Tally</th><th>Status</th><th>Vote</th></tr></thead>
+            <tbody>
+              {(data.resolutions || []).map(r => (
+                <tr key={"br-" + r.id}>
+                  <td class="mono">{r.code}</td>
+                  <td><strong>{r.title}</strong><div class="card-sub">{r.summary}</div></td>
+                  <td>{r.yesVotes + " Yes / " + r.noVotes + " No"}</td>
+                  <td><span class={"badge " + (r.status === "approved" ? "badge-success" : "badge-warning")}>{r.status}</span></td>
+                  <td>
+                    {(data.member && data.member.isDirector && r.status === "open") ? (
+                      <div class="row-actions">
+                        <button type="button" class="btn btn-primary btn-sm" onClick={() => vote(r.id, "yes")}>Vote Yes</button>
+                        <button type="button" class="btn btn-danger btn-sm" onClick={() => vote(r.id, "no")}>Vote No</button>
+                      </div>
+                    ) : null}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  )
+}

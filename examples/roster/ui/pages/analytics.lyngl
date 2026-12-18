@@ -1,0 +1,87 @@
+// examples/roster/ui/pages/analytics.lyngl — Budget & Payroll Analytics
+module roster/pages
+
+pub fn RosterAnalytics(week: String = "") {
+  Page.title("Budget & Payroll — ShiftGrid")
+  let toast = context("toast", "")
+  let data = state(call("roster_get_analytics", week))
+
+  fn runAutoSchedule() {
+    const res = dispatch_auto_schedule((data && data.week) || "");
+    if (res && res.ok && res.url) navigate(res.url);
+  }
+
+  fn exportPayroll() {
+    const res = dispatch_payroll_export((data && data.week) || "");
+    if (res && res.ok && res.url) navigate(res.url);
+  }
+
+  return (
+    <div class="page">
+      <header class="page-head">
+        <div>
+          <h1>Budget &amp; Payroll Analytics</h1>
+          <p class="muted">{"Week of " + ((data && data.weekLabel) || "")}</p>
+        </div>
+        {data.isManager ? (
+          <div class="head-actions">
+            <button type="button" class="btn btn-sm" onClick={runAutoSchedule}>⚡ Auto-Schedule Week</button>
+            <button type="button" class="btn btn-sm btn-primary" onClick={exportPayroll}>⬇ Export Payroll CSV</button>
+          </div>
+        ) : null}
+      </header>
+
+      <section class="kpi-strip">
+        <div class="kpi-card">
+          <div class="kpi-label">Weekly Budget</div>
+          <div class="kpi-val">{fmtMoney(data.forecast && data.forecast.totalBudget)}</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Projected Spend</div>
+          <div class="kpi-val">{fmtMoney(data.forecast && data.forecast.projectedCost)}</div>
+          <div class="kpi-sub">{String((data.forecast && data.forecast.budgetPct) || 0) + "% utilized"}</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Overtime Exposure</div>
+          <div class="kpi-val">{String((data.forecast && data.forecast.overtimeHours) || 0) + "h"}</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Total Hours</div>
+          <div class="kpi-val">{String((data.forecast && data.forecast.totalHours) || 0) + "h"}</div>
+        </div>
+      </section>
+
+      <div class="two-col">
+        <section class="panel stack">
+          <h2>Department Budget Utilization</h2>
+          {(data.departments || []).map(d => (
+            <div key={"bd-" + d.id} class="budget-row">
+              <div class="row-between">
+                <strong><span class="dot" style={{ background: d.color }}></span>{" " + d.code + " · " + d.name}</strong>
+                <span class="small muted">{fmtMoney(d.spend) + " / " + fmtMoney(d.budget) + " (" + d.pct + "%)"}</span>
+              </div>
+              <div class="progress-track">
+                <div class={"progress-fill" + (Number(d.pct) > 100 ? " fill-danger" : (Number(d.pct) > 85 ? " fill-warn" : ""))} style={{ width: Math.min(100, Number(d.pct || 0)) + "%" }}></div>
+              </div>
+            </div>
+          ))}
+        </section>
+
+        <section class="panel stack">
+          <h2>Recent Schedule Audit Trail</h2>
+          <div class="audit-list">
+            {(data.auditLogs || []).map(l => (
+              <div key={"al-" + l.id} class="audit-row">
+                <div class="row-between">
+                  <strong>{l.actor_name}</strong>
+                  <span class="pill pill-subtle">{l.action}</span>
+                </div>
+                <div class="small muted">{l.summary}</div>
+              </div>
+            ))}
+          </div>
+        </section>
+      </div>
+    </div>
+  )
+}

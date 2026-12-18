@@ -1,0 +1,144 @@
+// examples/coop/ui/pages/index.lyngl — BayaniCoop Member Dashboard
+module coop/pages
+
+import coop/components.{CoMakerCheck}
+
+// @Middleware("active_member")
+pub fn CoopIndex() {
+  Page.title("Cooperative Dashboard — BayaniCoop")
+  let data = context("coopData", call("coop_full_state"))
+  let msg = context("coopMsg", "")
+  context_set("pageTitle", "Cooperative Dashboard")
+  context_set("pageSub", "Welcome back to BayaniCoop Multi-Purpose Cooperative")
+
+  fn switchTo(email) {
+    const dest = switchDemo(email);
+    navigate(dest || "/", { reload: true });
+  }
+
+  fn coMakerAct(rid, decision) {
+    const res = loansCoMakerDecision(Number(rid), decision);
+    data = coopState();
+    msg = (res && res.ok) ? (decision === "accept" ? "Co-maker guarantee accepted." : "Co-maker request declined.") : ((res && res.error) || "Unable to respond.");
+  }
+
+  return (
+    <div class="coop-page">
+      <div class="grid grid-4">
+        <div class="stat-card">
+          <span class="stat-label">Total Savings &amp; CBU</span>
+          <span class="stat-value">{fmtPhp(Number((data.member && data.member.shareCapital) || 0) + Number((data.member && data.member.regularSavings) || 0) + Number((data.member && data.member.timeDeposit) || 0))}</span>
+          <span class="stat-note">{"CBU " + fmtPhp(data.member && data.member.shareCapital) + " · Reg " + fmtPhp(data.member && data.member.regularSavings)}</span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">Active Loan Balance</span>
+          <span class="stat-value">{fmtPhp(data.loanBalance)}</span>
+          <span class="stat-note">{"Net Member Equity: " + fmtPhp(Number((data.member && data.member.shareCapital) || 0) + Number((data.member && data.member.regularSavings) || 0) + Number((data.member && data.member.timeDeposit) || 0) - Number(data.loanBalance || 0))}</span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">Co-Maker Exposure</span>
+          <span class="stat-value">{fmtPhp(data.coMakerExposure)}</span>
+          <span class="stat-note">{(data.pendingCoMakerList || []).length + " pending invitation(s)"}</span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">Raffle &amp; Rewards</span>
+          <span class="stat-value">{String(data.myTicketCount || 0) + " Tickets"}</span>
+          <span class="stat-note">{String((data.member && data.member.rewardPoints) || 0) + " Coop Mart points"}</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Quick Role Switcher (Demo)</h2>
+            <div class="card-sub">Switch perspectives across Member, Loan Officer, Store Clerk, Treasurer, and Board Chair</div>
+          </div>
+          <a class="btn btn-sm" href="/export/ledger.csv" data-reload="true">⬇ Export Ledger CSV</a>
+        </div>
+        <div class="row-actions">
+          {[
+            ["elena@coop.local", "Elena (Board Chair)"],
+            ["marco@coop.local", "Marco (Loan Officer)"],
+            ["carla@coop.local", "Carla (Member)"],
+            ["sofia@coop.local", "Sofia (Store & Petty Cash)"],
+            ["david@coop.local", "David (Treasurer)"],
+            ["ramon@coop.local", "Ramon (Director)"]
+          ].map(dm => (
+            <button key={dm[0]} type="button" class={"btn btn-sm" + ((data.member && data.member.email === dm[0]) ? " btn-primary" : "")} onClick={() => switchTo(dm[0])}>
+              {dm[1]}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div class="grid grid-2">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Co-Maker Guarantee Requests</h2>
+              <div class="card-sub">Members asking you to co-guarantee their loan application</div>
+            </div>
+            <a class="btn btn-sm" href="/loans">Open Loans Portal</a>
+          </div>
+          {(data.pendingCoMakerList || []).length === 0 ? (
+            <div class="empty-state">No pending co-maker invitations right now.</div>
+          ) : (
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Loan #</th><th>Borrower</th><th class="num">Guaranteed</th><th>Action</th></tr>
+                </thead>
+                <tbody>
+                  {(data.pendingCoMakerList || []).map(r => (
+                    <tr key={"cm-" + r.id}>
+                      <td class="mono">{r.loanNumber}</td>
+                      <td>{r.borrowerName}</td>
+                      <td class="num">{fmtPhp(r.guaranteedAmount)}</td>
+                      <td>
+                        <div class="row-actions">
+                          <button type="button" class="btn btn-primary btn-sm" onClick={() => coMakerAct(r.id, "accept")}>Accept</button>
+                          <button type="button" class="btn btn-danger btn-sm" onClick={() => coMakerAct(r.id, "decline")}>Decline</button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Open Board Resolutions</h2>
+              <div class="card-sub">Active cooperative governance items</div>
+            </div>
+            <a class="btn btn-sm" href="/board">Board Portal</a>
+          </div>
+          {(data.resolutions || []).filter(r => r.status === "open").length === 0 ? (
+            <div class="empty-state">No open board resolutions.</div>
+          ) : (
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th>Code</th><th>Title</th><th>Votes</th></tr>
+                </thead>
+                <tbody>
+                  {(data.resolutions || []).filter(r => r.status === "open").map(r => (
+                    <tr key={"res-" + r.id}>
+                      <td class="mono">{r.code}</td>
+                      <td>{r.title}</td>
+                      <td><span class="badge badge-primary">{r.yesVotes + " Yes / " + r.noVotes + " No"}</span></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </div>
+      <CoMakerCheck />
+    </div>
+  )
+}

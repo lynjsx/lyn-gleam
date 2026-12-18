@@ -1,0 +1,16 @@
+module ui/components
+
+/// A dialog: {open ? <Modal title="Delete?" onClose={() => open = false}>…</Modal> : null}
+pub fn Modal(title: String, onClose: Event = null, children: String = "") {
+  return (
+    <div class="ui-overlay" onClick={onClose}>
+      <div class="ui-modal" role="dialog" aria-modal="true" aria-label={title} onClick={e => e.stopPropagation()}>
+        <header>
+          <h3>{title}</h3>
+          <button type="button" class="ui-button" aria-label="Close" onClick={onClose}>×</button>
+        </header>
+        {children}
+      </div>
+    </div>
+  )
+}

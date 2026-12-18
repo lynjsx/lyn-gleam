@@ -1,0 +1,108 @@
+# Lyn Gleam (.lyngl · v0.1.0)
+
+> Version: v0.1.0 · Repository: https://github.com/lynjsx/lyn-gleam
+> Full-stack web framework for Gleam on Erlang/OTP 27+. A `.lyngl` file holds components (functions that start with a capital and return markup) and `/// @Server` functions. The server renders HTML; event handlers, derived values and changing markup are translated to JavaScript. A handler calls a server function like a local one (`POST /_lyn/rpc`), without `await`. Database, jobs, mail and endpoints are Gleam modules in `src/`.
+
+## Commands
+
+```bash
+export PATH="/path/to/lyn-gleam/bin:$PATH"     # not on Hex: clone the repository
+lyngl new my-app && lyngl dev my-app           # http://127.0.0.1:8080, Studio at /_lyn/studio
+lyngl check my-app                             # errors in .lyngl files; `gleam build` checks src/
+lyngl list my-app                              # pages, endpoints, server functions
+lyngl migrate | queue:work | schedule:work     # see docs/cli.md
+APP_ENV=production APP_KEY=… lyngl serve my-app
+```
+
+`lyn.json`: `{"sources": ["ui"], "pages": "ui/pages", "navigation": "spa", "boot_module": "my_app"}`. `src/my_app.gleam` has `pub fn boot(app_id: String, project_dir: String) -> Nil`, which runs once before the first request.
+
+## A page
+
+```gleam
+// ui/pages/index.lyngl
+module shop/pages
+
+/// @Server
+pub fn quote_delivery(items: Int) -> String {
+  case items >= 5 { True -> "Free delivery" False -> "Delivery for $4" }
+}
+
+pub fn Home() {
+  Page.title("Shop")
+  let items = state(1)                    // top of the component only
+  let answer = state("")
+  let teas = prop(call("teas"))           // a Gleam function: ssr.register_fn("teas", fn(args) { … })
+
+  if answer != "" {                       // follows the state in the browser
+    return <p>{answer} <button onClick={fn() { answer = "" }}>Change</button></p>
+  }
+
+  return (
+    <main>
+      <ul>{teas.map(t => <li key={t.id}>{t.name}</li>)}</ul>
+      {items} items <button onClick={fn() { items = items + 1 }}>More</button>
+      <button onClick={fn() { answer = quote_delivery(items) }}>Ask</button>
+    </main>
+  )
+}
+```
+
+```gleam
+// src/my_app.gleam
+import lyn/json.{JArr, JInt, JObj, JStr}
+import lyn/ssr
+
+pub fn boot(_app_id: String, _project_dir: String) -> Nil {
+  ssr.register_fn("teas", fn(_args) {
+    JArr([JObj([#("id", JInt(1)), #("name", JStr("Sencha"))])])
+  })
+}
+```
+
+## Rules
+
+- **Files**: `ui/pages/index.lyngl` is `/`, `ui/pages/blog/[slug].lyngl` is `/blog/{slug}`; or `/// @Route("/x/{id}")`. The page is the first component of the file. `layout.lyngl` wraps its folder, `not_found.lyngl` is the 404. Each file starts with `module a/b`; other components come with `import a/components.{Card, Badge}`. Component and server function names are unique in the app.
+- **Language**: JavaScript's expressions (`? :`, `&&`, `??`, `=>`, spread, `map`, `filter`) plus Gleam's `case`, `|>`, `<>`, `True`, `fn`. It is not checked by Gleam's compiler. No destructuring, no `{...props}` on elements, no `async`/`await`.
+- **State**: `state(x)`, `context("name", first)` (shared on the page), `prop(x)` (from the server, readable in the browser), `live("channel", first, "server_fn", [args])`. Assign new values: `items = [...items, x]`. Props don't follow the parent's state.
+- **Server functions**: `/// @Server` in `.lyngl`, or `rpc.register(rpc.RpcSpec(...))` in Gleam, whose `Error(#(422, "text"))` arrives as `err.status` and `err.message`. `call("name", …)` works only on the server.
+- **Guards**, as `///` lines above a page or server function: `@Auth`, `@Can("gate")`, `@Permission("orders.refund")`, `@Middleware("name")`, `@RateLimit(30, 60)`. A page's guard doesn't cover the functions it calls. Unknown or useless guards are compile errors.
+- **Endpoints**: `app.add_endpoint(app_id, "POST", "/api/x/{id}", "name", rpc.empty_attrs(), [#("id", "int")], fn(req, params) { http.response_json(value, 200) })`.
+- **Values** between Lyn and Gleam are `lyn/json.JVal`: `JObj([#("id", JInt(1))])`, `json.get_str(row, "name", "")`.
+- **Database**: `db.connect("sqlite:/path")`, `db.query(sql, [JInt(1)])`, `db.first`, `db.execute`, `db.insert_get_id`, `db.transaction(fn() { … })`, migrations in `migrations/*.sql` with a `-- down` part.
+- **Validation**: `validation.validate(obj, [#("name", "required|min:2|max:80")])` gives `Ok(Nil)` or `Error([#(field, message)])`.
+- **Jobs**: `batteries.queue_register("name", fn(payload, job_id) { Ok(result) })`, `batteries.queue_dispatch(name, payload, "default", 0, owner)`, run by `lyngl queue:work`. `batteries.schedule_call(name, "0 3 * * *", text, fn)`.
+
+## Security
+
+- Anyone can call an exposed server function with any arguments: check the user and the values in it.
+- State, `prop`, `context` and results of functions reach the browser whole. Never put a row with secrets in them.
+- Live channels are closed until `batteries.live_channel(pattern, fn(user, params) { … })` opens them.
+- Production: `APP_ENV=production`, an `APP_KEY` of 32 bytes or more, `LYN_TRUSTED_PROXIES` behind a proxy.
+
+## Guides
+
+- [Getting Started](https://raw.githubusercontent.com/lynjsx/lyn-gleam/main/docs/getting-started.md): Install, a first page, project layout, `lyn.json`, `.env`
+- [Snippets](https://raw.githubusercontent.com/lynjsx/lyn-gleam/main/docs/snippets.md): Short recipes to copy
+- [Command Line](https://raw.githubusercontent.com/lynjsx/lyn-gleam/main/docs/cli.md): Every `lyngl` command, and checks for CI
+- [Components](https://raw.githubusercontent.com/lynjsx/lyn-gleam/main/docs/components.md): Markup, state, events, server functions, drag and drop
+- [Pages, Layouts and Navigation](https://raw.githubusercontent.com/lynjsx/lyn-gleam/main/docs/pages.md): URLs, parameters, titles, layouts, 404
+- [Shared Context](https://raw.githubusercontent.com/lynjsx/lyn-gleam/main/docs/context.md): State that several components share
+- [The Language of `.lyngl`](https://raw.githubusercontent.com/lynjsx/lyn-gleam/main/docs/browser-stdlib.md): What markup and handlers can use
+- [UI Components](https://raw.githubusercontent.com/lynjsx/lyn-gleam/main/docs/ui-components.md): `Card`, `DataTable`, `Modal`, `Toast` and others to copy
+- [JSON Endpoints and Validation](https://raw.githubusercontent.com/lynjsx/lyn-gleam/main/docs/endpoints.md): Requests, responses, `validate`, CORS
+- [Database](https://raw.githubusercontent.com/lynjsx/lyn-gleam/main/docs/database.md): SQLite, queries, transactions, migrations, models
+- [Cache](https://raw.githubusercontent.com/lynjsx/lyn-gleam/main/docs/cache.md): Memory, Redis, tags
+- [Uploads and Storage](https://raw.githubusercontent.com/lynjsx/lyn-gleam/main/docs/uploads-and-storage.md): Checking files, local disk and S3, signed links
+- [Mail](https://raw.githubusercontent.com/lynjsx/lyn-gleam/main/docs/mail.md): SMTP, sending in the background, tests
+- [Auth, Permissions and Middleware](https://raw.githubusercontent.com/lynjsx/lyn-gleam/main/docs/auth-and-middleware.md): Sign-in, guards, roles, sessions, tokens, OAuth
+- [Admin Console](https://raw.githubusercontent.com/lynjsx/lyn-gleam/main/docs/admin.md): `/_lyn/admin`, panels
+- [Security](https://raw.githubusercontent.com/lynjsx/lyn-gleam/main/docs/security.md): What to check first, headers, proxies, secrets
+- [Live Updates](https://raw.githubusercontent.com/lynjsx/lyn-gleam/main/docs/live.md): `live()`, channels, who may listen
+- [Jobs and Schedules](https://raw.githubusercontent.com/lynjsx/lyn-gleam/main/docs/queue-and-schedule.md): Background jobs with progress, cron
+- [Microservices](https://raw.githubusercontent.com/lynjsx/lyn-gleam/main/docs/microservices.md): Signed requests between services
+- [Hot Reloading](https://raw.githubusercontent.com/lynjsx/lyn-gleam/main/docs/hot-reloading.md): What `lyngl dev` picks up
+- [Lyn Studio](https://raw.githubusercontent.com/lynjsx/lyn-gleam/main/docs/studio.md): Routes, database, jobs and requests while developing
+- [Editors](https://raw.githubusercontent.com/lynjsx/lyn-gleam/main/docs/editors.md): The language server, VS Code, Neovim, Helix
+- [Testing](https://raw.githubusercontent.com/lynjsx/lyn-gleam/main/docs/testing.md): A test client, and the browser code in Node.js
+- [Building and Deploying](https://raw.githubusercontent.com/lynjsx/lyn-gleam/main/docs/building-and-deploying.md): What to copy, production mode
+- [Limits](https://raw.githubusercontent.com/lynjsx/lyn-gleam/main/docs/limits.md): What this version doesn't do

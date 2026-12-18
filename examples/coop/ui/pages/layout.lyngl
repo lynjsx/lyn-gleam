@@ -1,0 +1,112 @@
+// examples/coop/ui/pages/layout.lyngl — BayaniCoop Shared Layout (Sidebar, Reactive Topbar & Auth Shell)
+module coop/pages
+
+pub fn CoopLayout(children: String = "") {
+  Page.title("BayaniCoop — Member & Treasury Portal")
+  Page.head("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">")
+  Page.head("<link rel=\"icon\" type=\"image/svg+xml\" href=\"/favicon.svg\">")
+  Page.head("<link rel=\"stylesheet\" href=\"/style.css\">")
+
+  let data = context("coopData", call("coop_full_state"))
+  let msg = context("coopMsg", "")
+  let pageTitle = context("pageTitle", "Cooperative Dashboard")
+  let pageSub = context("pageSub", "BayaniCoop Multi-Purpose Cooperative")
+
+  fn doSignOut() {
+    const dest = signOut();
+    navigate(dest || "/login", { reload: true });
+  }
+
+  fn routeTitle(path) {
+    const map = {
+      "/": ["Cooperative Dashboard", "Welcome back to BayaniCoop Multi-Purpose Cooperative"],
+      "/balances": ["Balance View & Passbook", "Consolidated CBU, regular savings, time deposits, and transaction history"],
+      "/savings": ["Savings & CBU Manager", "Deposit, withdraw, transfer between accounts, and post patronage dividends"],
+      "/loans": ["Loans & Co-Makers", "Preview amortization quotes, apply for loans, make repayments, and manage guarantees"],
+      "/appliances": ["Appliance Financing", "Zero-down cooperative installment plans on energy-saving inverter appliances"],
+      "/store": ["Coop Mart Online Store", "Member-priced groceries, home essentials, and appliances with savings checkout"],
+      "/raffles": ["Cooperative Raffle Draws", "Purchase member raffle tickets and run transparent prize draws"],
+      "/approvals": ["Approvals Queue", "Approve new member applications, evaluate loans, and disburse funds"],
+      "/employees": ["Employees & Configuration", "Manage loan product interest rates, staff roles, and Coop Mart catalog"],
+      "/board": ["Board of Directors", "Propose and vote on cooperative governance resolutions"],
+      "/petty-cash": ["Petty Cash Imprest", "Track custodial balance, vouchers, liquidation, and replenishments"]
+    };
+    return map[path] || ["BayaniCoop", "Member & Treasury Portal"];
+  }
+
+  return (
+    <div class={Page.path() === "/login" || Page.path() === "/signup" || Page.path() === "/pending" ? "coop-root" : "layout"}>
+      {Page.path() !== "/login" && Page.path() !== "/signup" && Page.path() !== "/pending" ? (
+        <aside class="sidebar">
+          <div class="brand">
+            <div class="brand-mark">BC</div>
+            <div>
+              <div class="brand-title">BayaniCoop</div>
+              <div class="brand-sub">Member &amp; Treasury Portal</div>
+            </div>
+          </div>
+          <div>
+            <div class="nav-section-label">Member Services</div>
+            <nav class="nav-list">
+              <a href="/" class={Page.path() === "/" ? "nav-link active" : "nav-link"}><span>Dashboard</span></a>
+              <a href="/balances" class={Page.path() === "/balances" ? "nav-link active" : "nav-link"}><span>Balance View</span></a>
+              <a href="/savings" class={Page.path() === "/savings" ? "nav-link active" : "nav-link"}><span>Savings &amp; CBU</span></a>
+              <a href="/loans" class={Page.path() === "/loans" ? "nav-link active" : "nav-link"}>
+                <span>Loans &amp; Co-Makers</span>
+                {Number((data.badges && data.badges.pendingCoMaker) || 0) > 0 ? <span class="nav-pill">{String(data.badges.pendingCoMaker)}</span> : null}
+              </a>
+              <a href="/appliances" class={Page.path() === "/appliances" ? "nav-link active" : "nav-link"}><span>Appliance Loans</span></a>
+              <a href="/store" class={Page.path() === "/store" ? "nav-link active" : "nav-link"}>
+                <span>Online Store</span>
+                {(data.member && (data.member.isEmployee || data.member.isDirector) && Number((data.badges && data.badges.pendingOrders) || 0) > 0) ? <span class="nav-pill">{String(data.badges.pendingOrders)}</span> : null}
+              </a>
+              <a href="/raffles" class={Page.path() === "/raffles" ? "nav-link active" : "nav-link"}><span>Raffle Draws</span></a>
+            </nav>
+          </div>
+          <div>
+            <div class="nav-section-label">Operations &amp; Governance</div>
+            <nav class="nav-list">
+              <a href="/approvals" class={Page.path() === "/approvals" ? "nav-link active" : "nav-link"}>
+                <span>Approvals Queue</span>
+                {Number((data.badges && data.badges.pendingApprovals) || 0) > 0 ? <span class="nav-pill">{String(data.badges.pendingApprovals)}</span> : null}
+              </a>
+              <a href="/employees" class={Page.path() === "/employees" ? "nav-link active" : "nav-link"}><span>Employees &amp; Config</span></a>
+              <a href="/board" class={Page.path() === "/board" ? "nav-link active" : "nav-link"}>
+                <span>Board of Directors</span>
+                {Number((data.badges && data.badges.pendingBoard) || 0) > 0 ? <span class="nav-pill">{String(data.badges.pendingBoard)}</span> : null}
+              </a>
+              <a href="/petty-cash" class={Page.path() === "/petty-cash" ? "nav-link active" : "nav-link"}><span>Petty Cash</span></a>
+            </nav>
+          </div>
+          <div class="sidebar-footer">
+            <div class="user-chip">
+              <div class="user-chip-name">{(data.member && data.member.name) || "Guest"}</div>
+              <div class="user-chip-role">{(data.member && data.member.memberCode) || ""}</div>
+              <div class="user-chip-role">{(data.member && (data.member.boardRole || data.member.employeeRole)) || (data.member && data.member.status === "active" ? "Active Member" : "Pending Approval")}</div>
+            </div>
+            <button type="button" class="btn btn-sm" style="width:100%" onClick={doSignOut}>Sign Out</button>
+          </div>
+        </aside>
+      ) : null}
+      <div class={Page.path() === "/login" || Page.path() === "/signup" || Page.path() === "/pending" ? "coop-root" : "main-col"}>
+        {Page.path() !== "/login" && Page.path() !== "/signup" && Page.path() !== "/pending" ? (
+          <header class="topbar">
+            <div>
+              <h1>{routeTitle(Page.path())[0]}</h1>
+              <div class="topbar-sub">{routeTitle(Page.path())[1]}</div>
+            </div>
+            <div class="topbar-actions">
+              <span class="badge badge-primary">{"CBU: " + fmtPhp(data.member && data.member.shareCapital)}</span>
+              <span class="badge badge-success">{"Savings: " + fmtPhp(data.member && data.member.regularSavings)}</span>
+              <span class="badge">{"Pts: " + String((data.member && data.member.rewardPoints) || 0)}</span>
+            </div>
+          </header>
+        ) : null}
+        <main class={Page.path() === "/login" || Page.path() === "/signup" || Page.path() === "/pending" ? "" : "content"}>
+          {msg ? <div class="alert alert-info">{msg}</div> : null}
+          {$children}
+        </main>
+      </div>
+    </div>
+  )
+}

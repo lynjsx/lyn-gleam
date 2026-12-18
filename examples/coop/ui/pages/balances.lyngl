@@ -1,0 +1,57 @@
+// examples/coop/ui/pages/balances.lyngl — Balance View & Passbook Ledger
+module coop/pages
+
+// @Middleware("active_member")
+pub fn CoopBalances() {
+  Page.title("Balance View & Passbook — BayaniCoop")
+  let data = context("coopData", call("coop_full_state"))
+  context_set("pageTitle", "Balance View & Passbook")
+  context_set("pageSub", "Consolidated CBU, regular savings, time deposits, and transaction history")
+
+  return (
+    <div class="coop-page">
+      <div class="grid grid-3">
+        <div class="stat-card">
+          <span class="stat-label">Share Capital (CBU)</span>
+          <span class="stat-value">{fmtPhp(data.member && data.member.shareCapital)}</span>
+          <span class="stat-note">Earns annual patronage dividend</span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">Regular Savings</span>
+          <span class="stat-value">{fmtPhp(data.member && data.member.regularSavings)}</span>
+          <span class="stat-note">Withdrawable &amp; Coop Mart ready</span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">Time Deposit</span>
+          <span class="stat-value">{fmtPhp(data.member && data.member.timeDeposit)}</span>
+          <span class="stat-note">Fixed-term cooperative placement</span>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">{"Passbook Ledger (" + (data.savingsTxns || []).length + ")"}</h2>
+          <a class="btn btn-sm" href="/export/ledger.csv" data-reload="true">⬇ Download CSV</a>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Ref</th><th>Member</th><th>Account</th><th>Type</th><th class="num">Amount</th><th class="num">Balance</th></tr>
+            </thead>
+            <tbody>
+              {(data.savingsTxns || []).filter(t => Number(t.member_id) === Number((data.member && data.member.id) || 0) || (data.member && (data.member.isEmployee || data.member.isDirector))).map(t => (
+                <tr key={"tx-" + t.id}>
+                  <td class="mono">{t.reference}</td>
+                  <td>{t.member_name}</td>
+                  <td>{t.account_type}</td>
+                  <td><span class="badge badge-info">{t.kind}</span></td>
+                  <td class="num">{fmtPhp(t.amount)}</td>
+                  <td class="num">{fmtPhp(t.balance_after)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  )
+}

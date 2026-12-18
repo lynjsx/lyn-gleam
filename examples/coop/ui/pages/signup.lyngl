@@ -1,0 +1,40 @@
+// examples/coop/ui/pages/signup.lyngl — BayaniCoop Membership Application
+module coop/pages
+
+pub fn CoopSignup() {
+  Page.title("Apply for Membership — BayaniCoop")
+  let name = state("")
+  let email = state("")
+  let password = state("coop1234")
+  let cbu = state(5000)
+  let err = state("")
+
+  fn submitSignup() {
+    err = "";
+    const res = signUp(name || "", email || "", password || "coop1234", Number(cbu || 5000));
+    if (res && res.ok) {
+      navigate(res.redirect || "/pending", { reload: true });
+    } else {
+      err = (res && res.error) || "Could not apply.";
+    }
+  }
+
+  return (
+    <div class="auth-page">
+      <div class="auth-card">
+        <h1 style="margin-top:0;">Apply for BayaniCoop Membership</h1>
+        {err ? <div class="alert alert-danger" style="margin-bottom:12px;">{err}</div> : null}
+        <div class="form-grid">
+          <div class="field full"><label>Full Name</label><input type="text" value={name} onInput={e => name = e.target.value} /></div>
+          <div class="field full"><label>Email</label><input type="email" value={email} onInput={e => email = e.target.value} /></div>
+          <div class="field"><label>Password</label><input type="password" value={password} onInput={e => password = e.target.value} /></div>
+          <div class="field"><label>Initial CBU (₱)</label><input type="number" value={String(cbu)} onInput={e => cbu = e.target.value} /></div>
+        </div>
+        <div class="row-actions" style="margin-top:14px;">
+          <button type="button" class="btn btn-primary" onClick={submitSignup}>Submit Application</button>
+          <a class="btn" href="/login">Back to Sign In</a>
+        </div>
+      </div>
+    </div>
+  )
+}

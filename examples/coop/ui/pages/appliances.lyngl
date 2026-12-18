@@ -1,0 +1,66 @@
+// examples/coop/ui/pages/appliances.lyngl — Appliance Financing Portal
+module coop/pages
+
+// @Middleware("active_member")
+pub fn CoopAppliances() {
+  Page.title("Appliance Financing — BayaniCoop")
+  let data = context("coopData", call("coop_full_state"))
+  let msg = context("coopMsg", "")
+  context_set("pageTitle", "Appliance Financing")
+  context_set("pageSub", "Zero-down cooperative installment plans on energy-saving inverter appliances")
+
+  fn finance(pid, mos) {
+    const res = submitApplianceLoan(Number(pid), Number(mos), 0);
+    data = coopState();
+    msg = (res && res.ok) ? ("Submitted " + mos + "-month financing " + res.loanNumber) : ((res && res.error) || "Failed.");
+  }
+
+  fn markDelivered(lid, lnum) {
+    submitApplianceDelivery(Number(lid), "delivered");
+    data = coopState();
+    msg = "Marked " + lnum + " as delivered.";
+  }
+
+  return (
+    <div class="coop-page">
+      <div class="grid grid-2">
+        {(data.products || []).filter(pr => pr.appliance_eligible).map(prod => (
+          <div key={"ap-" + prod.id} class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">{prod.name}</h2>
+                <div class="card-sub">{prod.sku + " · Stock: " + prod.stock}</div>
+              </div>
+              <span class="badge badge-primary">{fmtPhp(prod.price)}</span>
+            </div>
+            <div class="row-actions">
+              <button type="button" class="btn btn-primary btn-sm" onClick={() => finance(prod.id, 12)}>Finance 12 Months</button>
+              <button type="button" class="btn btn-sm" onClick={() => finance(prod.id, 24)}>Finance 24 Months</button>
+            </div>
+          </div>
+        ))}
+      </div>
+
+      <div class="card">
+        <h2 class="card-title">{"Appliance Financing Orders (" + (data.loans || []).filter(l => l.config_code === "APP" || l.product_name).length + ")"}</h2>
+        <div class="table-wrap" style="margin-top:10px;">
+          <table>
+            <thead><tr><th>Loan #</th><th>Member</th><th>Item</th><th class="num">Amount</th><th>Delivery</th><th>Action</th></tr></thead>
+            <tbody>
+              {(data.loans || []).filter(l => l.config_code === "APP" || l.product_name).map(l => (
+                <tr key={"al-" + l.id}>
+                  <td class="mono">{l.loan_number}</td>
+                  <td>{l.member_name}</td>
+                  <td>{l.product_name || l.purpose}</td>
+                  <td class="num">{fmtPhp(l.principal)}</td>
+                  <td><span class="badge badge-info">{l.delivery_status || "pending"}</span></td>
+                  <td>{(data.member && (data.member.isEmployee || data.member.isDirector)) ? <button type="button" class="btn btn-sm" onClick={() => markDelivered(l.id, l.loan_number)}>Mark Delivered</button> : null}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  )
+}

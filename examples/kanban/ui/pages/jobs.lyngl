@@ -1,0 +1,42 @@
+// examples/kanban/ui/pages/jobs.lyngl — Real-time Background Job Progress (Owner Isolated)
+module kanban/pages
+
+// @Route("/jobs/{jobId}")
+
+pub fn KanbanJobs(jobId: Int = 0) {
+  let jid = int(jobId)
+  let ok = call("kanban_owns_job", jid)
+  if !ok {
+    Page.not_found("Job not found")
+  }
+  let snap = call("kanban_job_progress", jid)
+  Page.title("Job #" + str(jid) + " — SprintFlow")
+  let job = live("job:" + str(jid), snap, "job_progress", [jid])
+
+  return (
+    <div class="page">
+      <header class="page-head">
+        <div>
+          <h1>{"Background Job #" + (job.id || jobId)}</h1>
+          <p class="muted">Real-time progress streamed via live() channel with owner isolation</p>
+        </div>
+        <a class="btn btn-ghost" href="/">← Back to Board</a>
+      </header>
+      <section class="panel stack">
+        <div class="row-between">
+          <strong>{job.name || "Background Job"}</strong>
+          <span class={"pill pill-" + (job.status || "running")}>{String(job.status || "running").toUpperCase()}</span>
+        </div>
+        <div class="progress-track">
+          <div class="progress-fill" style={{ width: String(job.progress || 0) + "%" }}></div>
+        </div>
+        <p class="muted">{job.message || "Working..."}</p>
+        {(job.downloadUrl) ? (
+          <div>
+            <a class="btn btn-primary" href={job.downloadUrl} download="export.csv">↓ Download Generated File</a>
+          </div>
+        ) : null}
+      </section>
+    </div>
+  )
+}

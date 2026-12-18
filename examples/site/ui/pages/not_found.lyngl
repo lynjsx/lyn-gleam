@@ -1,0 +1,15 @@
+// examples/site/ui/pages/not_found.lyngl — Static 0-Byte JS 404 Page
+module site/pages
+
+pub fn SiteNotFound() {
+  Page.title("Not found")
+  let reqPath = prop(Page.path())
+
+  return (
+    <section>
+      <h1>Not found</h1>
+      <p>Nothing at <code>{reqPath}</code>.</p>
+      <p><a href="/">Back to the shop</a></p>
+    </section>
+  )
+}

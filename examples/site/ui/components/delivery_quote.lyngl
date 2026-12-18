@@ -1,0 +1,33 @@
+module site/components
+
+/// @Server
+pub fn quote_delivery(items: Int) -> String {
+  case items >= 5 {
+    True -> "Free delivery in 2 days"
+    False -> "Delivery in 2 days for $4"
+  }
+}
+
+/// Asks the server with quote_delivery() and shows the answer: the `if` follows the state in the browser.
+pub fn DeliveryQuote() {
+  let items = state(1)
+  let answer = state("")
+
+  if answer != "" {
+    return (
+      <div class="card" style="display:block;margin-top:16px;padding:16px">
+        <strong>{answer}</strong>
+        {" "}<button type="button" class="btn btn-sm" onClick={fn() { answer = "" }}>Change</button>
+      </div>
+    )
+  }
+
+  return (
+    <div class="card" style="display:block;margin-top:16px;padding:16px">
+      <strong>Delivery:</strong> {items} items
+      {" "}<button type="button" class="btn btn-sm" disabled={items <= 1} onClick={fn() { items = items - 1 }}>Less</button>
+      {" "}<button type="button" class="btn btn-sm" onClick={fn() { items = items + 1 }}>More</button>
+      {" "}<button type="button" class="btn btn-sm btn-primary" onClick={fn() { answer = quote_delivery(items) }}>Ask the shop</button>
+    </div>
+  )
+}

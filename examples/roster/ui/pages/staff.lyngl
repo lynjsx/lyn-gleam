@@ -1,0 +1,113 @@
+// examples/roster/ui/pages/staff.lyngl — Staff Directory & Departments
+module roster/pages
+
+pub fn RosterStaff() {
+  Page.title("Staff & Departments — ShiftGrid")
+  let toast = context("toast", "")
+  let data = state(call("roster_list_staff"))
+  let selDept = state(0)
+  let showAdd = state(false)
+  let newName = state("")
+  let newEmail = state("")
+  let newTitle = state("Staff RN")
+  let newDept = state("1")
+  let newRate = state(38)
+  let newSkills = state("RN,ACLS")
+
+  fn addEmployee() {
+    const res = save_employee(0, newName || "", newEmail || "", "staff", newTitle || "Staff", Number(newDept || 1), Number(newRate || 38), 40, newSkills || "");
+    if (res && res.ok) {
+      showAdd = false;
+      newName = "";
+      newEmail = "";
+      data = list_staff_directory();
+      toast = "Employee added.";
+    } else {
+      toast = (res && res.error) || "Error adding employee.";
+    }
+  }
+
+  fn toggleEmp(eid, ename) {
+    toggle_employee_active(Number(eid));
+    data = list_staff_directory();
+    toast = "Updated status for " + ename;
+  }
+
+  return (
+    <div class="page">
+      <header class="page-head">
+        <div>
+          <h1>Staff &amp; Departments</h1>
+          <p class="muted">{(data.departments || []).length + " departments · " + (data.employees || []).length + " employees"}</p>
+        </div>
+        {data.isManager ? (
+          <button type="button" class="btn btn-primary btn-sm" onClick={() => showAdd = !showAdd}>{showAdd ? "Close Form" : "+ Add Employee"}</button>
+        ) : null}
+      </header>
+
+      {showAdd ? (
+        <section class="panel stack">
+          <h2>New Employee</h2>
+          <div class="form-grid">
+            <label class="field">Full Name<input type="text" value={newName} onInput={e => newName = e.target.value} /></label>
+            <label class="field">Email<input type="email" value={newEmail} onInput={e => newEmail = e.target.value} /></label>
+            <label class="field">Title<input type="text" value={newTitle} onInput={e => newTitle = e.target.value} /></label>
+            <label class="field">Department
+              <select value={String(newDept)} onChange={e => newDept = e.target.value}>
+                {(data.departments || []).map(d => <option key={"nd-" + d.id} value={String(d.id)}>{d.code + " — " + d.name}</option>)}
+              </select>
+            </label>
+            <label class="field">Hourly Rate ($)<input type="number" value={String(newRate)} onInput={e => newRate = e.target.value} /></label>
+            <label class="field">Skills (CSV)<input type="text" value={newSkills} onInput={e => newSkills = e.target.value} /></label>
+          </div>
+          <div class="row-gap">
+            <button type="button" class="btn btn-primary btn-sm" onClick={addEmployee}>Save Employee</button>
+          </div>
+        </section>
+      ) : null}
+
+      <section class="dept-cards">
+        <button type="button" class={"dept-card" + (Number(selDept) === 0 ? " active" : "")} onClick={() => selDept = 0}>
+          <strong>All Departments</strong>
+          <div class="small muted">{(data.employees || []).length + " total staff"}</div>
+        </button>
+        {(data.departments || []).map(d => (
+          <button key={"dc-" + d.id} type="button" class={"dept-card" + (Number(selDept) === Number(d.id) ? " active" : "")} onClick={() => selDept = Number(d.id)}>
+            <div class="row-between">
+              <strong><span class="dot" style={{ background: d.color }}></span>{" " + d.code + " · " + d.name}</strong>
+              <span class="pill pill-subtle">{d.staff_count + " active"}</span>
+            </div>
+            <div class="small muted" style="margin-top:4px;">{"Min " + d.min_daily_staff + "/day · Budget " + fmtMoney(d.weekly_budget)}</div>
+          </button>
+        ))}
+      </section>
+
+      <section class="staff-grid">
+        {(data.employees || []).filter(emp => Number(selDept) === 0 || Number(emp.department_id) === Number(selDept)).map(emp => (
+          <article key={"stf-" + emp.id} class={"staff-card" + (!emp.active ? " inactive" : "")}>
+            <div class="row-between">
+              <div>
+                <strong>{emp.name}</strong>
+                <div class="small muted">{emp.title + " · " + emp.dept_code}</div>
+              </div>
+              <span class={"pill " + (emp.active ? "pill-ok" : "pill-subtle")}>{emp.active ? emp.role : "inactive"}</span>
+            </div>
+            <div class="staff-stats">
+              <div><span class="muted">Rate</span><strong>{"$" + emp.hourly_rate + "/h"}</strong></div>
+              <div><span class="muted">Cap</span><strong>{emp.max_hours_week + "h/wk"}</strong></div>
+              <div><span class="muted">Dept</span><strong>{emp.dept_code}</strong></div>
+            </div>
+            <div class="skill-row">
+              {String(emp.skills || "").split(",").filter(Boolean).map((sk, i) => <span key={"sk-" + i} class="pill pill-info">{sk.trim()}</span>)}
+            </div>
+            {data.isManager ? (
+              <div style="margin-top:10px;">
+                <button type="button" class="btn btn-sm btn-ghost" onClick={() => toggleEmp(emp.id, emp.name)}>{emp.active ? "Deactivate" : "Reactivate"}</button>
+              </div>
+            ) : null}
+          </article>
+        ))}
+      </section>
+    </div>
+  )
+}
