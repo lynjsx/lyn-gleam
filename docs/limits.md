@@ -1,6 +1,6 @@
 # Limits
 
-What version 0.1.2 doesn't do, or does differently than you may expect.
+What version 0.1.3 doesn't do, or does differently than you may expect.
 
 ## The language of `.lyngl`
 
