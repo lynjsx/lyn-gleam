@@ -193,3 +193,51 @@ pub fn spaces_within_a_line_are_kept_test() {
   |> string.contains("Ann Lee <b>x</b> <i>y</i><u>z</u></p>")
   |> should.be_true
 }
+
+/// The root of a component is found in the markup, whatever that holds and however long it is.
+pub fn mark_of_the_root_element_test() {
+  let render = fn(html) {
+    runtime.component_register(runtime.ComponentEntry(
+      name: "RootMark",
+      renderer: fn(_, ctx) { #(runtime.RenderOk(html), ctx) },
+      minified_js: "",
+      source_map: "",
+      is_interactive: True,
+      source_file: "",
+      nested: fn(_, ctx) { #(runtime.RenderOk(html), ctx) },
+      nested_js: "",
+      parts: [],
+      has_state: False,
+    ))
+    let assert runtime.RenderOk(out) = runtime.render_component("RootMark", [])
+    out
+  }
+  let wrapped = fn(html) {
+    string.starts_with(
+      render(html),
+      "<div style=\"display:contents\" data-pe-id=",
+    )
+  }
+  let itself = fn(html, tag) {
+    string.starts_with(render(html), "<" <> tag <> " data-pe-id=")
+  }
+
+  should.be_true(itself("<p>one</p>", "p"))
+  should.be_true(itself(" <ul><li>1</li><li>2<br>3</li></ul>\n", "ul"))
+  should.be_true(itself("<input name=\"a\">", "input"))
+  should.be_true(itself("<img src=\"a.png\" />", "img"))
+  should.be_true(itself("<p><!-- </p> < > --><b>é</b></p>", "p"))
+  should.be_true(wrapped("<p>one</p><p>two</p>"))
+  should.be_true(wrapped("<p>one</p> and text"))
+  should.be_true(wrapped("<br><p>one</p>"))
+  should.be_true(wrapped("text"))
+  should.be_true(wrapped("<p>never closed"))
+  should.be_true(wrapped("<p><!-- never closed</p>"))
+
+  // 600 KB of markup. Counting from the start at each tag took minutes.
+  let rows =
+    string.repeat("<tr><td>añb</td><td class=\"x\">1</td></tr>", 15_000)
+  let t0 = ffi.now_ms()
+  should.be_true(itself("<table>" <> rows <> "</table>", "table"))
+  should.be_true(ffi.now_ms() - t0 < 5000)
+}
