@@ -666,69 +666,43 @@ fn is_single_root_element(s: String) -> Bool {
   {
     False -> False
     True -> {
-      // Fast balanced-depth check for outermost element
-      let len = string.length(s)
-      walk_root_depth(s, 0, len, 0)
+      walk_root_depth(s, 0)
     }
   }
 }
 
-fn walk_root_depth(s: String, i: Int, len: Int, depth: Int) -> Bool {
-  case i >= len {
-    True -> False
-    False ->
-      case find_char_from(s, "<", i) {
+/// Is the first element the only one? `rest` is what is left of the markup, so each character is looked at once.
+fn walk_root_depth(rest: String, depth: Int) -> Bool {
+  case string.split_once(rest, "<") {
+    Error(_) -> False
+    Ok(#(_, "!--" <> comment)) ->
+      case string.split_once(comment, "-->") {
+        Ok(#(_, after)) -> walk_root_depth(after, depth)
         Error(_) -> False
-        Ok(lt) ->
-          case string.slice(s, lt, 4) == "<!--" {
-            True ->
-              case find_substr_from(s, "-->", lt + 4) {
-                Ok(ce) -> walk_root_depth(s, ce + 3, len, depth)
-                Error(_) -> False
-              }
-            False ->
-              case find_char_from(s, ">", lt + 1) {
-                Error(_) -> False
-                Ok(gt) -> {
-                  let tag = string.slice(s, lt, gt - lt + 1)
-                  case string.starts_with(tag, "</") {
-                    True -> {
-                      let nd = depth - 1
-                      case nd == 0 {
-                        True ->
-                          string.trim(string.slice(s, gt + 1, len - gt - 1))
-                          == ""
-                        False ->
-                          case nd < 0 {
-                            True -> False
-                            False -> walk_root_depth(s, gt + 1, len, nd)
-                          }
-                      }
-                    }
-                    False -> {
-                      let self_close = string.ends_with(tag, "/>")
-                      let is_void = is_void_open_tag(tag)
-                      let nd = case self_close || is_void {
-                        True -> depth
-                        False -> depth + 1
-                      }
-                      case nd == 0 {
-                        True ->
-                          string.trim(string.slice(s, gt + 1, len - gt - 1))
-                          == ""
-                        False -> walk_root_depth(s, gt + 1, len, nd)
-                      }
-                    }
-                  }
-                }
+      }
+    Ok(#(_, tag_on)) ->
+      case string.split_once(tag_on, ">") {
+        Error(_) -> False
+        Ok(#(inner, after)) -> {
+          let depth = case inner {
+            "/" <> _ -> depth - 1
+            _ ->
+              case string.ends_with(inner, "/") || is_void_open_tag(inner) {
+                True -> depth
+                False -> depth + 1
               }
           }
+          case depth {
+            0 -> string.trim(after) == ""
+            _ if depth < 0 -> False
+            _ -> walk_root_depth(after, depth)
+          }
+        }
       }
   }
 }
 
-fn is_void_open_tag(tag: String) -> Bool {
-  let inner = string.drop_start(tag, 1)
+fn is_void_open_tag(inner: String) -> Bool {
   let name =
     inner
     |> string.split(" ")
@@ -747,18 +721,6 @@ fn is_void_open_tag(tag: String) -> Bool {
     ],
     name,
   )
-}
-
-fn find_char_from(s: String, needle: String, start: Int) -> Result(Int, Nil) {
-  let sub = string.slice(s, start, string.length(s) - start)
-  case string.split_once(sub, needle) {
-    Ok(#(before, _)) -> Ok(start + string.length(before))
-    Error(_) -> Error(Nil)
-  }
-}
-
-fn find_substr_from(s: String, needle: String, start: Int) -> Result(Int, Nil) {
-  find_char_from(s, needle, start)
 }
 
 // --- Full HTML Document Assembler ---
