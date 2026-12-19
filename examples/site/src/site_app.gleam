@@ -4,6 +4,7 @@
 import gleam/int
 import gleam/list
 import gleam/string
+import lyn/admin
 import lyn/json.{type JVal, JArr, JInt, JNull, JObj, JStr}
 import lyn/ssr
 
@@ -52,6 +53,25 @@ fn product_to_jval(p: Product) -> JVal {
 
 /// Dynamic project boot entrypoint invoked by `lyn/project.load_project_boot`.
 pub fn boot(_app_id: String, _project_dir: String) -> Nil {
+  // The console: LYN_ADMIN_PASSWORD turns it on
+  admin.group("Shop", "🍵", 1, "What the shop sells")
+  admin.register(
+    admin.AdminPanel(
+      id: "catalog",
+      group: "Shop",
+      panel_type: "table",
+      title: "Catalog",
+      description: "Every product with its price",
+      order: 1,
+      columns: ["sku", "name", "price", "about"],
+      permission: "",
+      danger: False,
+      confirm: "",
+      handler: fn(_args, _req) {
+        Ok(JObj([#("rows", JArr(list.map(catalog(), product_to_jval)))]))
+      },
+    ),
+  )
   ssr.register_fn("site_catalog_list", fn(args) {
     let sort_by = case args {
       [a, ..] -> json.as_str(a)

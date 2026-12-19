@@ -4,6 +4,7 @@ import gleam/int
 import gleam/list
 import gleam/string
 import lyn/auth
+import lyn/crypto
 import lyn/env
 import lyn/ffi
 import lyn/html
@@ -109,15 +110,81 @@ const accounts_key = "admin:accounts"
 
 const signed_in_key = "_lyn_admin"
 
+const env_session_key = "_lyn_admin_env"
+
+/// The account of the settings: LYN_ADMIN_PASSWORD (10 characters or more) and
+/// LYN_ADMIN_USER, `admin` when that isn't set.
+fn env_account() -> Result(#(String, String), Nil) {
+  let name = case env.get("LYN_ADMIN_USER", "") {
+    "" -> "admin"
+    n -> n
+  }
+  let password = env.get("LYN_ADMIN_PASSWORD", "")
+  case string.length(password) >= 10 {
+    True -> Ok(#(name, password))
+    False -> Error(Nil)
+  }
+}
+
+/// Whether LYN_ADMIN_PASSWORD gives the console an account.
+pub fn has_env_account() -> Bool {
+  env_account() != Error(Nil)
+}
+
+/// In the session instead of a plain yes: another name or password ends it.
+fn env_mark(account: #(String, String)) -> String {
+  crypto.sha256_hex(
+    int.to_string(string.length(account.0))
+    <> ":"
+    <> account.0
+    <> ":"
+    <> account.1,
+  )
+}
+
+/// The account of the settings is the user for this request only: it is in no table of
+/// the app, and nobody on the app's own pages.
+fn env_user() -> JVal {
+  case env_account(), auth.session_get_str(env_session_key, "") {
+    Ok(account), mark if mark != "" ->
+      case crypto.constant_time_eq(mark, env_mark(account)) {
+        True ->
+          JObj([
+            #("id", JStr("env-admin")),
+            #("name", JStr(account.0)),
+            #("role", JStr("admin")),
+          ])
+        False -> JNull
+      }
+    _, _ -> JNull
+  }
+}
+
 /// The console's user: an administrator who signed in to the console in this session.
 /// A user switched to inside the app doesn't count.
 fn console_user() -> JVal {
-  let u = auth.user()
-  let id = json.get_str(u, "id", "")
-  case id != "" && auth.session_get_str(signed_in_key, "") == id {
-    True -> u
-    False -> JNull
+  case env_user() {
+    JNull -> {
+      let u = auth.user()
+      let id = json.get_str(u, "id", "")
+      case id != "" && auth.session_get_str(signed_in_key, "") == id {
+        True -> u
+        False -> JNull
+      }
+    }
+    u -> {
+      auth.set_user(u)
+      u
+    }
   }
+}
+
+/// Whether the console's user may see and run a panel. The account of the settings may
+/// do everything.
+fn may_use(panel: AdminPanel) -> Bool {
+  panel.permission == ""
+  || env_user() != JNull
+  || permissions.allowed_for(panel.permission, auth.user())
 }
 
 pub fn use_accounts(accounts: Accounts) -> Nil {
@@ -214,19 +281,49 @@ fn api_login(req: Request) -> Response {
   }
   let login = string.trim(json.get_str(body, "email", ""))
   let password = json.get_str(body, "password", "")
-  case accounts(), auth.signin_allowed(login, req) {
-    Error(_), _ -> refuse("This app has no admin sign-in", 404)
+  case
+    accounts() != Error(Nil) || has_env_account(),
+    auth.signin_allowed(login, req)
+  {
+    False, _ -> refuse("This app has no admin sign-in", 404)
     _, False -> refuse("Too many tries. Wait a minute.", 429)
-    Ok(acc), True ->
-      case acc.attempt(login, password) {
-        Ok(u) ->
-          case is_admin(u) {
-            True -> signed_in(acc, u, req)
-            False -> failed_login(login, req)
+    True, True ->
+      case env_attempt(login, password), accounts() {
+        True, _ -> env_signed_in(req)
+        False, Error(_) -> failed_login(login, req)
+        False, Ok(acc) ->
+          case acc.attempt(login, password) {
+            Ok(u) ->
+              case is_admin(u) {
+                True -> signed_in(acc, u, req)
+                False -> failed_login(login, req)
+              }
+            Error(_) -> failed_login(login, req)
           }
-        Error(_) -> failed_login(login, req)
       }
   }
+}
+
+fn env_attempt(login: String, password: String) -> Bool {
+  case env_account() {
+    Ok(#(name, secret)) -> {
+      let same_name = crypto.constant_time_eq(login, name)
+      let same_password = crypto.constant_time_eq(password, secret)
+      same_name && same_password
+    }
+    Error(_) -> False
+  }
+}
+
+/// A new session of its own: whoever was signed in to the app before isn't any more.
+fn env_signed_in(req: Request) -> Response {
+  let _ = auth.session_destroy()
+  let _ = auth.session_regenerate(req)
+  case env_account() {
+    Ok(account) -> auth.session_put(env_session_key, JStr(env_mark(account)))
+    Error(_) -> Nil
+  }
+  http.response_json(JObj([#("ok", JBool(True)), #("user", env_user())]), 200)
 }
 
 /// The same answer for a wrong password and for an account that isn't an admin's.
@@ -317,9 +414,7 @@ fn handle_schema(cfg: AdminConfig) -> Response {
   let u = auth.user()
   let visible_panels =
     all_panels()
-    |> list.filter(fn(p) {
-      p.permission == "" || permissions.allowed_for(p.permission, u)
-    })
+    |> list.filter(may_use)
   let groups_j =
     JArr(
       list.map(all_groups(), fn(g) {
@@ -382,7 +477,7 @@ fn handle_schema(cfg: AdminConfig) -> Response {
       #("prefix", JStr(cfg.prefix)),
       #("mode", JStr("guarded")),
       #("loggedIn", JBool(u != JNull)),
-      #("loginAvailable", JBool(accounts() != Error(Nil))),
+      #("loginAvailable", JBool(accounts() != Error(Nil) || has_env_account())),
       #("studioUrl", JStr(cfg.studio_url)),
       #("rbac", JBool(False)),
       #(
@@ -433,11 +528,7 @@ fn handle_invoke(req: Request) -> Response {
             404,
           )
         Ok(panel) -> {
-          let u = auth.user()
-          case
-            panel.permission != ""
-            && !permissions.allowed_for(panel.permission, u)
-          {
+          case !may_use(panel) {
             True ->
               http.response_json(
                 JObj([#("ok", JBool(False)), #("error", JStr("Forbidden"))]),
@@ -472,10 +563,7 @@ fn handle_panel_exec(panel_id: String, req: Request) -> Response {
     Error(_) ->
       http.response_json(JObj([#("error", JStr("Unknown admin panel"))]), 404)
     Ok(panel) -> {
-      let u = auth.user()
-      case
-        panel.permission != "" && !permissions.allowed_for(panel.permission, u)
-      {
+      case !may_use(panel) {
         True ->
           http.response_json(
             JObj([
