@@ -43,5 +43,7 @@ jobs:
             ./bin/lyngl check "examples/$ex"
             ./bin/lyngl build "examples/$ex"
           done
+      - name: live() in several tabs
+        run: node test/js/live_tabs.mjs
       - name: All tests (compiler, server, services, command line, the example apps, the code in the guides)
         run: gleam test
