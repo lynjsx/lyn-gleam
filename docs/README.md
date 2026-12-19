@@ -1,6 +1,6 @@
 # Documentation
 
-The guides for Lyn Gleam 0.1.1. New here? Read [Getting Started](getting-started.md), then [Components](components.md) and
+The guides for Lyn Gleam 0.1.2. New here? Read [Getting Started](getting-started.md), then [Components](components.md) and
 [Pages](pages.md), and look at [Limits](limits.md) for what it doesn't do.
 
 ## Start

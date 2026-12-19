@@ -18,7 +18,7 @@ The package isn't on Hex. Clone the repository and put its `bin` folder on your 
 git clone https://github.com/lynjsx/lyn-gleam
 export PATH="$PWD/lyn-gleam/bin:$PATH"
 lyngl version
-# lyn-gleam 0.1.1
+# lyn-gleam 0.1.2
 ```
 
 ## Make an app
