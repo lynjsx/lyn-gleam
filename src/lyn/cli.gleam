@@ -8,6 +8,7 @@ import gleam/io
 import gleam/list
 import gleam/result
 import gleam/string
+import lyn/admin
 import lyn/app
 import lyn/auth
 import lyn/batteries
@@ -389,6 +390,11 @@ fn cmd_serve(args: List(String), is_dev: Bool) -> Int {
         False -> Nil
       }
     }
+    False -> Nil
+  }
+  // An app that sets up the console itself replaces this one when it starts
+  case admin.has_env_account() {
+    True -> app.enable_admin(app_id, "Admin Console")
     False -> Nil
   }
   case app.serve(app_id, host, port) {

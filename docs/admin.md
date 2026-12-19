@@ -80,7 +80,14 @@ pub fn register(app_id: String) -> Nil {
 
 - The console has a sign-in of its own, in development too. It takes accounts with the role `admin` or the permission `admin.access`.
 - Each panel asks for its `permission` again, for showing and for running.
-- Without `use_accounts`, nobody can sign in in production.
+- An account for the console alone, also for an app without users:
+
+```bash
+LYN_ADMIN_USER=boss LYN_ADMIN_PASSWORD='at least ten characters' lyngl serve shop
+```
+
+  This turns the console on. The account may use every panel and is nobody on the app's own pages. Another name or password ends its sessions.
+- Without `use_accounts` and without `LYN_ADMIN_PASSWORD`, nobody can sign in in production.
 - Requests from other sites are refused.
 
 `lyngl dev --admin` turns it on without `app.enable_admin`.

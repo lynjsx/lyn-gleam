@@ -325,3 +325,77 @@ pub fn endpoints_refuse_other_sites_test() {
   status([#("sec-fetch-site", "same-site"), #("x-csrf-token", token)])
   |> should.equal(200)
 }
+
+/// LYN_ADMIN_PASSWORD gives the console an account of its own, and the app none.
+pub fn the_account_of_the_settings_test() {
+  let dir = fresh("guards-env-admin")
+  write(dir, "ui/pages/index.lyngl", "pub fn Home() { return <p>x</p> }\n")
+  let aid = app.create(dir)
+  app.boot(aid) |> should.equal(Ok(Nil))
+  admin.reset()
+  auth.reset()
+  app.enable_admin(aid, "Settings")
+  admin.group("G", "", 1, "")
+  admin.register(
+    admin.AdminPanel(
+      "e_wipe",
+      "G",
+      "action",
+      "Wipe",
+      "",
+      1,
+      [],
+      "data.wipe",
+      True,
+      "",
+      fn(_, _) { Ok(JStr("wiped")) },
+    ),
+  )
+  env.set_var("APP_ENV", "production")
+  let tc = testing.client(aid)
+  let wipe = fn() {
+    testing.admin_api(
+      tc,
+      "POST",
+      "/invoke",
+      JObj([#("id", JStr("e_wipe")), #("args", JObj([]))]),
+    ).status
+  }
+  let sign_in = fn(name, password) {
+    testing.admin_login(tc, name, password).status
+  }
+  env.set_var("LYN_ADMIN_PASSWORD", "short")
+  let too_short = sign_in("admin", "short")
+  env.set_var("LYN_ADMIN_PASSWORD", "a-long-password")
+  env.set_var("LYN_ADMIN_USER", "boss")
+  let wrong = [
+    sign_in("boss", "another-password"),
+    sign_in("admin", "a-long-password"),
+    sign_in("boss", ""),
+    wipe(),
+  ]
+  let before = testing.cookies(tc)
+  let right = sign_in("boss", "a-long-password")
+  let inside = [testing.get(tc, "/_lyn/admin").status, wipe()]
+  let new_session = testing.cookies(tc) != before
+  testing.get(tc, "/")
+  let nobody = auth.user()
+  env.set_var("LYN_ADMIN_PASSWORD", "a-new-password")
+  let after_change = wipe()
+  let _ = sign_in("boss", "a-new-password")
+  let again = wipe()
+  testing.admin_api(tc, "POST", "/logout", JNull)
+  let signed_out = wipe()
+  env.unset_var("APP_ENV")
+  env.unset_var("LYN_ADMIN_PASSWORD")
+  env.unset_var("LYN_ADMIN_USER")
+  admin.reset()
+  auth.reset()
+  too_short |> should.equal(404)
+  wrong |> should.equal([401, 401, 401, 401])
+  right |> should.equal(200)
+  inside |> should.equal([200, 200])
+  new_session |> should.be_true
+  nobody |> should.equal(JNull)
+  [after_change, again, signed_out] |> should.equal([401, 200, 401])
+}
