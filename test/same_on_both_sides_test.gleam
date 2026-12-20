@@ -103,6 +103,29 @@ const ifs = [
     "let all = []\n for (const x of [1, 2, 3]) { if (x > n) all = [...all, x]; }",
     "<ul>{all.map(x => <li key={x}>{x}</li>)}</ul>",
   ),
+  // state that the body computes
+  #(
+    "StateIf",
+    "let t = state(\"a\")\n if n > 0 { t = \"b\" } else { t = \"c\" }",
+    "<i>{t}</i>",
+  ),
+  #(
+    "StateSteps",
+    "let t = state(1)\n t++\n if n == 2 { t += n }\n let u = state(0)\n u = t * 10",
+    "<i title={\"t\" + t}>{u}</i>",
+  ),
+  #(
+    "StateLet",
+    "let t = state(\"low\")\n let t = case n > 1 { True -> \"high\" False -> t }\n let t = t + \"!\"",
+    "<i>{t}</i>",
+  ),
+  #(
+    "StateBetween",
+    "let t = state(n)\n let first = <b>{t}</b>\n let f = x => x + t\n let t = t + 1\n let g = [1, 2].map(t => t * 2)",
+    "<i>{first}{t}{f(10)}{g.join()}</i>",
+  ),
+  #("PlainLet", "let t = \"a\"\n let t = n > 0 ? t + n : t", "<i>{t}</i>"),
+  #("StateOnce", "let t = state(\"x\")\n if v > 9 { t = \"y\" }", "<i>{t}</i>"),
 ]
 
 /// The markup without the marks by which the browser code finds its places.

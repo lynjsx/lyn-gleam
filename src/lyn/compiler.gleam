@@ -7,6 +7,7 @@ import gleam/int
 import gleam/list
 import gleam/result
 import gleam/string
+import lyn/bindings
 import lyn/env
 import lyn/ffi
 import lyn/json.{type JVal, JArr, JInt, JNull, JObj, JStr}
@@ -562,6 +563,8 @@ type Scope {
     kinds: Dict(String, Kind),
     in_event: Bool,
     call_fns: Result(List(String), Nil),
+    /// `state(…)` variables that the component's body computes, and where it does
+    computed_states: List(#(String, Int)),
   )
 }
 
@@ -604,6 +607,7 @@ fn undefined_name(n: String) -> String {
 }
 
 fn server_only(n: String) -> String {
+  let n = bindings.written(n)
   "`"
   <> n
   <> "` is worked out on the server. To use it in the browser write: let "
@@ -854,13 +858,25 @@ fn target_js(target: Expr, at: Int, sc: Scope) -> String {
         Ok(State) ->
           no("State changes in events, not while the markup is made: " <> n)
         Ok(Computed) | Ok(ServerOnly) if sc.in_event ->
-          no(
-            "`"
-            <> n
-            <> "` isn't state, so changing it shows nothing. Write: let "
-            <> n
-            <> " = state(…)",
-          )
+          case list.key_find(sc.computed_states, n) {
+            Ok(place) -> {
+              problem(
+                place,
+                "state variable \""
+                  <> n
+                  <> "\" is computed in the component body and also changed in an event handler. Change it in one place: compute it in the body, or let handlers change it and compute a second variable from it",
+              )
+              ""
+            }
+            Error(_) ->
+              no(
+                "`"
+                <> n
+                <> "` isn't state, so changing it shows nothing. Write: let "
+                <> n
+                <> " = state(…)",
+              )
+          }
         Ok(Computed) -> own(n)
         Ok(Prop) ->
           no("`" <> n <> "` is given from outside and can't be changed here")
@@ -1487,13 +1503,15 @@ fn check_block(b: List(Stmt), sc: Scope, vars: List(String)) -> Nil {
   Nil
 }
 
+const state_in_body = "State changes in events; its first value is in state(…)"
+
 fn check_stmt(s: Stmt, sc: Scope, vars: List(String)) -> Nil {
   let changes = fn(n, at) {
     case list.contains(vars, n), dict.get(sc.kinds, n) {
       True, _ -> Nil
-      _, Ok(State) ->
-        problem(at, "State changes in events; its first value is in state(…)")
-      _, Ok(_) -> problem(at, "`" <> n <> "` can't be changed here")
+      _, Ok(State) -> problem(at, state_in_body)
+      _, Ok(_) ->
+        problem(at, "`" <> bindings.written(n) <> "` can't be changed here")
       _, _ -> problem(at, undefined_name(n))
     }
   }
@@ -1572,7 +1590,7 @@ fn helpers_of(shared: List(Def)) -> ssr.Env {
 }
 
 fn base_scope(shared: List(Def), known: Known) -> Scope {
-  Scope(dict.new(), False, known.call_fns)
+  Scope(dict.new(), False, known.call_fns, [])
   |> with(known.server_fns, Remote)
   |> with(list.map(shared, fn(d) { d.name }), Shared)
 }
@@ -1860,7 +1878,8 @@ fn component(
 ) -> CompiledComponent {
   let name = lang.full_name(f.module, d.name)
   let #(setup, last) = split_view(d)
-  let base = base_scope(shared, known)
+  let #(setup, computed_states) = bindings.settle(setup, declarations)
+  let base = Scope(..base_scope(shared, known), computed_states:)
   let setup = with_readers(d, setup, base)
   let view = case last {
     Ok(#(Markup(n), _)) -> n
@@ -2075,7 +2094,7 @@ fn check_setup(d: Def, setup: List(Stmt), view: Node, base: Scope) -> Nil {
     list.fold(setup, #(sc, []), fn(acc, s) {
       let #(sc, vars) = acc
       case s {
-        lang.Let(n, Call(Name(kind, _), args, _), _) ->
+        lang.Let(n, Call(Name(kind, _), args, _), at) ->
           case list.contains(declarations, kind) {
             True -> {
               list.each(args, check(_, sc))
@@ -2086,11 +2105,19 @@ fn check_setup(d: Def, setup: List(Stmt), view: Node, base: Scope) -> Nil {
               #(with(sc, [n], k), vars)
             }
             False -> {
+              case dict.get(sc.kinds, n) {
+                Ok(State) -> problem(at, state_in_body)
+                _ -> Nil
+              }
               check_stmt(s, sc, vars)
               #(with(sc, [n], Local(False)), [n, ..vars])
             }
           }
-        lang.Let(n, _, _) -> {
+        lang.Let(n, _, at) -> {
+          case dict.get(sc.kinds, n) {
+            Ok(State) -> problem(at, state_in_body)
+            _ -> Nil
+          }
           check_stmt(s, sc, vars)
           #(with(sc, [n], Local(False)), [n, ..vars])
         }

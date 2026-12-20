@@ -129,6 +129,37 @@ pub fn Basket() {
 | `let rows = live("rows", first, "rows_list")` | Kept up to date: [Live Updates](live.md) |
 | `let double = n * 2` | Follows the state it is made of |
 
+## State that the component computes
+
+The body of a component can also give a `state(…)` variable its value. Then the variable is computed, like `double` above:
+
+```gleam
+// ui/components/crowd.lyngl
+module shop/components
+
+pub fn Crowd() {
+  let count = state(0)
+  let level = state("low")
+  let advice = state("Come in")
+
+  if count > 2 {
+    level = "high"
+  }
+  let advice = case level {
+    "high" -> "Please wait"
+    _ -> advice
+  }
+
+  return <button onClick={fn() { count = count + 1 }}>{count} is {level}. {advice}</button>
+}
+```
+
+The server works it out for the first picture, and the browser again after each change of `count`. It is the same as `let level = "low"` with the
+same `if`. `level = …` and a second `let level = …` both do it. If the value follows no state, it is worked out once, on the server.
+
+Change such a variable in one place: in the body or in events. Both is an error, with the file and line. If events have to change it, compute
+a second variable from it. `context(…)` and `live(…)` change in events only.
+
 ## `if` and `case` that follow the state
 
 ```gleam
