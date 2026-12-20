@@ -145,6 +145,14 @@ pub fn file_size(path: String) -> Int
 @external(erlang, "lyn_beam_ffi", "realpath")
 pub fn realpath(path: String) -> String
 
+/// The file:// URL of a file, as debuggers find it
+@external(erlang, "lyn_beam_ffi", "file_url")
+pub fn file_url(path: String) -> String
+
+/// The same text for a folder, whatever path leads to it
+@external(erlang, "lyn_beam_ffi", "file_identity")
+pub fn file_identity(path: String) -> String
+
 @external(erlang, "lyn_beam_ffi", "cwd")
 pub fn cwd() -> String
 

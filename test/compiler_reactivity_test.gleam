@@ -201,6 +201,8 @@ pub fn mark_of_the_root_element_test() {
       name: "RootMark",
       renderer: fn(_, ctx) { #(runtime.RenderOk(html), ctx) },
       minified_js: "",
+      debug_js: "",
+      debug_nested_js: "",
       source_map: "",
       is_interactive: True,
       source_file: "",

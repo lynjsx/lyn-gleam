@@ -15,12 +15,14 @@ import lyn/batteries
 import lyn/compiler
 import lyn/crypto
 import lyn/db
+import lyn/dev
 import lyn/env
 import lyn/ffi
 import lyn/json.{JObj, JStr}
 import lyn/project
 import lyn/rpc
 import lyn/server
+import lyn/vscode
 
 pub fn run(args: List(String)) -> Int {
   case args {
@@ -120,7 +122,8 @@ fn print_help() -> Nil {
   build [folder]              compile the app, its pages and the SQLite driver
   dev [folder]                development server: reloads, Studio at /_lyn/studio
   serve [folder]              production server
-      --host 127.0.0.1 --port 8080; dev also --admin
+      --host 127.0.0.1 --port 8080; dev also --admin, and --reuse: stop with 0
+      when this project's development server is already there
   migrate [folder]            run the new files of migrations/
   migrate:rollback [folder]   undo the last batch (their `-- down` parts)
   queue:work [folder]         run queued jobs until stopped
@@ -263,6 +266,7 @@ pub fn Greeter() {
 ",
           ),
         ]
+        |> list.append(vscode.files)
         |> list.map(fn(f) { create(root <> "/" <> f.0, f.1) })
         |> list.any(fn(code) { code != 0 })
       case failed {
@@ -358,6 +362,44 @@ fn cmd_serve(args: List(String), is_dev: Bool) -> Int {
     Ok(p) -> p
     Error(_) -> 8080
   }
+  // A server on all addresses doesn't keep another one from 127.0.0.1, so ask first
+  let address = case host {
+    "0.0.0.0" | "localhost" -> "127.0.0.1"
+    _ -> host
+  }
+  let answer = case port {
+    0 -> dev.Nobody
+    _ -> dev.who_answers(dir, address, port)
+  }
+  let at = host <> ":" <> int.to_string(port)
+  case answer, has_flag(args, "--reuse"), is_dev {
+    _, True, False -> {
+      ffi.write_stderr("--reuse is for the development server: lyngl dev\n")
+      1
+    }
+    dev.ThisProject, True, _ -> {
+      io.println("Lyn-Gleam already running on http://" <> at)
+      0
+    }
+    dev.Nobody, _, _ -> start_server(args, is_dev, dir, host, port)
+    _, _, _ -> {
+      ffi.write_stderr(
+        "Port "
+        <> int.to_string(port)
+        <> " is in use by another server. Stop it, or choose another port with --port\n",
+      )
+      1
+    }
+  }
+}
+
+fn start_server(
+  args: List(String),
+  is_dev: Bool,
+  dir: String,
+  host: String,
+  port: Int,
+) -> Int {
   let app_id = app.create(dir)
   // `serve` is for real use and `dev` for development; APP_ENV or .env can say otherwise
   case env.get("APP_ENV", "") {

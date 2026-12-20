@@ -6,12 +6,16 @@
 lyngl new hello                       # a new app: layout, page, component with a server function
 lyngl dev hello                       # development: reloads, Studio, source maps
 lyngl dev hello --port 3000 --admin   # with the admin console
+lyngl dev hello --reuse               # stops with 0 if this app's development server already runs on the port
 lyngl serve hello --host 0.0.0.0      # production
 lyngl check hello                     # compiles every .lyngl file, reports what is wrong
 lyngl list hello                      # pages, endpoints, server functions
 lyngl build hello                     # compiles the app, its pages and the SQLite driver
 lyngl test hello                      # gleam test
 ```
+
+`dev` and `serve` stop with an error when another program has the port. `lyngl new` also writes `.vscode/`, which uses `--reuse`:
+[Debug in VS Code](hot-reloading.md#debug-in-vs-code).
 
 ## Making files
 

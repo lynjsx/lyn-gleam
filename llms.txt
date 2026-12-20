@@ -7,7 +7,8 @@
 
 ```bash
 export PATH="/path/to/lyn-gleam/bin:$PATH"     # not on Hex: clone the repository
-lyngl new my-app && lyngl dev my-app           # http://127.0.0.1:8080, Studio at /_lyn/studio
+lyngl new my-app && lyngl dev my-app           # http://127.0.0.1:8080, Studio at /_lyn/studio; F5 in VS Code stops in events
+lyngl dev my-app --reuse                       # exit 0 if this app's development server already runs on the port
 lyngl check my-app                             # errors in .lyngl files; `gleam build` checks src/
 lyngl list my-app                              # pages, endpoints, server functions
 lyngl migrate | queue:work | schedule:work     # see docs/cli.md
@@ -64,6 +65,7 @@ pub fn boot(_app_id: String, _project_dir: String) -> Nil {
 - **Files**: `ui/pages/index.lyngl` is `/`, `ui/pages/blog/[slug].lyngl` is `/blog/{slug}`; or `/// @Route("/x/{id}")`. The page is the first component of the file. `layout.lyngl` wraps its folder, `not_found.lyngl` is the 404. Each file starts with `module a/b`; other components come with `import a/components.{Card, Badge}`. Component and server function names are unique in the app.
 - **Language**: JavaScript's expressions (`? :`, `&&`, `??`, `=>`, spread, `map`, `filter`) plus Gleam's `case`, `|>`, `<>`, `True`, `fn`. It is not checked by Gleam's compiler. No destructuring, no `{...props}` on elements, no `async`/`await`.
 - **State**: `state(x)`, `context("name", first)` (shared on the page), `prop(x)` (from the server, readable in the browser), `live("channel", first, "server_fn", [args])`. Assign new values: `items = [...items, x]`. Props don't follow the parent's state.
+- **Computed**: `let double = items * 2` follows the state it reads. A `state(x)` variable that the component's body gives a value (`level = …` or a second `let level = …`) is computed too. Change it in the body or in events, not in both: that is a compile error.
 - **Server functions**: `/// @Server` in `.lyngl`, or `rpc.register(rpc.RpcSpec(...))` in Gleam, whose `Error(#(422, "text"))` arrives as `err.status` and `err.message`. `call("name", …)` works only on the server.
 - **Guards**, as `///` lines above a page or server function: `@Auth`, `@Can("gate")`, `@Permission("orders.refund")`, `@Middleware("name")`, `@RateLimit(30, 60)`. A page's guard doesn't cover the functions it calls. Unknown or useless guards are compile errors.
 - **Endpoints**: `app.add_endpoint(app_id, "POST", "/api/x/{id}", "name", rpc.empty_attrs(), [#("id", "int")], fn(req, params) { http.response_json(value, 200) })`.
