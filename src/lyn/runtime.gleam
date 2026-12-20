@@ -36,6 +36,9 @@ pub type ComponentEntry {
     name: String,
     renderer: fn(List(#(String, JVal)), RenderCtx) -> #(RenderSignal, RenderCtx),
     minified_js: String,
+    /// The same while developing: scripts of their own with source maps
+    debug_js: String,
+    debug_nested_js: String,
     source_map: String,
     is_interactive: Bool,
     source_file: String,
@@ -483,23 +486,48 @@ pub fn reactive_block(idx: Int, inner_html: String) -> String {
   "<!--pe:b:" <> s <> "-->" <> inner_html <> "<!--/pe:b:" <> s <> "-->"
 }
 
-pub fn collected_js() -> String {
+/// The browser code of the page's components, in one script. While developing (`hot`)
+/// each component has a script of its own, with a source map.
+pub fn collected_js(hot: Bool) -> List(String) {
   let cur: List(#(String, String)) = case ffi.pdict_get(comp_js_key) {
     Ok(v) -> ffi.unsafe_coerce(v)
     Error(_) -> []
   }
-  cur
-  |> list.reverse
-  |> list.filter(fn(p) { p.1 != "" })
-  |> list.map(fn(p) {
-    // One whose code throws is reported by its name, and the others still work
-    "window.__lyn&&window.__lyn.guard("
-    <> json.encode(JStr(p.0))
-    <> ",()=>{"
-    <> p.1
-    <> "\n});"
-  })
-  |> string.join("\n")
+  let found = list.reverse(cur) |> list.filter(fn(p) { p.1 != "" })
+  case hot, found {
+    _, [] -> []
+    False, _ -> [
+      string.join(list.map(found, fn(p) { guarded(p.0, p.1) }), "\n"),
+    ]
+    True, _ ->
+      list.map(found, fn(p) {
+        case component_get(whole_name(p.0)) {
+          Ok(entry) if entry.name == p.0 && entry.debug_js != "" ->
+            entry.debug_js
+          Ok(entry) if entry.name != p.0 && entry.debug_nested_js != "" ->
+            entry.debug_nested_js
+          _ -> guarded(p.0, p.1)
+        }
+      })
+  }
+}
+
+/// One whose code throws is reported by its name, and the others still work.
+pub fn guarded(name: String, code: String) -> String {
+  "window.__lyn&&window.__lyn.guard("
+  <> json.encode(JStr(name))
+  <> ",()=>{"
+  <> code
+  <> "\n});"
+}
+
+/// What the form of a component inside another one's markup is called.
+pub fn part_name(name: String) -> String {
+  name <> " (part)"
+}
+
+fn whole_name(name: String) -> String {
+  string.replace(name, " (part)", "")
 }
 
 pub fn has_interactive() -> Bool {
@@ -593,7 +621,7 @@ fn with_parts(
   js: List(#(String, String)),
 ) -> List(#(String, String)) {
   list.fold(names, js, fn(js, name) {
-    let key = name <> " (part)"
+    let key = part_name(name)
     case list.key_find(js, key), component_get(name) {
       Error(_), Ok(entry) ->
         with_parts(entry.parts, [#(key, entry.nested_js), ..js])
@@ -729,7 +757,7 @@ pub fn document(
   body_html: String,
   title: String,
   head_tags: List(String),
-  component_js: String,
+  component_js: List(String),
   interactive: Bool,
   live: Bool,
   navigation: String,
@@ -835,24 +863,28 @@ pub fn document(
       <> "></script>"
     False -> ""
   }
-  let s4 = case component_js != "" {
-    True -> {
-      let prelude = inline_prelude(component_js, live)
-      let full = case prelude == "" {
-        True -> component_js
-        False -> prelude <> "\n" <> component_js
-      }
-      let safe =
-        full
-        |> string.replace("</script", "<\\/script")
-        |> string.replace("</SCRIPT", "<\\/SCRIPT")
-      "\n<script data-lyn-components"
-      <> nonce_attr
-      <> ">\n"
-      <> safe
-      <> "\n</script>"
-    }
-    False -> ""
+  // a source map counts its lines from the tag: nothing comes before the code
+  let start = case hmr_path {
+    "" -> ">\n"
+    _ -> ">"
+  }
+  let script = fn(code) {
+    let safe =
+      code
+      |> string.replace("</script", "<\\/script")
+      |> string.replace("</SCRIPT", "<\\/SCRIPT")
+    "\n<script data-lyn-components"
+    <> nonce_attr
+    <> start
+    <> safe
+    <> "\n</script>"
+  }
+  let prelude = inline_prelude(string.concat(component_js), live)
+  let s4 = case component_js, prelude {
+    [], _ -> ""
+    _, "" -> string.concat(list.map(component_js, script))
+    [one], _ if hmr_path == "" -> script(prelude <> "\n" <> one)
+    _, _ -> string.concat(list.map([prelude, ..component_js], script))
   }
   "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n"
   <> string.join(all_heads, "\n")

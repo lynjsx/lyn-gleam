@@ -6,7 +6,7 @@ that can start a language server can use it. `lyngl` must be on your `PATH`.
 ## VS Code
 
 The Lyn extension ([lyn-php, `editors/vscode`](https://github.com/lynjsx/lyn-php/tree/main/editors/vscode)) highlights the files of all Lyn
-languages and starts their servers.
+languages and starts their servers. For breakpoints in events see [Debug in VS Code](hot-reloading.md#debug-in-vs-code).
 
 ## Neovim
 

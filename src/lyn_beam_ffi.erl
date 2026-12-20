@@ -19,7 +19,7 @@
     read_file_bin/1, read_file_utf8/1, write_file_bin/2, write_file_utf8/2,
     append_file_utf8/2, write_private_file/2, file_mode/1,
     file_exists/1, is_dir/1, is_file/1, is_symlink/1,
-    mkdir_p/1, rm_rf/1, list_dir/1, file_mtime/1, file_size/1, realpath/1,
+    mkdir_p/1, rm_rf/1, list_dir/1, file_mtime/1, file_size/1, realpath/1, file_url/1, file_identity/1,
     cwd/0, env_get/1, env_set/2, env_unset/1, env_all/0,
     now_sec/0, now_ms/0, date_iso/0, date_add_days/1, date_add_days_from/2,
     day_of_week/1, datetime_iso/0, amz_date/0,
@@ -298,6 +298,24 @@ file_size(Path) ->
     case file:read_file_info(to_list(Path)) of
         {ok, #file_info{size = S}} -> S;
         _ -> 0
+    end.
+
+file_url(Path) ->
+    Parts = lists:foldl(fun
+        (".", Acc) -> Acc;
+        ("..", [_ | Acc]) -> Acc;
+        (Part, Acc) -> [Part | Acc]
+    end, [], filename:split(filename:absname(to_list(Path)))),
+    Quoted = [case Part of "/" -> ""; [_, $: | _] -> string:trim(Part, trailing, "/"); _ -> uri_string:quote(Part) end || Part <- lists:reverse(Parts)],
+    case Quoted of
+        ["" | _] -> to_bin("file://" ++ lists:join("/", Quoted));
+        _ -> to_bin("file:///" ++ lists:join("/", Quoted))
+    end.
+
+file_identity(Path) ->
+    case file:read_file_info(to_list(Path)) of
+        {ok, #file_info{inode = I, major_device = D}} when I =/= 0 -> to_bin(io_lib:format("~p:~p", [D, I]));
+        _ -> realpath(Path)
     end.
 
 realpath(Path) ->

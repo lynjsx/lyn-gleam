@@ -1,7 +1,9 @@
 //// Dev HMR (JSON source/CSS fingerprint /_lyn/hmr), Request/SQL Profiler & Dev ErrorPage.
 
+import gleam/bit_array
 import gleam/int
 import gleam/list
+import gleam/result
 import gleam/string
 import lyn/crypto
 import lyn/db.{type QueryLog}
@@ -109,6 +111,46 @@ pub fn hmr_response(hmr: HmrState) -> Response {
   http.response_json(hmr_fingerprint(hmr), 200)
   |> http.set_header("Cache-Control", "no-store")
   |> http.set_header("X-Content-Type-Options", "nosniff")
+  |> http.set_header("X-Lyn-Project", project_id(hmr.root_dir))
+}
+
+/// Which project a development server serves, for `lyngl dev --reuse`. A hash, so that
+/// the folder stays private.
+pub fn project_id(root_dir: String) -> String {
+  string.slice(crypto.sha256_hex(ffi.file_identity(root_dir)), 0, 16)
+}
+
+pub type Answer {
+  /// The development server of this project
+  ThisProject
+  AnotherServer
+  Nobody
+}
+
+/// What answers at a port of this computer.
+pub fn who_answers(root_dir: String, host: String, port: Int) -> Answer {
+  let ask =
+    "GET /_lyn/hmr HTTP/1.1\r\nHost: 127.0.0.1:"
+    <> int.to_string(port)
+    <> "\r\nConnection: close\r\n\r\n"
+  case ffi.tcp_exchange(host, port, <<ask:utf8>>) {
+    Error(_) -> Nobody
+    Ok(answer) -> {
+      let head =
+        bit_array.to_string(answer)
+        |> result.unwrap("")
+        |> string.lowercase
+      case
+        string.contains(
+          head,
+          "\r\nx-lyn-project: " <> project_id(root_dir) <> "\r\n",
+        )
+      {
+        True -> ThisProject
+        False -> AnotherServer
+      }
+    }
+  }
 }
 
 // --- Request & SQL Profiler ---

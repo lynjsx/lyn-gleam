@@ -7,7 +7,8 @@
 
 ```bash
 export PATH="/path/to/lyn-gleam/bin:$PATH"     # not on Hex: clone the repository
-lyngl new my-app && lyngl dev my-app           # http://127.0.0.1:8080, Studio at /_lyn/studio
+lyngl new my-app && lyngl dev my-app           # http://127.0.0.1:8080, Studio at /_lyn/studio; F5 in VS Code stops in events
+lyngl dev my-app --reuse                       # exit 0 if this app's development server already runs on the port
 lyngl check my-app                             # errors in .lyngl files; `gleam build` checks src/
 lyngl list my-app                              # pages, endpoints, server functions
 lyngl migrate | queue:work | schedule:work     # see docs/cli.md

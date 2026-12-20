@@ -487,17 +487,7 @@ fn write_build_cache(cfg: ProjectConfig, files: List(CompiledFile)) -> Nil {
                   cache_abs <> "/" <> comp.name <> ".js",
                   comp.minified_js,
                 )
-              case comp.source_map != "" {
-                True -> {
-                  let _ =
-                    ffi.write_file_utf8(
-                      cache_abs <> "/" <> comp.name <> ".js.map",
-                      comp.source_map,
-                    )
-                  Nil
-                }
-                False -> Nil
-              }
+              Nil
             }
             False -> Nil
           }

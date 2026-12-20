@@ -10,7 +10,7 @@ import gleam/string
 import lyn/bindings
 import lyn/env
 import lyn/ffi
-import lyn/json.{type JVal, JArr, JInt, JNull, JObj, JStr}
+import lyn/json.{type JVal, JInt, JNull, JStr}
 import lyn/lang.{
   type CompileError, type Def, type Expr, type Node, type Stmt, Assign, Attr,
   Binary, Call, CaseOf, Cond, Does, Element, Flag, Fragment, Fun, Gives, Hole,
@@ -20,6 +20,7 @@ import lyn/lang.{
 import lyn/routing.{type RouteTable}
 import lyn/rpc.{type ParamSpec, type RouteAttrs, ParamSpec, RouteAttrs}
 import lyn/runtime.{ComponentEntry}
+import lyn/source_map
 import lyn/ssr
 
 pub type CompiledComponent {
@@ -35,6 +36,9 @@ pub type CompiledComponent {
     is_interactive: Bool,
     has_state: Bool,
     minified_js: String,
+    /// The same while developing: a script of its own with a source map
+    debug_js: String,
+    debug_nested_js: String,
     source_map: String,
     /// Its form inside markup that the browser renders, or why it has none
     nested_js: Result(String, String),
@@ -684,8 +688,8 @@ fn js(e: Expr, sc: Scope) -> String {
         recording(fn() {
           case body {
             Gives(Record(_) as r) -> "(" <> js(r, inner) <> ")"
-            Gives(e) -> js(e, inner)
-            Does(b) -> "{" <> block_js(b, inner) <> "}"
+            Gives(e) -> expr_mark(e, inner) <> js(e, inner) <> end_of(inner)
+            Does(b) -> "{" <> block_js(b, inner) <> end_of(inner) <> "}"
           }
         })
       add(Found(..own_found, waits: False))
@@ -1005,7 +1009,8 @@ fn waited(code: String) -> String {
 
 fn case_js(subject: Expr, branches: List(lang.Branch), sc: Scope) -> String {
   let s = js(subject, sc)
-  let v = "_c" <> int.to_string(string.length(s) % 97) <> "_"
+  let length = string.length(source_map.strip(s))
+  let v = "_c" <> int.to_string(length % 97) <> "_"
   let #(code, inner) =
     recording(fn() {
       list.fold_right(branches, "null", fn(rest, b) {
@@ -1035,8 +1040,15 @@ fn case_js(subject: Expr, branches: List(lang.Branch), sc: Scope) -> String {
           Error(_), t -> t
         }
         case test_ {
-          "true" -> operand(b.value, sc2)
-          t -> "(" <> t <> ")?" <> operand(b.value, sc2) <> ":" <> rest
+          "true" -> expr_mark(b.value, sc) <> operand(b.value, sc2)
+          t ->
+            "("
+            <> t
+            <> ")?"
+            <> expr_mark(b.value, sc)
+            <> operand(b.value, sc2)
+            <> ":"
+            <> rest
         }
       })
     })
@@ -1060,7 +1072,46 @@ fn block_js(b: List(Stmt), sc: Scope) -> String {
   string.concat(list.reverse(parts))
 }
 
+/// A statement. In an event it carries its place, for breakpoints.
 fn stmt_js(s: Stmt, sc: Scope) -> #(String, Scope) {
+  let #(code, after) = stmt_code(s, sc)
+  case sc.in_event, stmt_at(s) {
+    True, at if at > 0 -> #(source_map.mark(at) <> code, after)
+    _, _ -> #(code, after)
+  }
+}
+
+/// The place of a value that an event works out, where it starts a step of its own.
+fn expr_mark(e: Expr, sc: Scope) -> String {
+  case sc.in_event, expr_at(e) {
+    True, Ok(at) -> source_map.mark(at)
+    _, _ -> ""
+  }
+}
+
+fn expr_at(e: Expr) -> Result(Int, Nil) {
+  case e {
+    Name(_, at) | New(_, _, at) | Fun(_, _, at) -> Ok(at)
+    Member(of, _, _, at) | Index(of, _, at) | Call(of, _, at) ->
+      Ok(result.unwrap(expr_at(of), at))
+    Assign(_, to, _, at) | Step(_, False, to, at) ->
+      Ok(result.unwrap(expr_at(to), at))
+    Step(_, True, _, at) -> Ok(at)
+    Binary(_, a, _) | Cond(a, _, _) | Unary(_, a) | Spread(a) -> expr_at(a)
+    CaseOf(a, _) -> expr_at(a)
+    Lit(_) | Undefined | ListOf(_) | Record(_) | Markup(_) -> Error(Nil)
+  }
+}
+
+/// What comes after a function inside an event is none of its lines.
+fn end_of(sc: Scope) -> String {
+  case sc.in_event {
+    True -> source_map.end_mark
+    False -> ""
+  }
+}
+
+fn stmt_code(s: Stmt, sc: Scope) -> #(String, Scope) {
   let same = fn(code) { #(code, sc) }
   let body = fn(b, sc) { "{" <> block_js(b, sc) <> "}" }
   case s {
@@ -1297,9 +1348,10 @@ fn event_js(name: String, e: Expr, at: Int, sc: Scope) -> String {
       let #(code, own_found) =
         recording(fn() {
           case body {
-            Gives(e) -> "return " <> js(e, inner) <> ";"
+            Gives(e) -> expr_mark(e, inner) <> "return " <> js(e, inner) <> ";"
             Does(b) -> block_js(b, inner)
           }
+          <> source_map.end_mark
         })
       add(Found(..own_found, waits: False))
       let arg = case ps {
@@ -1967,9 +2019,11 @@ fn component(
     mode: mode,
     is_interactive: is_interactive,
     has_state: p.states != [],
-    minified_js: minified_js,
+    minified_js: "",
+    debug_js: "",
+    debug_nested_js: "",
     source_map: "",
-    nested_js: nested_js,
+    nested_js: Ok(""),
     uses: list.unique(list.append(found_here.uses, static_uses)),
     routes: [],
     attrs: rpc.empty_attrs(),
@@ -1977,7 +2031,7 @@ fn component(
     source: f.source,
     line: 1,
   )
-  |> mapped(f, d, p)
+  |> finished(f, minified_js, nested_js)
 }
 
 /// Functions that only read and give a value back work on both sides, in markup too.
@@ -2476,6 +2530,7 @@ fn wrapped(
         <> "){"
         <> computed_js(p, own_found.computed, False)
         <> body
+        <> source_map.end_mark
         <> "}\n"
       })
     })
@@ -2710,72 +2765,38 @@ fn around_walk(n: Node, active: List(String), p: Plan, m: Marks) -> Marks {
 
 // --- Source maps ---
 
-const vlq_chars =
-  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-
-pub fn encode_vlq(value: Int) -> String {
-  case value < 0 {
-    True -> do_encode_vlq(-value * 2 + 1, "")
-    False -> do_encode_vlq(value * 2, "")
-  }
-}
-
-fn do_encode_vlq(v: Int, acc: String) -> String {
-  let digit = int.bitwise_and(v, 31)
-  let next = int.bitwise_shift_right(v, 5)
-  case next == 0 {
-    True -> acc <> string.slice(vlq_chars, digit, 1)
-    False -> do_encode_vlq(next, acc <> string.slice(vlq_chars, digit + 32, 1))
-  }
-}
-
-/// Adds the source map: each function has a line of its own in the browser code, and
-/// the map leads from it to the function in the file; the rest leads to the component.
-fn mapped(
+/// What the browser gets: the code without marks, and while developing a script with a
+/// source map for each of the component's two forms.
+fn finished(
   c: CompiledComponent,
   f: lang.File,
-  d: Def,
-  p: Plan,
+  marked: String,
+  nested: Result(String, String),
 ) -> CompiledComponent {
-  case c.minified_js {
-    "" -> c
-    code -> {
-      let start = lang.line_of(f.source, d.at)
-      let lines =
-        list.map(string.split(code, "\n"), fn(line) {
-          list.find_map(p.fns, fn(g) {
-            let head = "function " <> own(g.0) <> "("
-            case
-              string.starts_with(line, head)
-              || string.starts_with(line, "async " <> head)
-            {
-              True -> Ok(lang.line_of(f.source, g.3))
-              False -> Error(Nil)
-            }
-          })
-          |> result.unwrap(start)
-        })
-      let #(segments, _) =
-        list.fold(lines, #([], 1), fn(acc, line) {
-          #(["AA" <> encode_vlq(line - acc.1) <> "A", ..acc.0], line)
-        })
-      let map =
-        JObj([
-          #("version", JInt(3)),
-          #("file", JStr(short(c.name) <> ".js")),
-          #(
-            "sources",
-            JArr([
-              JStr(result.unwrap(list.last(string.split(f.path, "/")), f.path)),
-            ]),
-          ),
-          #("sourcesContent", JArr([JStr(f.source)])),
-          #("names", JArr([])),
-          #("mappings", JStr(string.join(list.reverse(segments), ";"))),
-        ])
-      CompiledComponent(..c, source_map: json.encode(map))
-    }
+  let script = fn(code, name) {
+    source_map.debug_script(
+      runtime.guarded(name, code),
+      name,
+      f.path,
+      f.source,
+      lang.line_of(f.source, _),
+    )
   }
+  let #(debug_js, map) = case marked {
+    "" -> #("", "")
+    code -> script(code, c.name)
+  }
+  CompiledComponent(
+    ..c,
+    minified_js: source_map.strip(marked),
+    nested_js: result.map(nested, source_map.strip),
+    debug_js:,
+    debug_nested_js: case nested {
+      Ok("") | Error(_) -> ""
+      Ok(code) -> script(code, runtime.part_name(c.name)).0
+    },
+    source_map: map,
+  )
 }
 
 // ============================================================================
@@ -2836,6 +2857,8 @@ pub fn register_compiled_file(
       name: comp.name,
       renderer: fn(props, ctx) { render_compiled_component(comp, props, ctx) },
       minified_js: comp.minified_js,
+      debug_js: comp.debug_js,
+      debug_nested_js: comp.debug_nested_js,
       source_map: comp.source_map,
       is_interactive: comp.is_interactive,
       source_file: comp.file,

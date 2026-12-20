@@ -590,7 +590,7 @@ pub fn render_page(
                 final_body,
                 final_title,
                 runtime.page_get_heads(),
-                runtime.collected_js(),
+                runtime.collected_js(hmr_path != ""),
                 runtime.has_interactive(),
                 runtime.has_live(),
                 tbl.navigation_mode,
