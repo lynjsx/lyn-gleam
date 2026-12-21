@@ -1,6 +1,7 @@
 //// Lyn Studio (`/_lyn/studio` & `/_lyn/studio/api/*`, H-01 Loopback + Cross-Site Guard).
 
 import gleam/list
+import gleam/result
 import gleam/string
 import lyn/admin
 import lyn/auth
@@ -9,9 +10,11 @@ import lyn/db
 import lyn/dev
 import lyn/env
 import lyn/ffi
+import lyn/graph
 import lyn/html
 import lyn/http.{type Request, type Response}
 import lyn/json.{JArr, JBool, JInt, JObj, JStr}
+import lyn/project.{type ProjectConfig}
 import lyn/routing.{type RouteTable}
 import lyn/rpc
 import lyn/runtime
@@ -55,7 +58,12 @@ pub fn refuse_request(
   }
 }
 
-pub fn handle(cfg: StudioConfig, routes: RouteTable, req: Request) -> Response {
+pub fn handle(
+  cfg: StudioConfig,
+  project_cfg: ProjectConfig,
+  routes: RouteTable,
+  req: Request,
+) -> Response {
   case refuse_request(cfg, req) {
     Error(resp) -> resp
     Ok(_) -> {
@@ -69,6 +77,8 @@ pub fn handle(cfg: StudioConfig, routes: RouteTable, req: Request) -> Response {
         "/api/overview" -> handle_overview(cfg, routes)
         "/api/impersonation" -> handle_impersonation()
         "/api/routes" -> handle_routes(routes)
+        // components, props, what renders what, and who reads or writes each context
+        "/api/graph" -> http.response_json(graph.graph(project_cfg), 200)
         "/api/services" ->
           http.response_json(JObj([#("services", JArr([]))]), 200)
         "/api/requests" | "/api/profiler" ->
@@ -132,11 +142,19 @@ pub fn handle(cfg: StudioConfig, routes: RouteTable, req: Request) -> Response {
 
 fn render_studio_html(cfg: StudioConfig) -> Response {
   let path = ffi.priv_dir() <> "/ui/studio.html"
+  // the component graph's view is one file shared by every Lyn port
+  let graph_js =
+    ffi.read_file_utf8(ffi.priv_dir() <> "/ui/studio-graph.js")
+    |> result.unwrap("")
   let body = case ffi.read_file_utf8(path) {
     Ok(s) ->
       s
       |> string.replace("{{ADMIN_URL}}", html.escape(cfg.admin_prefix))
       |> string.replace("{{CSRF_TOKEN}}", html.escape(auth.csrf_token()))
+      |> string.replace(
+        "</body>",
+        "<script>\n" <> graph_js <> "</script>\n</body>",
+      )
     Error(_) ->
       "<!doctype html><html><body><h1>Lyn-Gleam Studio</h1></body></html>"
   }

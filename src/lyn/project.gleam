@@ -223,7 +223,7 @@ fn idle_guards(
 }
 
 /// Layouts, the page for what isn't found, and files that start with _ have no address.
-fn is_page_file(file: String, pages: String) -> Bool {
+pub fn is_page_file(file: String, pages: String) -> Bool {
   let base = string.lowercase(basename_no_ext(file))
   is_under_dir(file, pages)
   && !list.contains(["layout", "not_found", "notfound", "404"], base)
@@ -264,7 +264,7 @@ fn known(cfg: ProjectConfig) -> compiler.Known {
   )
 }
 
-fn gleam_files(dirs: List(String), acc: List(String)) -> List(String) {
+pub fn gleam_files(dirs: List(String), acc: List(String)) -> List(String) {
   case dirs {
     [] -> acc
     [dir, ..rest] -> {
@@ -408,12 +408,12 @@ pub fn refresh(
   }
 }
 
-fn is_under_dir(file: String, dir: String) -> Bool {
+pub fn is_under_dir(file: String, dir: String) -> Bool {
   let pfx = strip_trailing_slash(dir) <> "/"
   string.starts_with(file, pfx)
 }
 
-fn rel_path(file: String, dir: String) -> String {
+pub fn rel_path(file: String, dir: String) -> String {
   let pfx = strip_trailing_slash(dir) <> "/"
   case string.starts_with(file, pfx) {
     True -> string.drop_start(file, string.length(pfx))
@@ -421,7 +421,7 @@ fn rel_path(file: String, dir: String) -> String {
   }
 }
 
-fn basename_no_ext(path: String) -> String {
+pub fn basename_no_ext(path: String) -> String {
   let name = case string.split(path, "/") |> list.reverse {
     [last, ..] -> last
     [] -> path
@@ -432,7 +432,7 @@ fn basename_no_ext(path: String) -> String {
   }
 }
 
-fn parent_dir(rel: String) -> String {
+pub fn parent_dir(rel: String) -> String {
   case string.split(rel, "/") |> list.reverse {
     [_file] -> ""
     [_file, ..rest] -> string.join(list.reverse(rest), "/")
@@ -440,7 +440,7 @@ fn parent_dir(rel: String) -> String {
   }
 }
 
-fn collect_layouts_for(
+pub fn collect_layouts_for(
   rel: String,
   dir_layouts: List(#(String, String)),
 ) -> List(String) {

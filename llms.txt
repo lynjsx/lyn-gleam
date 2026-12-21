@@ -101,7 +101,7 @@ pub fn boot(_app_id: String, _project_dir: String) -> Nil {
 - [Jobs and Schedules](https://raw.githubusercontent.com/lynjsx/lyn-gleam/main/docs/queue-and-schedule.md): Background jobs with progress, cron
 - [Microservices](https://raw.githubusercontent.com/lynjsx/lyn-gleam/main/docs/microservices.md): Signed requests between services
 - [Hot Reloading](https://raw.githubusercontent.com/lynjsx/lyn-gleam/main/docs/hot-reloading.md): What `lyngl dev` picks up
-- [Lyn Studio](https://raw.githubusercontent.com/lynjsx/lyn-gleam/main/docs/studio.md): Routes, database, jobs and requests while developing
+- [Lyn Studio](https://raw.githubusercontent.com/lynjsx/lyn-gleam/main/docs/studio.md): Routes, the component graph, database, jobs and requests while developing
 - [Editors](https://raw.githubusercontent.com/lynjsx/lyn-gleam/main/docs/editors.md): The language server, VS Code, Neovim, Helix
 - [Testing](https://raw.githubusercontent.com/lynjsx/lyn-gleam/main/docs/testing.md): A test client, and the browser code in Node.js
 - [Building and Deploying](https://raw.githubusercontent.com/lynjsx/lyn-gleam/main/docs/building-and-deploying.md): What to copy, production mode

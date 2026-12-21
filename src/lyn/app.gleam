@@ -320,7 +320,11 @@ fn dispatch_inner(
     st.studio_enabled
     && { path == "/_lyn/studio" || string.starts_with(path, "/_lyn/studio/") }
   {
-    True -> #(studio.handle(st.studio_cfg, st.routes, req), "studio", "studio")
+    True -> #(
+      studio.handle(st.studio_cfg, st.config, st.routes, req),
+      "studio",
+      "studio",
+    )
     False ->
       // 2. HMR Endpoint (`/_lyn/hmr`)
       case st.hot_mode && path == st.hmr_path {
