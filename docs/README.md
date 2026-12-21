@@ -47,7 +47,7 @@ The guides for Lyn Gleam 0.1.3. New here? Read [Getting Started](getting-started
 | Guide | About |
 | --- | --- |
 | [Hot Reloading](hot-reloading.md) | What `lyngl dev` picks up |
-| [Lyn Studio](studio.md) | Routes, database, jobs and requests while developing |
+| [Lyn Studio](studio.md) | Routes, the component graph, database, jobs and requests while developing |
 | [Editors](editors.md) | The language server, VS Code, Neovim, Helix |
 | [Testing](testing.md) | A test client, and the browser code in Node.js |
 | [Building and Deploying](building-and-deploying.md) | What to copy, production mode |
