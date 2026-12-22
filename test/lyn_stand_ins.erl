@@ -137,7 +137,7 @@ signed(Method, Path, Hs, Body) ->
     Sum =:= Hex(crypto:hash(sha256, Body)) andalso
         Auth =:= <<"AWS4-HMAC-SHA256 Credential=AK/", Scope/binary, ", SignedHeaders=", Names/binary, ", Signature=", Sig/binary>>.
 
-%% --- Redis: GET SET DEL SADD SMEMBERS, after AUTH pw ------------------------
+%% --- Redis: GET SET DEL SADD SMEMBERS SCAN STRLEN TTL, after AUTH pw ------------------------
 
 redis() ->
     T = ets:new(redis, [public, set]),
@@ -168,6 +168,7 @@ redis_talk(S, T, In) ->
 
 redis_do(_, [<<"PING">>]) -> <<"+PONG\r\n">>;
 redis_do(_, [<<"SELECT">>, _]) -> <<"+OK\r\n">>;
+redis_do(T, [<<"SET">>, K, V, <<"EX">>, Seconds]) -> ets:insert(T, [{K, V}, {{ttl, K}, Seconds}]), <<"+OK\r\n">>;
 redis_do(T, [<<"SET">>, K, V | _]) -> ets:insert(T, {K, V}), <<"+OK\r\n">>;
 redis_do(T, [<<"GET">>, K]) -> case ets:lookup(T, K) of [{_, V}] -> bulk(V); _ -> <<"$-1\r\n">> end;
 redis_do(T, [<<"DEL">> | Ks]) -> [ets:delete(T, K) || K <- Ks], <<":1\r\n">>;
@@ -176,6 +177,17 @@ redis_do(T, [<<"SADD">>, K, V]) ->
     ets:insert(T, {K, [V | Old]}), <<":1\r\n">>;
 redis_do(T, [<<"SMEMBERS">>, K]) ->
     L = case ets:lookup(T, K) of [{_, X}] -> X; _ -> [] end,
-    [<<"*">>, integer_to_binary(length(L)), <<"\r\n">> | [bulk(V) || V <- L]].
+    [<<"*">>, integer_to_binary(length(L)), <<"\r\n">> | [bulk(V) || V <- L]];
+
+redis_do(T, [<<"STRLEN">>, K]) -> [{_, V}] = ets:lookup(T, K), [<<":">>, integer_to_binary(byte_size(V)), <<"\r\n">>];
+redis_do(T, [<<"TTL">>, K]) -> case ets:lookup(T, {ttl, K}) of [{_, Seconds}] -> [<<":">>, Seconds, <<"\r\n">>]; _ -> <<":-1\r\n">> end;
+%% (two keys at a time, whatever COUNT says; the cursor is how many were given)
+redis_do(T, [<<"SCAN">>, Cursor, <<"MATCH">>, Pattern | _]) ->
+    Start = binary:part(Pattern, 0, byte_size(Pattern) - 1),
+    All = lists:sort([K || {K, _} <- ets:tab2list(T), is_binary(K), binary:longest_common_prefix([K, Start]) =:= byte_size(Start)]),
+    From = binary_to_integer(Cursor),
+    Keys = lists:sublist(All, From + 1, 2),
+    Next = case From + 2 >= length(All) of true -> <<"0">>; false -> integer_to_binary(From + 2) end,
+    [<<"*2\r\n">>, bulk(Next), <<"*">>, integer_to_binary(length(Keys)), <<"\r\n">> | [bulk(K) || K <- Keys]].
 
 bulk(V) -> [<<"$">>, integer_to_binary(byte_size(V)), <<"\r\n">>, V, <<"\r\n">>].

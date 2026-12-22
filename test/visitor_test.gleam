@@ -153,6 +153,43 @@ pub fn addresses_and_names_of_this_computer_test() {
   })
 }
 
+/// An Origin is this site's when its scheme, host and port are; anything unreadable is
+/// somebody else's.
+pub fn origins_of_this_site_test() {
+  let foreign = fn(host, origins) {
+    ask(host, list.map(origins, fn(o) { #("Origin", o) }), "127.0.0.1")
+    |> visitor.has_foreign_origin
+  }
+  [
+    #("localhost", []),
+    #("localhost", ["null"]),
+    #("localhost", [""]),
+    #("localhost", ["http://localhost"]),
+    #("localhost", [" HTTP://LOCALHOST:80 "]),
+    #("LocalHost:8080", ["http://localhost:8080"]),
+    #("shop.example", ["https://shop.example"]),
+    #("shop.example:443", ["https://shop.example"]),
+    #("[::1]", ["http://[::1]"]),
+    #("[::1]:81", ["http://[::1]:81"]),
+  ]
+  |> list.each(fn(c) { #(c, foreign(c.0, c.1)) |> should.equal(#(c, False)) })
+  [
+    #("localhost", ["http://localhost:81"]),
+    #("localhost:81", ["http://localhost"]),
+    #("localhost", ["https://localhost.evil.example"]),
+    #("localhost:8080", ["http://evil.example:8080"]),
+    #("localhost", ["http://localhost", "http://evil.example"]),
+    #("localhost", ["localhost"]),
+    #("localhost", ["http://localhost/"]),
+    #("localhost", ["http://x@localhost"]),
+    #("localhost", ["http://localhost http://evil.example"]),
+    #("localhost", ["http://localhost\u{0000}"]),
+    #("[::1]", ["http://[::1]:81"]),
+    #("", ["http://localhost"]),
+  ]
+  |> list.each(fn(c) { #(c, foreign(c.0, c.1)) |> should.equal(#(c, True)) })
+}
+
 pub fn headers_only_make_a_visitor_less_local_test() {
   list.each(elsewhere(), fn(h) {
     #(h, visitor.is_local(ask("localhost", h, "127.0.0.1")))
