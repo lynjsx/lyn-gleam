@@ -1,6 +1,8 @@
 //// Security Hardening Suite — All 31 Controls (H-01 .. H-31).
 
+import bench
 import gleam/list
+import gleam/result
 import gleam/string
 import gleeunit/should
 import lyn/admin
@@ -223,6 +225,54 @@ pub fn h07_h24_rpc_security_and_strict_typing_test() {
 }
 
 // H-08 / H-09 / H-10: Header CRLF guard, Open-Redirect guard, Static Path Traversal & Dotfile guard
+/// Addresses that a browser takes for another site's: it leaves out tabs and newlines and
+/// reads a backslash as a slash.
+const elsewhere = [
+  "/\t/evil.example", "/\n/evil.example", "/\r\n/evil.example",
+  "\t//evil.example", "\\\\evil.example", "/\\evil.example", "\\/evil.example",
+  "/\t\\evil.example", "https:evil.example", "HTTPS:/evil.example",
+  "java\tscript:alert(1)", "javascript:alert(1)", "data:text/html,x",
+  "/a\u{0000}b", " //evil.example", "", "   ",
+]
+
+/// `/<tab>/evil.example`: a page or an endpoint that sends visitors on to an address they
+/// gave must not send them to another site.
+pub fn a_redirect_stays_at_this_site_test() {
+  let files = [
+    #(
+      "ui/pages/go.lyngl",
+      "module app/pages\n\npub fn Go(next: String = \"/\") {\n  Page.redirect(next)\n  return <p>no</p>\n}\n",
+    ),
+  ]
+  use b <- bench.with("redirects", files, fn(b) {
+    app.add_endpoint(
+      b.app,
+      "GET",
+      "/api/go",
+      "go",
+      rpc.empty_attrs(),
+      [],
+      fn(req, _) {
+        http.response_redirect(http.query_param(req, "next", "/"), 302)
+      },
+    )
+  })
+  let leads = fn(from, to) {
+    let res = testing.get(b.tc, from <> "?next=" <> html.url_encode(to))
+    #(to, http.response_header(res, "location"))
+  }
+  list.each(["/go", "/api/go"], fn(from) {
+    leads(from, "/inside?a=1") |> should.equal(#("/inside?a=1", "/inside?a=1"))
+    list.each(elsewhere, fn(to) {
+      case string.trim(to) {
+        // (the parameter's default)
+        "" -> Nil
+        _ -> leads(from, to) |> should.equal(#(to, ""))
+      }
+    })
+  })
+}
+
 pub fn h08_h09_h10_http_and_static_guards_test() {
   should.be_error(http.validate_header("X-Test", "ok\r\nInjected: 1"))
   should.be_ok(http.validate_header("X-Test", "safe-value"))
@@ -230,6 +280,14 @@ pub fn h08_h09_h10_http_and_static_guards_test() {
   should.be_error(html.safe_redirect_location("https://evil.com/phish"))
   should.be_error(html.safe_redirect_location("//evil.com/phish"))
   should.be_ok(html.safe_redirect_location("/dashboard?tab=1"))
+  list.each(elsewhere, fn(to) {
+    #(to, result.is_error(html.safe_redirect_location(to)))
+    |> should.equal(#(to, True))
+  })
+  list.each(
+    ["/", "/a//b", "/é 😀?q=a:b", "next/page", "?page=2", "#top"],
+    fn(to) { html.safe_redirect_location(to) |> should.equal(Ok(to)) },
+  )
 
   let tmp_pub = "/tmp/lyn-gleam-pub-" <> crypto.random_hex(4)
   let _ = ffi.mkdir_p(tmp_pub)
