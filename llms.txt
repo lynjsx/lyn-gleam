@@ -1,6 +1,6 @@
-# Lyn Gleam (.lyngl · v0.2.0)
+# Lyn Gleam (.lyngl · v0.3.1)
 
-> Version: v0.2.0 · Repository: https://github.com/lynjsx/lyn-gleam
+> Version: v0.3.1 · Repository: https://github.com/lynjsx/lyn-gleam
 > Full-stack web framework for Gleam on Erlang/OTP 27+. A `.lyngl` file holds components (functions that start with a capital and return markup) and `/// @Server` functions. The server renders HTML; event handlers, derived values and changing markup are translated to JavaScript. A handler calls a server function like a local one (`POST /_lyn/rpc`), without `await`. Database, jobs, mail and endpoints are Gleam modules in `src/`.
 
 ## Commands

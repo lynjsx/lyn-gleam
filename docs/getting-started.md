@@ -18,7 +18,7 @@ The package isn't on Hex. Clone the repository and put its `bin` folder on your 
 git clone https://github.com/lynjsx/lyn-gleam
 export PATH="$PWD/lyn-gleam/bin:$PATH"
 lyngl version
-# lyn-gleam 0.2.0
+# lyn-gleam 0.3.1
 ```
 
 ## Make an app
@@ -175,7 +175,7 @@ pub fn is_live() -> Bool {
 | `LYN_SESSION_FILE` | Where sign-ins are kept over a restart (`.lyn-cache/sessions`) |
 | `LYN_TRUSTED_PROXIES` | Proxies whose `X-Forwarded-For` is believed: addresses or CIDR ranges, with commas |
 | `LYN_ALLOWED_ORIGINS` | Other origins whose pages may post here |
-| `LYN_ALLOWED_HOSTS` | More host names that the development tools answer to |
+| `LYN_ALLOWED_HOSTS` | More host names under which [Studio](studio.md#who-can-open-it) answers you |
 | `LYN_MAX_BODY`, `LYN_MAX_CONNECTIONS`, `LYN_HEAD_TIMEOUT_MS` | [Limits of the server](building-and-deploying.md#limits-of-the-server) |
 | `SMTP_HOST` and others | [Mail](mail.md) |
 

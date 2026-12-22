@@ -2286,7 +2286,7 @@ pub fn mesh_verify_request(
 // 8. LSP 3.17 Protocol Handler
 // ============================================================================
 
-pub const version = "0.2.0"
+pub const version = "0.3.1"
 
 /// The message that publishes the problems of the file at `uri` with the text `text`
 /// (no problems: none, which clears those shown before).

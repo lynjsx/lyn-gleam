@@ -11,8 +11,37 @@
 | Jobs | Waiting, running, done and failed |
 | Profiler | The last requests: status, time, SQL statements, errors |
 
-It answers only this computer, under the name `localhost` or its address, and not a page of another site. Another name you use for it goes
-into `LYN_ALLOWED_HOSTS`. In production it doesn't exist.
+## Who can open it
+
+Studio, hot reloading and source maps are for you, at this computer. In production they don't exist.
+
+- The name in the address bar is `localhost`, one that ends in `.localhost`, `127.0.0.1` or `[::1]`. Another name of yours, such as
+  `myapp.test`, goes into `LYN_ALLOWED_HOSTS`.
+- Pages of other sites are refused.
+- So are visitors of a tunnel or proxy that says whom it connects for, as ngrok and cloudflared do, whatever name they use. They connect
+  from this computer too, so Lyn also reads the address they pass on (`X-Forwarded-For`, `X-Real-IP`, `CF-Connecting-IP`,
+  `True-Client-IP`, `X-Client-IP`, `X-Cluster-Client-IP`, `Fly-Client-IP`, `Forwarded`) and the name in `X-Forwarded-Host`. The answer
+  is a 403 that says which header it was.
+
+### Tunnels and proxies
+
+**What passes on no address opens these tools to everybody it lets in**, because Lyn can't tell its visitors from you. Never put one of
+these in front of a development server that others can reach:
+
+- a raw TCP forward: `ssh -R`, `ngrok tcp`, or a port forwarded in a router
+- a proxy that isn't set to pass the address on, such as nginx with only `proxy_pass`
+
+A proxy on this computer has to send the name you browse to and the visitor's address. In nginx:
+
+```nginx
+proxy_set_header Host $host;
+proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+```
+
+Apache passes the address on by itself; add `ProxyPreserveHost On`.
+
+To use Studio on another machine, bring its port to yours with `ssh -L 8080:127.0.0.1:8080 user@machine`, and open
+`http://localhost:8080/_lyn/studio`.
 
 ## Components: the component graph
 

@@ -618,12 +618,21 @@ fn session_account(v: Visit) -> Result(JVal, Nil) {
     }
     Ok(#("own", _)) -> if_true(v.cfg.authenticate != None, user)
     Ok(#("quick", rest)) -> {
-      use account <- result.try(
+      let still =
         list.find(quick_accounts(v), fn(a) {
           dev_json.same_id(json.get(a, "id"), json.get(user, "id"))
-        }),
-      )
-      if_true(crypto.constant_time_eq(rest, password_mark(id)), account)
+          && crypto.constant_time_eq(rest, password_mark(id))
+        })
+      case still {
+        // (it was the app's sign-in too, and that ends with it)
+        Error(_) -> auth.session_destroy()
+        _ -> Nil
+      }
+      use account <- result.try(still)
+      case accounts() {
+        Ok(_) -> if_true(json.get_str(auth.user(), "id", "") == id, account)
+        Error(_) -> Ok(account)
+      }
     }
     Ok(#("account", rest)) -> {
       use <- bool.guard(
@@ -949,6 +958,27 @@ fn signed_in(v: Visit, user: JVal, kind: Kind) -> Response {
   http.response_json(JObj([#("ok", JBool(True)), #("user", shown(user))]), 200)
 }
 
+/// Where the console of v0.3.1 and before kept how somebody signed in.
+const old_mark_key = "_lyn_admin"
+
+/// A session that began with the quick sign-in is the app's sign-in too, so all of it ends
+/// as soon as the visitor couldn't make it any more: elsewhere, or once something else
+/// decides who gets in. Those of v0.3.1 and before end as well, unless a password was given.
+pub fn end_quick_session(cfg: AdminConfig, req: Request) -> Nil {
+  let quick = case auth.session_get_str(mark_key, "") {
+    "quick:" <> _ -> !{ is_loopback_dev(cfg) && is_at_localhost(req) }
+    _ -> False
+  }
+  let old = case auth.session_get_str(old_mark_key, "") {
+    "" | "password:" <> _ -> False
+    _ -> True
+  }
+  case quick || old {
+    True -> auth.session_destroy()
+    False -> Nil
+  }
+}
+
 fn logout(_v: Visit) -> Answer {
   auth.session_destroy()
   ok([])
@@ -958,7 +988,7 @@ fn logout(_v: Visit) -> Answer {
 /// at this computer, when nothing else decides who gets in, and at a name of this
 /// computer. A name in LYN_ADMIN_HOSTS doesn't count: it may be a tunnel's.
 fn quick_accounts(v: Visit) -> List(JVal) {
-  let open = is_developer(v) && visitor.asks_for_this_computer(v.req)
+  let open = is_loopback_dev(v.cfg) && is_at_localhost(v.req)
   case open, accounts() {
     False, _ -> []
     True, Ok(a) ->
@@ -970,16 +1000,19 @@ fn quick_accounts(v: Visit) -> List(JVal) {
   }
 }
 
-fn is_developer(v: Visit) -> Bool {
-  is_loopback_dev(v.cfg) && visitor.is_local(v.req)
+/// This computer, with a browser that was really sent to it: a website can give its own
+/// name this computer's address, so the name counts too.
+fn is_at_localhost(req: Request) -> Bool {
+  visitor.is_local(req) && visitor.is_local_host(req.host)
 }
 
 fn dev_login(v: Visit) -> Answer {
   use <- bool.guard(
-    !{ is_developer(v) && visitor.asks_for_this_computer(v.req) },
+    !{ is_loopback_dev(v.cfg) && is_at_localhost(v.req) },
     Error(Refused(
       403,
-      "Quick admin picker is only available on localhost in development",
+      "Quick admin picker is only available on localhost in development"
+        <> visitor.reason(v.req),
     )),
   )
   use body <- result.try(dev_json.body(v.req))
@@ -1028,10 +1061,17 @@ fn studio_url(v: Visit) -> JVal {
 }
 
 fn login_page(v: Visit) -> Response {
-  let offered = list.map(quick_accounts(v), shown)
+  // (another site that opens the page isn't told who the administrators are)
+  let offered = case http.is_cross_site(v.req) {
+    True -> []
+    False -> list.map(quick_accounts(v), shown)
+  }
   // At a name such as myapp.test the quick sign-in works at localhost, and the page says so
   let elsewhere =
-    is_developer(v) && !visitor.asks_for_this_computer(v.req) && has_accounts()
+    is_loopback_dev(v.cfg)
+    && visitor.is_local(v.req)
+    && !visitor.is_local_host(v.req.host)
+    && has_accounts()
   let values =
     list.append(
       [

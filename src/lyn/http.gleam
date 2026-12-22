@@ -32,11 +32,11 @@ pub type Request {
     body: BitArray,
     files: List(UploadedFile),
     fields: List(#(String, String)),
-    /// The visitor's address (from the proxy's header when LYN_TRUSTED_PROXIES has it).
+    /// The visitor's address: with `LYN_TRUSTED_PROXIES`, the one a proxy passed on.
     remote_addr: String,
     scheme: String,
     host: String,
-    /// The address that connected: what `lyn/visitor` goes by.
+    /// The address that connected, whatever the headers say.
     peer: String,
   )
 }
@@ -215,23 +215,6 @@ fn origin_of(url: String) -> String {
       scheme <> "://" <> host
     }
     Error(_) -> url
-  }
-}
-
-/// The name in `Host`, without the port.
-pub fn host_name(req: Request) -> String {
-  let h = string.lowercase(req.host)
-  case string.starts_with(h, "[") {
-    True ->
-      case string.split_once(h, "]") {
-        Ok(#(a, _)) -> a <> "]"
-        Error(_) -> h
-      }
-    False ->
-      case string.split_once(h, ":") {
-        Ok(#(a, _)) -> a
-        Error(_) -> h
-      }
   }
 }
 

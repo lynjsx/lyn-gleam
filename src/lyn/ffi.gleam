@@ -235,6 +235,14 @@ pub fn write_stdout(s: String) -> Nil
 @external(erlang, "lyn_lsp_ffi", "stdio_bytes")
 pub fn lsp_stdio_bytes() -> Nil
 
+/// The next `n` bytes of a message to the editor server (after `lsp_stdio_bytes`).
+@external(erlang, "lyn_lsp_ffi", "read")
+pub fn lsp_read(n: Int) -> Result(String, Nil)
+
+/// Writes a message of the editor server: its bytes as they are (after `lsp_stdio_bytes`).
+@external(erlang, "lyn_lsp_ffi", "write")
+pub fn lsp_write(message: String) -> Nil
+
 /// Starts the process that checks open files in the background and writes their
 /// diagnostics: `check` gives the framed message for a file's text, `clear` the one
 /// for a closed file.

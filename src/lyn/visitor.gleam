@@ -1,214 +1,163 @@
-//// The checks that Studio (`/_lyn/studio`), the Admin Console (`/_lyn/admin`) and hot
-//// reloading make before anything else, the same in every Lyn port:
+//// The checks that Studio (`/_lyn/studio`), the Admin Console (`/_lyn/admin`), hot reloading
+//// and source maps make before anything else, the same in every Lyn port:
 ////
-////  - Host: DNS rebinding points a site's own name at 127.0.0.1, so its pages reach the
-////    tools from this computer and count as same-origin. Only the Host header gives it
-////    away: the tools answer to names that can't be pointed elsewhere (localhost,
+////  - This computer (`is_local`): whether a visitor is the developer. For Studio without a
+////    guard, the console when nothing else decides who gets in, its quick sign-in, hot
+////    reloading and source maps: they are for nobody else.
+////  - Host (`check_host`): DNS rebinding points a site's own name at 127.0.0.1, so its pages
+////    reach the tools from this computer and count as same-origin. Only the Host header
+////    gives it away: the tools answer to names that can't be pointed elsewhere (localhost,
 ////    *.localhost, IP addresses) and to names the developer allowed.
 ////  - Origin: other than `null`, it must be this host.
-////  - This computer (`is_local`): for Studio without a guard, the Admin Console when
-////    nothing else decides who gets in, its quick sign-in, and hot reloading.
 
 import gleam/bool
-import gleam/int
 import gleam/list
-import gleam/order
-import gleam/result
 import gleam/string
 import lyn/env
 import lyn/ffi
 import lyn/http.{type Request}
 
-/// Headers in which proxies and tunnels name the visitor's address, the ones they are
-/// likeliest to write first.
+/// How the names of the headers end in which tunnels and proxies pass on the visitor's
+/// address (X-Forwarded-For, X-Original-Forwarded-For…). `Forwarded` and
+/// `X-Forwarded-Host` are read apart.
 const address_headers = [
-  "x-forwarded-for", "x-real-ip", "cf-connecting-ip", "true-client-ip",
+  "forwarded-for", "x-real-ip", "cf-connecting-ip", "true-client-ip",
   "x-client-ip", "x-cluster-client-ip", "fly-client-ip",
 ]
 
-// --- This computer ---
-
-/// Whether a request comes from this computer, for what only the developer may use.
+/// Whether a request comes from this computer.
 ///
 /// A connection from 127.0.0.1 isn't enough: a tunnel (ngrok, cloudflared) or a reverse
-/// proxy runs on this computer too, and connects from 127.0.0.1 for a visitor anywhere.
-/// Most say whom they connect for in a header, so every address in such a header has to
-/// be this computer's as well, and X-Forwarded-Host, when sent, a name of this computer
-/// or the Host itself. Headers only ever make a visitor less local. The address is the
-/// one that connected (`peer`), never one that LYN_TRUSTED_PROXIES took from a header.
+/// proxy runs on this computer too, and connects from there for visitors anywhere. Most
+/// say in a header whom they connect for, so every address in such a header has to be this
+/// computer's as well. Headers only ever make a visitor less local, and
+/// `LYN_TRUSTED_PROXIES` has no say: what counts is the address that connected.
 ///
 /// What passes on no address can't be told from a browser here: raw TCP (`ssh -R`,
-/// `ngrok tcp`, a router's port forward), and a proxy that isn't set to send
-/// X-Forwarded-For.
+/// `ngrok tcp`, a port forwarded in a router), and a proxy that isn't set to send
+/// X-Forwarded-For, such as nginx with only `proxy_pass`.
 pub fn is_local(req: Request) -> Bool {
   is_loopback(req.peer) && remote_header(req) == Error(Nil)
 }
 
-/// The first header that says the request was made for someone elsewhere, as
-/// "Name: value". Every spelling of a name counts (X_Forwarded_For: other servers fold
-/// them into X-Forwarded-For), and every header sent under it. In a fixed order.
+/// The first header that says the request was made for someone elsewhere, as "name: value".
 pub fn remote_header(req: Request) -> Result(String, Nil) {
-  let host = result.unwrap(host_name(host_header(req)), "")
-  req.headers
-  |> list.map(fn(h) { #(rank(header_name(h.0)), header_name(h.0), h) })
-  |> list.sort(fn(a, b) {
-    int.compare(a.0, b.0)
-    |> order.break_tie(string.compare(a.2.0, b.2.0))
-  })
-  |> list.find_map(fn(entry) {
-    let #(_, name, #(raw, value0)) = entry
-    let value = trim_blanks(value0)
-    // (no header has a name with a space: a server made one of a folded line)
-    let remote =
-      value != ""
-      && { ffi.regex_match(raw, "\\s") || says_remote(name, value, host) }
+  list.find_map(req.headers, fn(h) {
+    // X_Forwarded_For is X-Forwarded-For to many servers
+    let name = ffi.regex_replace_all(string.lowercase(h.0), "[^a-z0-9]", "-")
+    let remote = case name {
+      "forwarded" ->
+        list.any(forwarded(h.1, "for"), is_remote_hop)
+        || list.any(forwarded(h.1, "host"), is_other_host(_, req))
+      // a tunnel that asks for localhost here says in this one which name the visitor used
+      "x-forwarded-host" ->
+        list.any(string.split(h.1, ","), is_other_host(_, req))
+      _ ->
+        list.any(address_headers, string.ends_with(name, _))
+        && list.any(string.split(h.1, ","), is_remote_hop)
+    }
     case remote {
-      True -> Ok(shown_name(name) <> ": " <> shown_value(value))
+      True -> Ok(name <> ": " <> string.slice(h.1, 0, 100))
       False -> Error(Nil)
     }
   })
 }
 
-fn says_remote(name: String, value: String, host: String) -> Bool {
-  case name {
-    "forwarded" -> has_remote_hop(forwarded_for(value))
-    // A tunnel that asks for localhost here tells in this one the name the visitor used
-    "x-forwarded-host" ->
-      string.split(value, ",")
-      |> list.map(trim_quoted)
-      |> list.any(fn(n) {
-        n != "" && !is_local_host(n) && host_name(n) != Ok(host)
-      })
-    _ -> names_address(name) && has_remote_hop(string.split(value, ","))
-  }
-}
-
-/// Whether a header of this name names the visitor's address: one of the address
-/// headers, also glued to what a server read before it, or Forwarded.
-pub fn names_address(name: String) -> Bool {
-  let n = header_name(name)
-  n == "forwarded"
-  || list.any(address_headers, fn(h) { string.ends_with(n, h) })
-}
-
-fn rank(name: String) -> Int {
-  address_headers
-  |> list.index_map(fn(h, i) { #(h, i) })
-  |> list.find(fn(p) { string.ends_with(name, p.0) })
-  |> result.map(fn(p) { p.1 })
-  |> result.unwrap(case name {
-    "forwarded" -> 8
-    "x-forwarded-host" -> 9
-    _ -> 10
-  })
-}
-
-/// A header's name as servers that fold names see it: every character but a letter or a
-/// digit is `-`.
-pub fn header_name(name: String) -> String {
-  ffi.regex_replace_all(string.lowercase(name), "[^a-z0-9]", "-")
-}
-
-/// Addresses, maybe with a port; anything else ("unknown", "_hidden", more than an
-/// address) counts as remote.
-fn has_remote_hop(hops: List(String)) -> Bool {
-  list.any(hops, fn(hop0) {
-    let hop = trim_quoted(hop0)
-    let address = case
-      ffi.regex_find_all(hop, "\\A\\[([^\\[\\]]+)\\](?::\\d+)?\\z"),
-      ffi.regex_find_all(hop, "\\A([^:\\[\\]]+)(?::\\d+)?\\z")
-    {
-      [[a]], _ -> a
-      _, [[a]] -> a
-      // (a bare IPv6 address, or no address)
-      _, _ -> hop
-    }
-    hop != "" && !is_loopback(address)
-  })
-}
-
-/// The for= values of a Forwarded header (RFC 7239). A quote the visitor left open takes
-/// in what comes after it, the proxy's own element too, and then isn't an address.
-fn forwarded_for(value: String) -> List(String) {
-  ffi.regex_find_all(
-    value,
-    "(?i)(?:^|[;,])\\s*for\\s*=\\s*(\"[^\"]*\"|[^;,\\s]*)",
-  )
-  |> list.flatten
-}
-
 /// For a refusal: which header told, when one did. Otherwise nothing.
 pub fn reason(req: Request) -> String {
   case remote_header(req) {
-    Error(_) -> ""
     Ok(header) ->
-      ". This request is from another computer, or came through a proxy or tunnel ("
+      ". This request is from another computer, or came through a tunnel or proxy ("
       <> header
-      <> "): open it at localhost, on the port `lyngl serve` shows"
+      <> "): open it at localhost, on the port that `lyngl dev` shows"
+    Error(_) -> ""
   }
 }
 
-fn shown_name(name: String) -> String {
-  string.split(name, "-") |> list.map(string.capitalise) |> string.join("-")
+/// The `for=` or `host=` values of a Forwarded header (RFC 7239), each up to the next
+/// separator, in quotes or not: whatever else stands there makes the address unreadable.
+fn forwarded(value: String, wanted: String) -> List(String) {
+  string.replace(value, ";", ",")
+  |> string.split(",")
+  |> list.filter_map(fn(pair) {
+    case string.split_once(pair, "=") {
+      Ok(#(key, hop)) ->
+        case string.lowercase(string.trim(key)) == wanted {
+          True -> Ok(hop)
+          False -> Error(Nil)
+        }
+      Error(_) -> Error(Nil)
+    }
+  })
 }
 
-/// At most 100 characters of it, and only printable ASCII: it goes into a message.
-fn shown_value(value: String) -> String {
-  ffi.regex_replace_all(string.slice(value, 0, 100), "[^ -~]", "?")
+/// One address, maybe with a port and in quotes: 192.0.2.1, 192.0.2.1:4711,
+/// "[2001:db8::1]:4711". Anything else ("unknown", "_hidden", two addresses, a quote left
+/// open) counts as remote; an empty place in a list says nothing.
+fn is_remote_hop(raw: String) -> Bool {
+  let hop =
+    string.trim(raw)
+    |> ffi.regex_replace_all("\\A\"([^\"]*)\"\\z", "\\1")
+    |> string.trim
+  let address =
+    ffi.regex_replace_all(
+      hop,
+      "\\A(?|\\[([^\\[\\]]+)\\]|([^:\\[\\]]+))(?::[0-9]+)?\\z",
+      "\\1",
+    )
+  hop != "" && !is_loopback(address)
 }
 
-/// Whether a Host header names this computer: localhost, *.localhost, 127.0.0.1 or
-/// [::1], with any port.
+fn is_other_host(raw: String, req: Request) -> Bool {
+  let name = string.trim(string.replace(raw, "\"", ""))
+  name != "" && !is_local_host(name) && !same_name(name, req.host)
+}
+
+fn same_name(a: String, b: String) -> Bool {
+  case host_name(a), host_name(b) {
+    Ok(a), Ok(b) -> a == b
+    _, _ -> False
+  }
+}
+
+/// Whether a Host header names this computer: localhost, *.localhost, 127.0.0.1 or [::1],
+/// with any port. A name that the developer allowed isn't one: it may be a tunnel's.
 pub fn is_local_host(host: String) -> Bool {
   case host_name(host) {
-    Error(_) -> False
     Ok(name) -> is_localhost_name(name) || is_loopback(name)
+    Error(_) -> False
   }
 }
 
 fn is_localhost_name(name: String) -> Bool {
-  name == "localhost"
-  || { string.ends_with(name, ".localhost") && name != ".localhost" }
-}
-
-/// Every browser and tunnel sends Host; a request without one is a program's on this
-/// computer. A name the developer allowed (LYN_ADMIN_HOSTS) doesn't count: it may be a
-/// tunnel's.
-pub fn asks_for_this_computer(req: Request) -> Bool {
-  case trim_blanks(host_header(req)) {
-    "" -> True
-    host -> is_local_host(host)
-  }
+  name == "localhost" || string.ends_with(name, ".localhost")
 }
 
 /// Whether an address is this computer's: 127.0.0.0/8 or ::1, also written
-/// ::ffff:127.0.0.1. Only a whole address counts: not 127.1, 2130706433 or [::1].
+/// ::ffff:127.0.0.1. Only a whole address is one, not `127.1` or `127.example.com`.
 pub fn is_loopback(address: String) -> Bool {
-  let a = string.lowercase(trim_blanks(address))
-  ffi.ip_in_range(a, "127.0.0.0/8")
-  || ffi.ip_in_range(a, "::1")
-  || a == "localhost"
+  ffi.ip_in_range(address, "127.0.0.0/8") || ffi.ip_in_range(address, "::1")
 }
 
 // --- Host and Origin ---
 
 /// The name in a Host header, in lower case, without its port or IPv6 brackets:
-/// "[::1]:8080" is "::1".
+/// "[::1]:8080" is "::1". All of it has to be a name (or an address) and maybe a port:
+/// "localhost:80@evil.example" and "[::1].evil.example" are no names.
 pub fn host_name(raw: String) -> Result(String, Nil) {
   let host = string.lowercase(trim_blanks(raw))
-  let name = case string.starts_with(host, "["), string.split(host, ":") {
-    True, _ ->
-      case string.split_once(string.drop_start(host, 1), "]") {
-        Ok(#(inside, _)) -> inside
-        Error(_) -> ""
-      }
-    False, [before, _] -> before
-    // (no port, or a bare IPv6 address)
-    False, _ -> host
-  }
-  case name {
-    "" -> Error(Nil)
-    _ -> Ok(name)
+  case
+    ffi.regex_find_all(
+      host,
+      "\\A\\[([0-9a-f.]*:[0-9a-f:.]*)\\](?::\\d{1,5})?\\z",
+    ),
+    ffi.regex_find_all(
+      host,
+      "\\A([^\\s\\x00-\\x1f\\x7f\\[\\]:@/\\\\?#,;\"]+)(?::\\d{1,5})?\\z",
+    )
+  {
+    [[name]], _ | _, [[name]] -> Ok(name)
+    _, _ -> Error(Nil)
   }
 }
 
@@ -320,8 +269,4 @@ pub fn has_foreign_origin(req: Request) -> Bool {
 
 fn trim_blanks(s: String) -> String {
   ffi.regex_replace_all(s, "\\A[ \\t]+|[ \\t]+\\z", "")
-}
-
-fn trim_quoted(s: String) -> String {
-  ffi.regex_replace_all(s, "\\A[ \\t\"]+|[ \\t\"]+\\z", "")
 }

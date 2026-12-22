@@ -370,6 +370,7 @@ pub fn handle(app_id: String, req: Request) -> Response {
   let answer = fn() {
     // Session + Auth user resolution
     let _ = auth.session_start(req)
+    admin.end_quick_session(st.admin_cfg, req)
     let _ = auth.authenticate_from_request(req)
     // Attach pending session cookie (H-11) & security headers (H-05)
     let res = dispatch_inner(st, req, path, nonce) |> auth.apply_pending_cookie
@@ -451,19 +452,30 @@ fn dispatch_inner(
   )
   // 2. HMR Endpoint (`/_lyn/hmr`)
   use <- bool.lazy_guard(st.hot_mode && path == st.hmr_path, fn() {
-    case refuse_hot_reload(st.studio_cfg.allowed_hosts, req) {
-      Error(why) -> http.response_text(why, 403)
-      Ok(_) -> dev.hmr_response(st.hmr)
+    let own_page =
+      !http.is_cross_site(req)
+      && !visitor.is_cross_site(req)
+      && !visitor.has_foreign_origin(req)
+    case refuse_elsewhere(st.studio_cfg.allowed_hosts, req), own_page {
+      Error(why), _ -> http.response_text(why, 403)
+      _, False -> http.response_text("Cross-site request refused", 403)
+      _, True -> dev.hmr_response(st.hmr)
     }
   })
   // 3. Embedded Browser Runtime (`/_lyn/lyn.js`)
   use <- bool.lazy_guard(path == "/_lyn/lyn.js", fn() {
     runtime.handle_runtime_request(req)
   })
-  // 4. Component Source Maps in dev (`/_lyn/map/<Comp>.js.map`)
+  // 4. Component Source Maps in dev (`/_lyn/map/<Comp>.js.map`). A debugger that fetches
+  // one doesn't ask as one of our pages, so which site asks doesn't count.
   use <- bool.lazy_guard(
     st.hot_mode && string.starts_with(path, "/_lyn/map/"),
-    fn() { handle_sourcemap(path) },
+    fn() {
+      case refuse_elsewhere(st.studio_cfg.allowed_hosts, req) {
+        Error(why) -> http.response_text(why, 403)
+        Ok(_) -> handle_sourcemap(path)
+      }
+    },
   )
   // 5. Run global middleware stack around app handlers
   middleware.run(req, st.middlewares, fn(r) {
@@ -471,27 +483,26 @@ fn dispatch_inner(
   })
 }
 
-/// Hot reloading tells when a file changes: only to this computer's own pages.
-fn refuse_hot_reload(
+/// Hot reloading tells when a file changes, and a source map shows the code: only to the
+/// developer at this computer, whatever Studio's guard says.
+fn refuse_elsewhere(
   extra_hosts: List(String),
   req: Request,
 ) -> Result(Nil, String) {
   let allowed = studio.allowed_hosts(extra_hosts)
   use <- bool.guard(
     env.is_production(),
-    Error("Hot reloading is off in production"),
+    Error("Lyn's development tools are off in production"),
   )
   use <- bool.guard(
     !visitor.is_local(req),
-    Error("Hot reloading answers only this computer" <> visitor.reason(req)),
+    Error(
+      "Lyn's development tools answer only this computer" <> visitor.reason(req),
+    ),
   )
   use <- bool.guard(
     result.is_error(visitor.check_host(req, allowed, True)),
-    Error("Hot reloading answers only at localhost"),
-  )
-  use <- bool.guard(
-    visitor.is_cross_site(req) || visitor.has_foreign_origin(req),
-    Error("Cross-site request refused"),
+    Error("Lyn's development tools answer only at localhost"),
   )
   Ok(Nil)
 }
