@@ -1969,6 +1969,39 @@ pub fn uikit_css() -> Result(String, String) {
   ffi.read_file_utf8(ffi.priv_dir() <> "/kit/ui.css")
 }
 
+/// The message that publishes the problems of the file at `uri` with the text `text`
+/// (no problems: none, which clears those shown before).
+pub fn lsp_report(
+  uri: String,
+  text: String,
+  problems: fn(String, String) -> List(#(Int, String)),
+) -> JVal {
+  let path = case string.split_once(uri, "://") {
+    Ok(#(_, p)) -> html.url_decode(string.replace(p, "+", "%2B"))
+    Error(_) -> uri
+  }
+  let place = fn(line, column) {
+    JObj([#("line", JInt(int.max(0, line - 1))), #("character", JInt(column))])
+  }
+  let found =
+    list.map(problems(text, path), fn(p) {
+      JObj([
+        #(
+          "range",
+          JObj([#("start", place(p.0, 0)), #("end", place(p.0, 1000))]),
+        ),
+        #("severity", JInt(1)),
+        #("source", JStr("lyn")),
+        #("message", JStr(p.1)),
+      ])
+    })
+  JObj([
+    #("jsonrpc", JStr("2.0")),
+    #("method", JStr("textDocument/publishDiagnostics")),
+    #("params", JObj([#("uri", JStr(uri)), #("diagnostics", JArr(found))])),
+  ])
+}
+
 /// What the editor server says to one message. `problems` gives #(line, text) for a
 /// file's text and path.
 pub fn lsp_answers(
@@ -1987,37 +2020,7 @@ pub fn lsp_answers(
   let params = json.get(msg, "params")
   let doc = json.get(params, "textDocument")
   let uri = json.get_str(doc, "uri", "")
-  let report = fn(text) {
-    let path = case string.split_once(uri, "://") {
-      Ok(#(_, p)) -> html.url_decode(string.replace(p, "+", "%2B"))
-      Error(_) -> uri
-    }
-    let place = fn(line, column) {
-      JObj([
-        #("line", JInt(int.max(0, line - 1))),
-        #("character", JInt(column)),
-      ])
-    }
-    let found =
-      list.map(problems(text, path), fn(p) {
-        JObj([
-          #(
-            "range",
-            JObj([#("start", place(p.0, 0)), #("end", place(p.0, 1000))]),
-          ),
-          #("severity", JInt(1)),
-          #("source", JStr("lyn")),
-          #("message", JStr(p.1)),
-        ])
-      })
-    [
-      JObj([
-        #("jsonrpc", JStr("2.0")),
-        #("method", JStr("textDocument/publishDiagnostics")),
-        #("params", JObj([#("uri", JStr(uri)), #("diagnostics", JArr(found))])),
-      ]),
-    ]
-  }
+  let report = fn(text) { [lsp_report(uri, text, problems)] }
   case json.get_str(msg, "method", "") {
     "initialize" ->
       reply(
@@ -2030,7 +2033,14 @@ pub fn lsp_answers(
           #(
             "capabilities",
             JObj([
-              #("textDocumentSync", JInt(1)),
+              #(
+                "textDocumentSync",
+                JObj([
+                  #("openClose", JBool(True)),
+                  #("change", JInt(1)),
+                  #("save", JObj([#("includeText", JBool(True))])),
+                ]),
+              ),
               #(
                 "completionProvider",
                 JObj([#("triggerCharacters", JArr([JStr("@")]))]),

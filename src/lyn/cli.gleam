@@ -786,27 +786,75 @@ fn cmd_service_keygen() -> Int {
   0
 }
 
-/// Speaks the Language Server Protocol on stdin and stdout until the editor says exit.
+/// Speaks the Language Server Protocol on stdin and stdout until the editor says exit
+/// (or closes stdin). Files are checked in the background: at once when they are opened
+/// or saved, and a moment after the last change while you type.
 fn cmd_lsp() -> Int {
+  ffi.lsp_stdio_bytes()
+  ffi.lsp_checker_start(
+    fn(uri, text) { frame(batteries.lsp_report(uri, text, lsp_problems)) },
+    fn(uri) { frame(batteries.lsp_report(uri, "", fn(_, _) { [] })) },
+    30_000,
+  )
+  lsp_loop()
+}
+
+/// How long after a change a file is checked
+const lsp_delay_ms = 250
+
+fn lsp_loop() -> Int {
   case read_message(0) {
-    Error(_) -> 0
-    Ok(msg) ->
+    Error(_) -> {
+      // (the editor went away: what it sent last is still answered)
+      ffi.lsp_wait_idle(30_000)
+      0
+    }
+    Ok(msg) -> {
+      let params = json.get(msg, "params")
+      let uri = json.get_str(json.get(params, "textDocument"), "uri", "")
       case json.get_str(msg, "method", "") {
         "exit" -> 0
+        "textDocument/didOpen" -> {
+          let text = json.get_str(json.get(params, "textDocument"), "text", "")
+          ffi.lsp_check(uri, text, 0)
+          lsp_loop()
+        }
+        "textDocument/didChange" -> {
+          case list.last(json.as_list(json.get(params, "contentChanges"))) {
+            Ok(c) ->
+              ffi.lsp_check(uri, json.get_str(c, "text", ""), lsp_delay_ms)
+            Error(_) -> Nil
+          }
+          lsp_loop()
+        }
+        "textDocument/didSave" -> {
+          case json.get(params, "text") {
+            json.JStr(text) -> ffi.lsp_check(uri, text, 0)
+            _ -> Nil
+          }
+          lsp_loop()
+        }
+        "textDocument/didClose" -> {
+          ffi.lsp_close(uri)
+          lsp_loop()
+        }
         _ -> {
           list.each(batteries.lsp_answers(msg, lsp_problems), fn(answer) {
-            let text = json.encode(answer)
-            ffi.write_stdout(
-              "Content-Length: "
-              <> int.to_string(ffi.bin_size(ffi.bin_from_utf8(text)))
-              <> "\r\n\r\n"
-              <> text,
-            )
+            ffi.write_stdout(frame(answer))
           })
-          cmd_lsp()
+          lsp_loop()
         }
       }
+    }
   }
+}
+
+fn frame(message: json.JVal) -> String {
+  let text = json.encode(message)
+  "Content-Length: "
+  <> int.to_string(ffi.bin_size(ffi.bin_from_utf8(text)))
+  <> "\r\n\r\n"
+  <> text
 }
 
 /// The problems of the project that a file belongs to, with the text in the editor.
