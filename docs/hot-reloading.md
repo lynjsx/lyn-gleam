@@ -10,4 +10,5 @@
 
 A file with an error shows the message on the page, with its file and line. Save the fix, and the page comes back.
 
-Pages ask `/_lyn/hmr` twice a second. It answers this computer only, and is a 404 in production.
+Pages ask `/_lyn/hmr` twice a second. It answers this computer only, and is a 404 in production. On a phone, or through a
+tunnel, load the page again yourself: [Who can open it](studio.md#who-can-open-it).

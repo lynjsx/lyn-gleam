@@ -178,7 +178,8 @@ more(Sock, Until) ->
 framing(Head) ->
     [_ | Lines] = binary:split(Head, <<"\r\n">>, [global]),
     Bad = {refuse, 400, <<"Malformed request">>},
-    case fields(Lines, [], []) of
+    case is_binary(unicode:characters_to_binary(Head)) andalso fields(Lines, [], []) of
+        false -> Bad; %% (not UTF-8)
         bad -> Bad;
         {[], []} -> {length, 0};
         {[L | Same], []} ->

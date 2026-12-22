@@ -1,6 +1,6 @@
 %% Helpers for tests that need more than one process or a raw socket.
 -module(lyn_test_ffi).
--export([raw/2, raw_parts/3, in_parallel/2, crash_in_process/1, silent_connections/2, close_all/1, lsp_in_vm/1,
+-export([raw/2, raw_to/3, own_address/0, raw_parts/3, in_parallel/2, crash_in_process/1, silent_connections/2, close_all/1, lsp_in_vm/1,
          fake_stdio/1, stdio_contents/1]).
 
 %% Sends bytes, returns everything that comes back until the server closes.
@@ -12,6 +12,22 @@ raw_parts(Port, Parts, WaitMs) ->
     Out = all(S, <<>>),
     gen_tcp:close(S),
     Out.
+
+%% The same to another address of this computer: the server then sees that address connect, as from the network.
+raw_to(Address, Port, Bytes) ->
+    {ok, Ip} = inet:parse_address(binary_to_list(Address)),
+    {ok, S} = gen_tcp:connect(Ip, Port, [binary, {active, false}], 2000),
+    _ = gen_tcp:send(S, Bytes),
+    Out = all(S, <<>>),
+    gen_tcp:close(S),
+    Out.
+
+%% This computer's address in its network.
+own_address() ->
+    {ok, Interfaces} = inet:getifaddrs(),
+    Up = [list_to_binary(inet:ntoa(A)) || {_, Opts} <- Interfaces, lists:member(up, proplists:get_value(flags, Opts, [])),
+                                          {addr, {N, _, _, _} = A} <- Opts, N =/= 127, N =/= 169],
+    case Up of [A | _] -> {ok, A}; [] -> {error, nil} end.
 
 all(S, Acc) ->
     case gen_tcp:recv(S, 0, 15000) of

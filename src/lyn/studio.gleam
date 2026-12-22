@@ -18,6 +18,7 @@ import lyn/project.{type ProjectConfig}
 import lyn/routing.{type RouteTable}
 import lyn/rpc
 import lyn/runtime
+import lyn/visitor
 
 pub type StudioConfig {
   StudioConfig(
@@ -34,22 +35,30 @@ pub fn refuse_request(
   cfg: StudioConfig,
   req: Request,
 ) -> Result(Nil, Response) {
+  case refuse_visitor(cfg, req), http.is_cross_site(req) {
+    Ok(_), True -> Error(http.response_text("Cross-site request refused", 403))
+    checked, _ -> checked
+  }
+}
+
+/// The same without a look at which site asks: a debugger that fetches a source map
+/// doesn't ask as one of our pages.
+pub fn refuse_visitor(
+  cfg: StudioConfig,
+  req: Request,
+) -> Result(Nil, Response) {
   let host = http.host_name(req)
   let local_name =
     admin.is_local_name(host) || list.contains(cfg.allowed_hosts, host)
   let problem = case env.is_production() {
     True -> "Lyn Studio is off in production"
     False ->
-      case
-        html.is_loopback_ip(req.remote_addr)
-        && http.header(req, "x-forwarded-for", "") == "",
-        local_name,
-        http.is_cross_site(req)
-      {
-        False, _, _ -> "Lyn Studio answers only this computer"
-        _, False, _ -> "Open Lyn Studio at localhost"
-        _, _, True -> "Cross-site request refused"
-        True, True, False -> ""
+      case visitor.is_local(req), local_name {
+        False, _ ->
+          "Lyn's development tools answer only this computer"
+          <> visitor.reason(req)
+        _, False -> "Open Lyn Studio at localhost"
+        True, True -> ""
       }
   }
   case problem {
