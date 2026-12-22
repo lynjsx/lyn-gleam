@@ -21,21 +21,22 @@
     file_exists/1, is_dir/1, is_file/1, is_symlink/1,
     mkdir_p/1, rm_rf/1, list_dir/1, file_mtime/1, file_size/1, realpath/1,
     cwd/0, env_get/1, env_set/2, env_unset/1, env_all/0,
-    now_sec/0, now_ms/0, date_iso/0, date_add_days/1, date_add_days_from/2,
-    day_of_week/1, datetime_iso/0, amz_date/0,
+    now_sec/0, now_ms/0, now_us/0, clock/0, next_number/0, memory_mb/0, utf8_prefix/2, date_iso/0, date_add_days/1, date_add_days_from/2,
+    day_of_week/1, datetime_iso/0, file_time/0, iso_time/1, function_name/1, delete_file/1, amz_date/0,
     %% Raw TCP client + DNS
     tcp_exchange/3, dns_lookup_ips/1,
     %% Process / CLI / Node runner / Dynamic BEAM app bootstrap
     cli_args/0, run_exec/3, run_in/3, has_program/1, read_stdin_line/0, read_stdin_bytes/1,
     write_stdout/1, write_stderr/1, sleep_ms/1, halt_code/1,
-    load_beam_dir/1, call_dynamic_boot/3, call_dynamic_fn/3,
+    load_beam_dir/1, call_dynamic_boot/4, call_dynamic_fn/3,
     ensure/2, ensure_ok/2, ip_in_range/2, is_ip/1,
     %% Fast helpers
-    regex_match/2, regex_replace_all/3, regex_find_all/2,
+    regex_match/2, regex_replace_all/3, regex_find_all/2, regex_replace_with/3, cut/2, replace_any/3,
     float_format2/1, int_to_hex_byte/1, bin_byte_list/1, bin_from_bytes/1,
     bin_size/1, bin_slice/3, bin_concat/1, bin_split/2, bin_split_once/2,
     utf8_from_bin/1, bin_from_utf8/1,
-    codepoint_to_utf8/1, utf8_codepoints/1
+    codepoint_to_utf8/1, utf8_codepoints/1, latin1/1, fill/2, bytes_as_text/1,
+    write_new_file/2, replace_file/2, locked/2
 ]).
 
 -include_lib("kernel/include/file.hrl").
@@ -220,10 +221,16 @@ read_file_utf8(Path) ->
     read_file_bin(Path).
 
 write_file_bin(Path, Bin) ->
-    P = to_list(Path),
-    ok = filelib:ensure_dir(P),
-    case file:write_file(P, Bin) of
-        ok -> {ok, nil};
+    write(to_list(Path), Bin, []).
+
+%% Makes the folder too. Where nothing can be written, that is an error to report.
+write(P, Data, Modes) ->
+    case filelib:ensure_dir(P) of
+        ok ->
+            case file:write_file(P, Data, Modes) of
+                ok -> {ok, nil};
+                {error, R} -> {error, to_bin(file:format_error(R))}
+            end;
         {error, R} -> {error, to_bin(file:format_error(R))}
     end.
 
@@ -231,22 +238,15 @@ write_file_utf8(Path, Str) ->
     write_file_bin(Path, Str).
 
 append_file_utf8(Path, Str) ->
-    P = to_list(Path),
-    ok = filelib:ensure_dir(P),
-    case file:write_file(P, Str, [append]) of
-        ok -> {ok, nil};
-        {error, R} -> {error, to_bin(file:format_error(R))}
-    end.
+    write(to_list(Path), Str, [append]).
 
 write_private_file(Path, Str) ->
     P = to_list(Path),
-    ok = filelib:ensure_dir(P),
-    case file:write_file(P, Str) of
-        ok ->
+    case write(P, Str, []) of
+        {ok, nil} ->
             _ = file:change_mode(P, 8#0600),
             {ok, nil};
-        {error, R} ->
-            {error, to_bin(file:format_error(R))}
+        Error -> Error
     end.
 
 file_mode(Path) ->
@@ -362,10 +362,55 @@ env_all() ->
 
 now_sec() -> erlang:system_time(second).
 now_ms() -> erlang:system_time(millisecond).
+now_us() -> erlang:monotonic_time(microsecond).
+
+clock() ->
+    {_, {H, M, S}} = calendar:local_time(),
+    list_to_binary(io_lib:format("~2..0B:~2..0B:~2..0B", [H, M, S])).
+
+next_number() ->
+    ensure_ets(),
+    ets:update_counter(lyn_global_store, lyn_next_number, 1, {lyn_next_number, 0}).
+
+memory_mb() -> round(erlang:memory(total) / 10485.76) / 100.
+
+utf8_prefix(Bytes, Limit) when byte_size(Bytes) =< Limit ->
+    case unicode:characters_to_binary(Bytes) of
+        Text when is_binary(Text) -> {ok, Text};
+        _ -> {error, nil}
+    end;
+utf8_prefix(Bytes, Limit) ->
+    case unicode:characters_to_binary(binary:part(Bytes, 0, Limit)) of
+        Text when is_binary(Text) -> {ok, Text};
+        {incomplete, Text, _} -> {ok, Text};
+        _ -> {error, nil}
+    end.
 
 date_iso() ->
     {{Y, M, D}, _} = calendar:universal_time(),
     list_to_binary(io_lib:format("~4..0B-~2..0B-~2..0B", [Y, M, D])).
+
+function_name(F) when is_function(F) ->
+    {module, M} = erlang:fun_info(F, module),
+    {name, N} = erlang:fun_info(F, name),
+    Name = atom_to_binary(N, utf8),
+    {binary:replace(atom_to_binary(M, utf8), <<"@">>, <<"/">>, [global]),
+     case Name of <<"-", _/binary>> -> <<>>; _ -> Name end};
+function_name(_) -> {<<>>, <<>>}.
+
+iso_time(Seconds) ->
+    list_to_binary(calendar:system_time_to_rfc3339(Seconds, [{offset, "Z"}])).
+
+file_time() ->
+    {{Y, Mo, D}, {H, Mi, S}} = calendar:universal_time(),
+    list_to_binary(io_lib:format("~4..0B~2..0B~2..0B_~2..0B~2..0B~2..0B", [Y, Mo, D, H, Mi, S])).
+
+delete_file(Path) ->
+    case file:delete(Path) of
+        ok -> {ok, nil};
+        {error, enoent} -> {ok, nil};
+        {error, E} -> {error, unicode:characters_to_binary(file:format_error(E))}
+    end.
 
 date_add_days(Days) ->
     {Date, _} = calendar:universal_time(),
@@ -540,15 +585,25 @@ run_in(DirBin, ExeBin, ArgsBins) ->
             collect_port(Port, <<>>)
     end.
 
-call_dynamic_boot(ModBin, AppId, ProjectDir) ->
+%% Loads the module from this folder: another project of the same server may have one of the same name.
+call_dynamic_boot(EbinBin, ModBin, AppId, ProjectDir) ->
     Mod = binary_to_atom(ModBin, utf8),
+    File = filename:join(to_list(EbinBin), atom_to_list(Mod)),
     try
-        _ = code:ensure_loaded(Mod),
-        Mod:boot(AppId, ProjectDir),
-        {ok, nil}
+        Loaded = case code:is_loaded(Mod) of {file, F} when is_list(F) -> filename:rootname(F); _ -> none end,
+        case Loaded =:= File of
+            true -> ok;
+            false -> code:purge(Mod), {module, Mod} = code:load_abs(File)
+        end,
+        case erlang:function_exported(Mod, boot, 2) of
+            true -> Mod:boot(AppId, ProjectDir), {ok, nil};
+            false -> {error, <<ModBin/binary, " needs `pub fn boot(app_id: String, project_dir: String) -> Nil`">>}
+        end
     catch
+        error:#{gleam_error := _, message := M, module := In, line := Line} ->
+            {error, <<"The app's boot function stopped: ", M/binary, " (", In/binary, ", line ", (integer_to_binary(Line))/binary, ")">>};
         Class:Err:Stack ->
-            {error, list_to_binary(io_lib:format("Boot ~s:boot failed: ~p:~p ~p", [ModBin, Class, Err, Stack]))}
+            {error, unicode:characters_to_binary(io_lib:format("The app's boot function stopped: ~p:~tp ~tp", [Class, Err, Stack]))}
     end.
 
 call_dynamic_fn(ModBin, FnBin, ArgsList) ->
@@ -578,6 +633,31 @@ regex_find_all(Str, Pattern) ->
     case re:run(Str, Pattern, [global, unicode, {capture, all_but_first, binary}]) of
         {match, Groups} -> Groups;
         _ -> []
+    end.
+
+regex_replace_with(Str, Pattern, With) ->
+    case re:run(Str, Pattern, [global, unicode, report_errors, {capture, all, index}]) of
+        {match, Found} -> {ok, iolist_to_binary(replaced(Str, 0, Found, With))};
+        nomatch -> {ok, Str};
+        {error, _} -> {error, nil}
+    end.
+
+replaced(Str, From, [], _) -> [binary:part(Str, From, byte_size(Str) - From)];
+replaced(Str, From, [[{S, L} | _] = Groups | Rest], With) ->
+    Texts = [case G of {-1, _} -> <<>>; {At, Len} -> binary:part(Str, At, Len) end || G <- Groups],
+    [binary:part(Str, From, S - From), With(Texts) | replaced(Str, S + L, Rest, With)].
+
+cut(Text, Bytes) when byte_size(Text) =< Bytes -> Text;
+cut(Text, Bytes) ->
+    case unicode:characters_to_binary(binary:part(Text, 0, Bytes)) of
+        {_, Whole, _} -> Whole;
+        Whole -> Whole
+    end.
+
+replace_any(Text, These, By) ->
+    case [T || T <- These, T =/= <<>>] of
+        [] -> Text;
+        Forms -> binary:replace(Text, Forms, By, [global])
     end.
 
 float_format2(F) ->
@@ -619,6 +699,8 @@ utf8_from_bin(Bin) ->
     end.
 
 bin_from_utf8(Str) -> Str.
+
+latin1(Bin) -> unicode:characters_to_binary(Bin, latin1).
 
 codepoint_to_utf8(Cp) ->
     try unicode:characters_to_binary([Cp], utf8)
@@ -689,3 +771,57 @@ priv_dir() ->
     unicode:characters_to_binary(filename:absname(Dir)).
 
 otp_release() -> list_to_binary(erlang:system_info(otp_release)).
+
+%% Every key that is met is replaced by its value, in one pass over the text
+fill(Text, []) -> Text;
+fill(Text, Values) ->
+    fill(Text, [K || {K, _} <- Values], maps:from_list(Values), []).
+
+fill(Text, Keys, Values, Acc) ->
+    case binary:match(Text, Keys) of
+        nomatch -> iolist_to_binary(lists:reverse([Text | Acc]));
+        {Pos, Len} ->
+            <<Before:Pos/binary, Key:Len/binary, Rest/binary>> = Text,
+            fill(Rest, Keys, Values, [maps:get(Key, Values), Before | Acc])
+    end.
+
+%% Text as it is; bytes that aren't UTF-8 are read as Latin-1
+bytes_as_text(B) ->
+    case unicode:characters_to_binary(B) of
+        B -> B;
+        _ -> unicode:characters_to_binary(B, latin1)
+    end.
+
+%% Makes a file only if there is none: of two that make it at once, one is told `exists`
+write_new_file(Path, Data) ->
+    P = to_list(Path),
+    case filelib:ensure_dir(P) of
+        ok ->
+            case file:open(P, [write, exclusive, binary, raw]) of
+                {ok, Fd} ->
+                    Done = file:write(Fd, Data),
+                    _ = file:close(Fd),
+                    case Done of ok -> {ok, nil}; {error, R} -> {error, why(R)} end;
+                {error, eexist} -> {error, <<"exists">>};
+                {error, R} -> {error, why(R)}
+            end;
+        {error, R} -> {error, why(R)}
+    end.
+
+%% Nobody reads half of the new file: it takes the old one's place when it is whole
+replace_file(Path, Data) ->
+    P = to_list(Path),
+    New = P ++ "." ++ binary_to_list(random_hex(6)) ++ ".tmp",
+    case write(New, Data, []) of
+        {ok, nil} ->
+            case file:rename(New, P) of
+                ok -> {ok, nil};
+                {error, R} -> _ = file:delete(New), {error, why(R)}
+            end;
+        Failed -> Failed
+    end.
+
+why(R) -> to_bin(file:format_error(R)).
+
+%% One at a time, for everybody in this program who asks with the same name
+locked(Name, Fun) -> global:trans({{?MODULE, Name}, self()}, Fun, [node()]).

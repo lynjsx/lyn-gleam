@@ -4,13 +4,15 @@
 //// REST Endpoints, SSR Pages, Security Headers) + Native BEAM TCP Server.
 
 import gleam/bool
-import gleam/int
 import gleam/list
+import gleam/option.{Some}
 import gleam/result
 import gleam/string
 import lyn/admin.{type AdminConfig}
 import lyn/auth
 import lyn/batteries
+import lyn/config
+import lyn/crud_rows
 import lyn/crypto
 import lyn/db
 import lyn/dev.{type HmrState}
@@ -21,12 +23,15 @@ import lyn/http.{type Request, type Response}
 import lyn/json.{type JVal, JBool, JObj, JStr}
 import lyn/lang.{type CompileError}
 import lyn/middleware.{type Middleware}
+import lyn/profiler
 import lyn/project.{type ProjectConfig}
 import lyn/routing.{type RouteTable}
 import lyn/rpc.{type RouteAttrs}
 import lyn/runtime
 import lyn/server.{type ServerHandle}
 import lyn/studio.{type StudioConfig}
+import lyn/trace
+import lyn/visitor
 
 pub type AppState {
   AppState(
@@ -57,7 +62,9 @@ pub fn create(root_dir: String) -> String {
   let id = "app_" <> crypto.random_hex(8)
   let cfg = project.load_config(root_dir)
   let _ = env.load(cfg.root_dir <> "/.env")
-  let prof_id = dev.profiler_new()
+  let cfg = use_database(cfg)
+  crud_rows.ready()
+  let prof_id = "prof_" <> crypto.random_hex(6)
   let pub_abs = project.resolve_path(cfg.root_dir, cfg.public_dir)
   let st =
     AppState(
@@ -67,11 +74,7 @@ pub fn create(root_dir: String) -> String {
       middlewares: [],
       hot_mode: False,
       studio_enabled: False,
-      studio_cfg: studio.StudioConfig(
-        profiler_id: prof_id,
-        admin_prefix: "/_lyn/admin",
-        allowed_hosts: [],
-      ),
+      studio_cfg: studio.default_config(prof_id),
       admin_enabled: False,
       admin_cfg: admin.default_config(),
       hmr: dev.hmr_new(cfg.root_dir, pub_abs),
@@ -87,9 +90,48 @@ pub fn create(root_dir: String) -> String {
   id
 }
 
-/// Boot a project (runs generic `boot_module` from `lyn.json` if present, then compiles `.lyngl` files).
+/// The database that opens on the first query when the bootstrap connects none: `DB_DSN`,
+/// else lyn.json's `database`. Paths start at the project's folder.
+fn use_database(cfg: ProjectConfig) -> ProjectConfig {
+  let named = env.get("DB_DSN", "")
+  let path = case named {
+    "" -> cfg.database
+    "sqlite:" <> path -> path
+    other -> other
+  }
+  let foreign =
+    named != ""
+    && !string.starts_with(named, "sqlite:")
+    && ffi.regex_match(named, "\\A[A-Za-z][A-Za-z0-9+.-]+:")
+  case path, foreign {
+    _, True -> {
+      db.clear_default()
+      let stop =
+        "DB_DSN names a database that Lyn for Gleam has no driver for (only sqlite:<path>); connect to it in the bootstrap with a Gleam package instead"
+      config.ProjectConfig(..cfg, stops: list.append(cfg.stops, [stop]))
+    }
+    "", _ -> {
+      db.clear_default()
+      cfg
+    }
+    ":memory:", _ -> {
+      db.set_default(path)
+      cfg
+    }
+    _, _ -> {
+      db.set_default(config.resolve(cfg.root_dir, path))
+      cfg
+    }
+  }
+}
+
+/// Starts a project: runs lyn.json's `bootstrap`, then compiles the `.lyngl` files.
 pub fn boot(app_id: String) -> Result(Nil, String) {
   let st = load(app_id)
+  use <- bool.guard(
+    st.config.stops != [],
+    Error(string.join(st.config.stops, "\n")),
+  )
   case st.booted {
     True -> Ok(Nil)
     False -> {
@@ -135,11 +177,19 @@ pub fn refresh_pages(
   force: Bool,
 ) -> Result(Bool, List(CompileError)) {
   let st = load(app_id)
+  let started = ffi.now_us()
   case project.refresh(app_id, st.config, st.routes, force) {
     Error(errs) -> Error(errs)
     Ok(#(new_routes, changed)) -> {
       case changed {
-        True -> save(AppState(..st, routes: new_routes))
+        True -> {
+          profiler.record_compile(
+            st.profiler_id,
+            ffi.now_us() - started,
+            list.length(project.facts(st.config.root_dir).files),
+          )
+          save(AppState(..st, routes: new_routes))
+        }
         False -> Nil
       }
       Ok(changed)
@@ -181,6 +231,37 @@ pub fn enable_studio(app_id: String) -> Result(Nil, String) {
   }
 }
 
+/// Who may open Studio, instead of "only this computer". In production Studio is off
+/// unless `in_production` is True, and the guard then decides alone.
+pub fn guard_studio(
+  app_id: String,
+  guard: fn(Request) -> Bool,
+  in_production: Bool,
+) -> Nil {
+  let st = load(app_id)
+  let sc =
+    studio.StudioConfig(
+      ..st.studio_cfg,
+      guard: Some(guard),
+      in_production: in_production,
+    )
+  save(
+    AppState(
+      ..st,
+      studio_enabled: st.studio_enabled || in_production,
+      studio_cfg: sc,
+    ),
+  )
+}
+
+/// Names that Studio and hot reloading answer to, besides localhost, IP addresses and
+/// those in LYN_STUDIO_HOSTS.
+pub fn allow_studio_hosts(app_id: String, names: List(String)) -> Nil {
+  let st = load(app_id)
+  let sc = studio.StudioConfig(..st.studio_cfg, allowed_hosts: names)
+  save(AppState(..st, studio_cfg: sc))
+}
+
 /// Enable Application Admin Console at `/_lyn/admin` (fail-closed in production!).
 pub fn enable_admin(app_id: String, title: String) -> Nil {
   let st = load(app_id)
@@ -205,7 +286,9 @@ pub fn configure_admin(app_id: String, cfg: AdminConfig) -> Nil {
 
 pub fn use_middleware(app_id: String, mw: Middleware) -> Nil {
   let st = load(app_id)
-  save(AppState(..st, middlewares: list.append(st.middlewares, [mw])))
+  let all = list.append(st.middlewares, [mw])
+  let sc = studio.StudioConfig(..st.studio_cfg, middlewares: all)
+  save(AppState(..st, middlewares: all, studio_cfg: sc))
 }
 
 pub fn enable_csp_nonce(app_id: String, enabled: Bool) -> Nil {
@@ -232,7 +315,7 @@ pub fn add_endpoint(
       attrs,
       param_types,
       handler,
-      st.config.boot_module,
+      st.config.bootstrap,
     )
   save(AppState(..st, routes: r2))
 }
@@ -254,7 +337,7 @@ pub fn add_page(
       attrs,
       [],
       [],
-      st.config.boot_module,
+      st.config.bootstrap,
     )
   save(AppState(..st, routes: r2))
 }
@@ -264,49 +347,86 @@ pub fn add_page(
 // ============================================================================
 
 pub fn handle(app_id: String, req: Request) -> Response {
-  let t0 = ffi.now_ms()
+  let started = ffi.now_us()
   // Reset per-request context, page meta, and SQL query capture
   runtime.page_begin_request(req.path, req.host)
+  trace.start()
   db.start_query_capture()
 
-  // Session + Auth user resolution
-  let _ = auth.session_start(req)
-  let _ = auth.authenticate_from_request(req)
-
-  let st0 = load(app_id)
+  let st = load(app_id)
   let path = html.canonical_path(req.path)
-  let nonce = case st0.csp_nonce_enabled {
+  let nonce = case st.csp_nonce_enabled {
     True -> crypto.random_hex(16)
     False -> ""
   }
 
-  let #(res_raw, kind, handler_name) = dispatch_inner(st0, req, path, nonce)
-
-  // Attach pending session cookie (H-11) & security headers (H-05)
-  let res1 = auth.apply_pending_cookie(res_raw)
-  let res2 = case st0.security_headers {
-    True -> middleware.apply_security_headers(res1, req, nonce)
-    False -> res1
+  let answer = fn() {
+    // Session + Auth user resolution
+    let _ = auth.session_start(req)
+    let _ = auth.authenticate_from_request(req)
+    // Attach pending session cookie (H-11) & security headers (H-05)
+    let res = dispatch_inner(st, req, path, nonce) |> auth.apply_pending_cookie
+    case st.security_headers {
+      True -> middleware.apply_security_headers(res, req, nonce)
+      False -> res
+    }
+  }
+  // In production the server answers a crash with a plain 500, and logs it. While
+  // developing, the page says what happened.
+  let res = case env.is_production() {
+    True -> answer()
+    False ->
+      case ffi.attempt(answer) {
+        Ok(res) -> res
+        Error(message) -> {
+          trace.failed(message)
+          failed_response(st, req, path, message, nonce)
+        }
+      }
   }
 
-  // Record in dev profiler (skip studio polling noise)
   let queries = db.stop_query_capture()
-  let dur = int.max(0, ffi.now_ms() - t0)
-  case string.starts_with(path, "/_lyn/studio") || path == st0.hmr_path {
+  case is_tool_path(st, path) {
     True -> Nil
     False ->
-      dev.profiler_record(
-        st0.profiler_id,
-        req,
-        res2,
-        dur,
-        kind,
-        handler_name,
-        queries,
-        "",
-      )
+      profiler.record(st.profiler_id, req, res, ffi.now_us() - started, queries)
   }
-  res2
+  res
+}
+
+/// Requests of the tools themselves would push the app's own out of the profiler.
+fn is_tool_path(st: AppState, path: String) -> Bool {
+  is_under(path, "/_lyn/studio")
+  || { st.admin_enabled && is_under(path, st.admin_cfg.prefix) }
+  || path == st.hmr_path
+  || path == "/_lyn/lyn.js"
+  || string.starts_with(path, "/_lyn/map/")
+}
+
+fn is_under(path: String, prefix: String) -> Bool {
+  prefix != "" && { path == prefix || string.starts_with(path, prefix <> "/") }
+}
+
+fn failed_response(
+  st: AppState,
+  req: Request,
+  path: String,
+  message: String,
+  nonce: String,
+) -> Response {
+  let wants_json =
+    path == st.rpc_path
+    || string.starts_with(path, "/_lyn/")
+    || string.starts_with(path, "/api/")
+  let res = case wants_json {
+    True ->
+      http.response_json(
+        JObj([#("ok", JBool(False)), #("error", JStr(message))]),
+        500,
+      )
+    False -> dev.render_error_page(message, req, db.captured_queries())
+  }
+  middleware.apply_security_headers(res, req, nonce)
 }
 
 fn dispatch_inner(
@@ -314,71 +434,57 @@ fn dispatch_inner(
   req: Request,
   path: String,
   nonce: String,
-) -> #(Response, String, String) {
+) -> Response {
   // 1. Lyn Studio (`/_lyn/studio*`)
-  case
-    st.studio_enabled
-    && { path == "/_lyn/studio" || string.starts_with(path, "/_lyn/studio/") }
-  {
-    True -> #(
-      studio.handle(st.studio_cfg, st.config, st.routes, req),
-      "studio",
-      "studio",
-    )
-    False ->
-      // 2. HMR Endpoint (`/_lyn/hmr`)
-      case st.hot_mode && path == st.hmr_path {
-        True ->
-          case studio.refuse_request(st.studio_cfg, req) {
-            Error(r) -> #(r, "hmr", "hmr:blocked")
-            Ok(_) -> #(dev.hmr_response(st.hmr), "hmr", "hmr")
-          }
-        False ->
-          // 3. Embedded Browser Runtime (`/_lyn/lyn.js`)
-          case path == "/_lyn/lyn.js" {
-            True -> #(runtime.handle_runtime_request(req), "runtime", "lyn.js")
-            False ->
-              // 4. Component Source Maps in dev (`/_lyn/map/<Comp>.js.map`)
-              case st.hot_mode && string.starts_with(path, "/_lyn/map/") {
-                True -> #(handle_sourcemap(path), "map", "sourcemap")
-                False ->
-                  // 5. Run global middleware stack around app handlers
-                  #(
-                    middleware.run(req, st.middlewares, fn(r) {
-                      dispatch_app_core(st, r, path, nonce)
-                    }),
-                    classify_kind(st, path),
-                    path,
-                  )
-              }
-          }
-      }
-  }
+  use <- bool.lazy_guard(
+    st.studio_enabled && is_under(path, "/_lyn/studio"),
+    fn() { studio.handle(st.studio_cfg, st.config, st.routes, req) },
+  )
+  // 2. HMR Endpoint (`/_lyn/hmr`)
+  use <- bool.lazy_guard(st.hot_mode && path == st.hmr_path, fn() {
+    case refuse_hot_reload(st.studio_cfg.allowed_hosts, req) {
+      Error(why) -> http.response_text(why, 403)
+      Ok(_) -> dev.hmr_response(st.hmr)
+    }
+  })
+  // 3. Embedded Browser Runtime (`/_lyn/lyn.js`)
+  use <- bool.lazy_guard(path == "/_lyn/lyn.js", fn() {
+    runtime.handle_runtime_request(req)
+  })
+  // 4. Component Source Maps in dev (`/_lyn/map/<Comp>.js.map`)
+  use <- bool.lazy_guard(
+    st.hot_mode && string.starts_with(path, "/_lyn/map/"),
+    fn() { handle_sourcemap(path) },
+  )
+  // 5. Run global middleware stack around app handlers
+  middleware.run(req, st.middlewares, fn(r) {
+    dispatch_app_core(st, r, path, nonce)
+  })
 }
 
-fn classify_kind(st: AppState, path: String) -> String {
-  case path == st.rpc_path {
-    True -> "rpc"
-    False ->
-      case path == st.live_path {
-        True -> "live"
-        False ->
-          case
-            st.admin_enabled
-            && {
-              path == st.admin_cfg.prefix
-              || string.starts_with(path, st.admin_cfg.prefix <> "/")
-            }
-          {
-            True -> "admin"
-            False ->
-              case string.starts_with(path, "/api/") {
-                True -> "api"
-                False -> "page"
-              }
-          }
-      }
-  }
+/// Hot reloading tells when a file changes: only to this computer's own pages.
+fn refuse_hot_reload(
+  extra_hosts: List(String),
+  req: Request,
+) -> Result(Nil, String) {
+  let allowed = studio.allowed_hosts(extra_hosts)
+  use <- bool.guard(
+    env.is_production(),
+    Error("Hot reloading is off in production"),
+  )
+  use <- bool.guard(
+    !visitor.is_local(req),
+    Error("Hot reloading answers only this computer" <> visitor.reason(req)),
+  )
+  use <- bool.guard(
+    result.is_error(visitor.check_host(req, allowed, True)),
+    Error("Hot reloading answers only at localhost"),
+  )
+  use <- bool.guard(
+    visitor.is_cross_site(req) || visitor.has_foreign_origin(req),
+    Error("Cross-site request refused"),
+  )
+  Ok(Nil)
 }
 
 fn dispatch_app_core(
@@ -396,13 +502,7 @@ fn dispatch_app_core(
         True -> batteries.live_handle(req)
         False ->
           // 5c. Application Admin Console (`/_lyn/admin*`)
-          case
-            st0.admin_enabled
-            && {
-              path == st0.admin_cfg.prefix
-              || string.starts_with(path, st0.admin_cfg.prefix <> "/")
-            }
-          {
+          case st0.admin_enabled && is_under(path, st0.admin_cfg.prefix) {
             True -> admin.handle(st0.admin_cfg, req)
             False -> {
               // 5d. Static files from `public/` (H-10 traversal/dotfile/symlink hardened)

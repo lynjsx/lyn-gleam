@@ -2,7 +2,7 @@
 %% itself names (S3), Redis, and the local clock. Shared in part with lyn-erlang.
 -module(lyn_service_ffi).
 
--export([mime/4, smtp_send/10, http/5, s3/8, redis/2, local_time/0, kv_add/2]).
+-export([mime/4, smtp_send/10, http/5, post/4, get/2, s3/8, redis/2, redis_all/2, local_time/0, kv_add/2]).
 
 text(F, A) -> unicode:characters_to_binary(io_lib:format(F, A)).
 
@@ -177,6 +177,17 @@ wrap76(L) -> [L].
 %% For an address from the app's own settings, never for one that a visitor gives.
 %% Redirects aren't followed; certificates are checked.
 http(Method, Url, Headers, Body, CaFile) ->
+    http(Method, Url, Headers, Body, CaFile, 30000).
+
+post(Url, Headers, Body, TimeoutMs) ->
+    case http(<<"POST">>, Url, Headers, Body, <<>>, TimeoutMs) of
+        {ok, {Status, Answer}} -> {ok, {Status, lyn_beam_ffi:bytes_as_text(Answer)}};
+        Failed -> Failed
+    end.
+
+get(Url, Headers) -> http(<<"GET">>, Url, Headers, <<>>, <<>>, 15000).
+
+http(Method, Url, Headers, Body, CaFile, TimeoutMs) ->
     guarded(fun() ->
         {ok, _} = application:ensure_all_started([inets, ssl]),
         #{scheme := Scheme, host := Host} = uri_string:parse(Url),
@@ -184,13 +195,13 @@ http(Method, Url, Headers, Body, CaFile) ->
         Verb = list_to_existing_atom(string:lowercase(binary_to_list(Method))),
         Req = case lists:member(Verb, [get, head, delete]) of
             true -> {binary_to_list(Url), Hdrs};
-            false -> {binary_to_list(Url), Hdrs, "application/octet-stream", Body}
+            false -> {binary_to_list(Url), Hdrs, binary_to_list(proplists:get_value(<<"content-type">>, Headers, <<"application/octet-stream">>)), Body}
         end,
         Tls = case Scheme of
             <<"https">> -> [{ssl, tls_options(binary_to_list(Host), CaFile)}];
             <<"http">> -> []
         end,
-        case httpc:request(Verb, Req, [{timeout, 30000}, {connect_timeout, 10000}, {autoredirect, false} | Tls], [{body_format, binary}]) of
+        case httpc:request(Verb, Req, [{timeout, TimeoutMs}, {connect_timeout, 10000}, {autoredirect, false} | Tls], [{body_format, binary}]) of
             {ok, {{_, Status, _}, _, Answer}} -> {ok, {Status, Answer}};
             {error, R} -> {error, reason(R)}
         end
@@ -244,6 +255,13 @@ hex(B) -> string:lowercase(binary:encode_hex(B)).
 %% One command on one connection: redis://[user[:password]@]host[:port][/db], or rediss:// for TLS.
 %% The answer is a list of texts: one for a value, none for "nothing there".
 redis(Url, Args) ->
+    case redis_all(Url, [Args]) of
+        {ok, [Answer]} -> {ok, Answer};
+        Failed -> Failed
+    end.
+
+%% Several commands on one connection; the first that is refused ends it
+redis_all(Url, Commands) ->
     guarded(fun() ->
         #{scheme := Scheme, host := Host0} = U = uri_string:parse(Url),
         Host = binary_to_list(Host0),
@@ -270,7 +288,7 @@ redis(Url, Args) ->
                 <<>> -> ok;
                 Db -> {ok, _} = Ask([<<"SELECT">>, Db])
             end,
-            Ask(Args)
+            {ok, [case Ask(Args) of {ok, V} -> V; {error, Why} -> error(Why) end || Args <- Commands]}
         after
             Mod:close(Sock)
         end

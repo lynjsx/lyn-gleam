@@ -270,6 +270,7 @@ pub fn load_beam_dir(dir: String) -> Result(Nil, String)
 
 @external(erlang, "lyn_beam_ffi", "call_dynamic_boot")
 pub fn call_dynamic_boot(
+  ebin: String,
   mod_name: String,
   app_id: String,
   project_dir: String,
@@ -379,3 +380,77 @@ pub fn attempt(body: fn() -> a) -> Result(a, String)
 /// The framework's own files (browser code, console pages), in an app's build too.
 @external(erlang, "lyn_beam_ffi", "priv_dir")
 pub fn priv_dir() -> String
+
+/// Any bytes as text, each byte one character (ISO 8859-1).
+@external(erlang, "lyn_beam_ffi", "latin1")
+pub fn latin1(bytes: BitArray) -> String
+
+/// A clock for measuring, in microseconds.
+@external(erlang, "lyn_beam_ffi", "now_us")
+pub fn now_us() -> Int
+
+/// Gives each match to `with`, as its text and its groups ("" for one that isn't part of
+/// it), and puts the answer in its place. An error when the pattern gives up on the text.
+@external(erlang, "lyn_beam_ffi", "regex_replace_with")
+pub fn regex_replace_with(
+  s: String,
+  pattern: String,
+  with: fn(List(String)) -> String,
+) -> Result(String, Nil)
+
+/// The first bytes of a text, without half a character at the end.
+@external(erlang, "lyn_beam_ffi", "cut")
+pub fn cut(s: String, bytes: Int) -> String
+
+/// Puts one text in the place of any of these, the longest where several fit.
+@external(erlang, "lyn_beam_ffi", "replace_any")
+pub fn replace_any(s: String, these: List(String), by: String) -> String
+
+/// The start of these bytes as text, without half a character at the end. An error when
+/// they aren't text.
+@external(erlang, "lyn_beam_ffi", "utf8_prefix")
+pub fn utf8_prefix(bytes: BitArray, limit: Int) -> Result(String, Nil)
+
+/// Counts up: every call gives a higher number.
+@external(erlang, "lyn_beam_ffi", "next_number")
+pub fn next_number() -> Int
+
+/// The time of day here, "13:05:59".
+@external(erlang, "lyn_beam_ffi", "clock")
+pub fn clock() -> String
+
+/// The memory of the whole server, in megabytes.
+@external(erlang, "lyn_beam_ffi", "memory_mb")
+pub fn memory_mb() -> Float
+
+/// Makes a file only if there is none; the error is "exists" when there is.
+@external(erlang, "lyn_beam_ffi", "write_new_file")
+pub fn write_new_file(path: String, data: String) -> Result(Nil, String)
+
+/// Writes a file in one step: nobody reads half of it.
+@external(erlang, "lyn_beam_ffi", "replace_file")
+pub fn replace_file(path: String, data: String) -> Result(Nil, String)
+
+/// Runs `body` while nobody else runs one with the same name.
+@external(erlang, "lyn_beam_ffi", "locked")
+pub fn locked(name: String, body: fn() -> a) -> a
+
+/// Bytes as text; those that aren't UTF-8 are read as Latin-1.
+@external(erlang, "lyn_beam_ffi", "bytes_as_text")
+pub fn bytes_as_text(bytes: BitArray) -> String
+
+@external(erlang, "lyn_beam_ffi", "delete_file")
+pub fn delete_file(path: String) -> Result(Nil, String)
+
+/// Now in UTC, for a file's name: `20261222_101500`.
+@external(erlang, "lyn_beam_ffi", "file_time")
+pub fn file_time() -> String
+
+/// The name of a function's module as Gleam writes it, and its own name ("" for one
+/// without a name).
+@external(erlang, "lyn_beam_ffi", "function_name")
+pub fn function_name(f: a) -> #(String, String)
+
+/// Unix seconds as `2026-12-22T10:15:00Z`.
+@external(erlang, "lyn_beam_ffi", "iso_time")
+pub fn iso_time(seconds: Int) -> String

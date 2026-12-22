@@ -5,7 +5,7 @@
 %% (pin/0 … unpin/0). If the borrower dies, its connection is closed, which undoes
 %% an open transaction.
 -module(lyn_sqlite_ffi).
--export([open/1, close/0, is_open/0, run/2, script/1, pin/0, unpin/0, build_driver/0]).
+-export([open/1, open_once/1, close/0, is_open/0, run/2, read/3, script/1, pin/0, unpin/0, build_driver/0]).
 
 -define(POOL, lyn_sqlite_pool).
 -define(MAX_CONNECTIONS, 8).
@@ -36,6 +36,12 @@ open(Path) ->
             end
     end.
 
+%% Several requests may be the first one at once: only one of them opens it.
+open_once(Path) ->
+    global:trans({?POOL, self()}, fun() ->
+        case is_open() of true -> {ok, nil}; false -> open(Path) end
+    end, [node()]).
+
 close() ->
     case whereis(?POOL) of
         undefined -> nil;
@@ -62,9 +68,18 @@ run(Sql, Params) ->
     case encode_params(Params, []) of
         {error, _} = E -> E;
         {ok, Bin} ->
-            Frame = [<<3, (byte_size(Sql)):32>>, Sql, <<(length(Params)):32>>, Bin],
+            Frame = query_frame(Sql, length(Params), Bin),
             with_connection(fun(Conn) -> ask(Conn, Frame) end)
     end.
+
+%% The driver itself stops a statement that takes too long, and the connection goes on.
+query_frame(Sql, Count, Params) ->
+    [<<3, ?QUERY_MS:32, (byte_size(Sql)):32>>, Sql, <<Count:32>>, Params].
+
+%% One statement that only reads: SQLite refuses it when it writes. Gives the first Keep rows, how many there were
+%% ({ok, {Rows, Count, 0}}), and stops after Ms.
+read(Sql, Keep, Ms) ->
+    with_connection(fun(Conn) -> ask(Conn, [<<5, Keep:32, Ms:32, (byte_size(Sql)):32>>, Sql], fun shown/1) end).
 
 %% Several statements, without parameters
 script(Sql) ->
@@ -121,13 +136,15 @@ give_back(Conn) ->
         Pool -> Pool ! {give_back, self(), Conn}, ok
     end.
 
-ask(Conn, Frame) ->
+ask(Conn, Frame) -> ask(Conn, Frame, fun bytes_as_text/1).
+
+ask(Conn, Frame, Blob) ->
     Ref = erlang:monitor(process, Conn),
-    Conn ! {ask, self(), Ref, Frame},
+    Conn ! {ask, self(), Ref, Frame, Blob},
     receive
         {Ref, Answer} -> erlang:demonitor(Ref, [flush]), Answer;
         {'DOWN', Ref, process, _, _} -> {error, <<"The database connection was lost">>}
-    after ?QUERY_MS ->
+    after ?QUERY_MS + 5000 ->
         erlang:demonitor(Ref, [flush]),
         exit(Conn, kill),
         {error, <<"SQLite query timeout">>}
@@ -235,33 +252,32 @@ conn_init(Pool, Exe, Path) ->
     Port = open_port({spawn_executable, Exe}, [binary, {packet, 4}, exit_status, use_stdio]),
     Wal = case in_memory(Path) of true -> 0; false -> 1 end,
     true = port_command(Port, [<<1, (byte_size(Path)):32>>, Path, <<Wal>>]),
-    case answer(Port) of
+    case answer(Port, fun shown/1) of
         {ok, _} -> Pool ! {self(), ready}, conn(Port);
         {error, Why} -> Pool ! {self(), {error, Why}}
     end.
 
 conn(Port) ->
     receive
-        {ask, From, Ref, Frame} ->
+        {ask, From, Ref, Frame, Blob} ->
             true = port_command(Port, Frame),
-            From ! {Ref, answer(Port)},
+            From ! {Ref, answer(Port, Blob)},
             conn(Port);
         {reset, Pool} ->
             %% Fails when no transaction is open, which is fine.
-            Sql = <<"ROLLBACK">>,
-            true = port_command(Port, [<<3, (byte_size(Sql)):32>>, Sql, <<0:32>>]),
-            _ = answer(Port),
+            true = port_command(Port, query_frame(<<"ROLLBACK">>, 0, [])),
+            _ = answer(Port, fun shown/1),
             Pool ! {self(), reset},
             conn(Port);
         {Port, {exit_status, _}} -> ok;
         stop -> try port_close(Port) catch error:_ -> ok end
     end.
 
-answer(Port) ->
+answer(Port, Blob) ->
     receive
         {Port, {data, <<0, Cols:32, Rest/binary>>}} ->
             {Names, <<Count:32, R2/binary>>} = names(Cols, Rest, []),
-            {Rows, <<Changes:64/signed, Last:64/signed>>} = rows(Count, Names, R2, []),
+            {Rows, <<Changes:64/signed, Last:64/signed>>} = rows(Count, Names, R2, Blob, []),
             {ok, {Rows, Changes, Last}};
         {Port, {data, <<1, _:32, Len:32, Msg:Len/binary, _/binary>>}} -> {error, Msg};
         {Port, {exit_status, Code}} -> exit({sqlite_stopped, Code})
@@ -270,32 +286,41 @@ answer(Port) ->
 names(0, Rest, Acc) -> {lists:reverse(Acc), Rest};
 names(N, <<L:32, Name:L/binary, Rest/binary>>, Acc) -> names(N - 1, Rest, [Name | Acc]).
 
-rows(0, _, Rest, Acc) -> {lists:reverse(Acc), Rest};
-rows(N, Names, Bin, Acc) ->
-    {Cells, Rest} = cells(Names, Bin, []),
-    rows(N - 1, Names, Rest, [{j_obj, Cells} | Acc]).
+rows(0, _, Rest, _, Acc) -> {lists:reverse(Acc), Rest};
+rows(N, Names, Bin, Blob, Acc) ->
+    {Cells, Rest} = cells(Names, Bin, Blob, []),
+    rows(N - 1, Names, Rest, Blob, [{j_obj, Cells} | Acc]).
 
 %% Two columns of one name (a join): the last one counts, in the first one's place.
-cells([], Rest, Acc) -> {lists:reverse(Acc), Rest};
-cells([Name | More], Bin, Acc) ->
-    {V, Rest} = value(Bin),
+cells([], Rest, _, Acc) -> {lists:reverse(Acc), Rest};
+cells([Name | More], Bin, Blob, Acc) ->
+    {V, Rest} = value(Bin, Blob),
     Acc2 = case lists:keymember(Name, 1, Acc) of
         true -> lists:keyreplace(Name, 1, Acc, {Name, V});
         false -> [{Name, V} | Acc]
     end,
-    cells(More, Rest, Acc2).
+    cells(More, Rest, Blob, Acc2).
 
-value(<<0, R/binary>>) -> {j_null, R};
-value(<<1, I:64/signed, R/binary>>) -> {{j_int, I}, R};
-value(<<2, F:64/float, R/binary>>) -> {{j_float, F}, R};
-value(<<2, _:64, R/binary>>) -> {j_null, R};
-value(<<3, L:32, T:L/binary, R/binary>>) -> {{j_str, valid_text(T)}, R};
-value(<<4, L:32, B:L/binary, R/binary>>) ->
-    %% A blob arrives as text when it is text, else as base64.
+value(<<0, R/binary>>, _) -> {j_null, R};
+value(<<1, I:64/signed, R/binary>>, _) -> {{j_int, I}, R};
+value(<<2, F:64/float, R/binary>>, _) -> {{j_float, F}, R};
+value(<<2, _:64, R/binary>>, _) -> {j_null, R};
+value(<<3, L:32, T:L/binary, R/binary>>, _) -> {{j_str, valid_text(T)}, R};
+value(<<4, L:32, B:L/binary, R/binary>>, Blob) -> {{j_str, Blob(B)}, R}.
+
+%% A blob arrives in the app as text when it is text, else as base64.
+bytes_as_text(B) ->
     case unicode:characters_to_binary(B) of
-        B -> {{j_str, B}, R};
-        _ -> {{j_str, base64:encode(B)}, R}
+        B -> B;
+        _ -> base64:encode(B)
     end.
+
+%% In Studio it says that it is one.
+shown(B) ->
+    Size = byte_size(B),
+    Start = binary:encode_hex(binary:part(B, 0, min(32, Size)), lowercase),
+    More = case Size > 32 of true -> <<"...">>; false -> <<>> end,
+    <<"binary, ", (integer_to_binary(Size))/binary, " bytes: 0x", Start/binary, More/binary>>.
 
 valid_text(T) ->
     case unicode:characters_to_binary(T) of

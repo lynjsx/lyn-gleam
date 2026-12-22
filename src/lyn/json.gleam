@@ -208,6 +208,35 @@ pub fn encode(v: JVal) -> String {
   encode_opts(v, False)
 }
 
+/// As encode, on several lines, for a file that people read.
+pub fn encode_pretty(v: JVal) -> String {
+  pretty(v, "")
+}
+
+fn pretty(v: JVal, indent: String) -> String {
+  let inner = indent <> "  "
+  let lines = fn(open, items, close) {
+    open
+    <> "\n"
+    <> string.join(list.map(items, fn(i) { inner <> i }), ",\n")
+    <> "\n"
+    <> indent
+    <> close
+  }
+  case v {
+    JObj([_, ..] as pairs) ->
+      lines(
+        "{",
+        list.map(pairs, fn(p) {
+          encode(JStr(p.0)) <> ": " <> pretty(p.1, inner)
+        }),
+        "}",
+      )
+    JArr([_, ..] as items) -> lines("[", list.map(items, pretty(_, inner)), "]")
+    _ -> encode(v)
+  }
+}
+
 pub fn encode_html_safe(v: JVal) -> String {
   encode_opts(v, True)
 }

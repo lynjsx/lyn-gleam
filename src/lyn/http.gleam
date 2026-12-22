@@ -32,9 +32,12 @@ pub type Request {
     body: BitArray,
     files: List(UploadedFile),
     fields: List(#(String, String)),
+    /// The visitor's address (from the proxy's header when LYN_TRUSTED_PROXIES has it).
     remote_addr: String,
     scheme: String,
     host: String,
+    /// The address that connected: what `lyn/visitor` goes by.
+    peer: String,
   )
 }
 
@@ -92,6 +95,7 @@ pub fn new_request(
     remote_addr: client_ip,
     scheme: scheme,
     host: host,
+    peer: remote_addr,
   )
 }
 
@@ -574,11 +578,15 @@ pub fn status_reason(code: Int) -> String {
     403 -> "Forbidden"
     404 -> "Not Found"
     405 -> "Method Not Allowed"
+    409 -> "Conflict"
     413 -> "Payload Too Large"
     419 -> "Session Expired"
     422 -> "Unprocessable Entity"
     429 -> "Too Many Requests"
     500 -> "Internal Server Error"
+    502 -> "Bad Gateway"
+    503 -> "Service Unavailable"
+    504 -> "Gateway Timeout"
     508 -> "Loop Detected"
     _ -> "OK"
   }

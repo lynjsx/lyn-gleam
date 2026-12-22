@@ -29,8 +29,7 @@ pub fn h01_h02_production_and_studio_guards_test() {
 
   // Studio loopback & cross-site checks in dev
   env.set_var("APP_ENV", "development")
-  let sc =
-    studio.StudioConfig(profiler_id: "p", admin_prefix: "", allowed_hosts: [])
+  let sc = studio.default_config("p")
   let ext_req =
     http.new_request(
       "GET",
@@ -39,7 +38,7 @@ pub fn h01_h02_production_and_studio_guards_test() {
       <<>>,
       "203.0.113.5",
     )
-  should.be_error(studio.refuse_request(sc, ext_req))
+  should.be_error(studio.refuse(sc, ext_req))
 
   let xsite_req =
     http.new_request(
@@ -49,7 +48,7 @@ pub fn h01_h02_production_and_studio_guards_test() {
       <<>>,
       "127.0.0.1",
     )
-  should.be_error(studio.refuse_request(sc, xsite_req))
+  should.be_error(studio.refuse(sc, xsite_req))
 
   let ok_req =
     http.new_request(
@@ -59,7 +58,7 @@ pub fn h01_h02_production_and_studio_guards_test() {
       <<>>,
       "127.0.0.1",
     )
-  should.be_ok(studio.refuse_request(sc, ok_req))
+  should.be_ok(studio.refuse(sc, ok_req))
   env.unset_var("APP_ENV")
 }
 

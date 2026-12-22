@@ -388,6 +388,14 @@ pub fn context_get(key: String) -> Result(JVal, Nil) {
   list.key_find(cur, key)
 }
 
+/// The shared values that this request has so far.
+pub fn context_all() -> List(#(String, JVal)) {
+  case ffi.pdict_get(ctx_map_key) {
+    Ok(v) -> ffi.unsafe_coerce(v)
+    Error(_) -> []
+  }
+}
+
 pub fn context_set(key: String, val: JVal) -> Nil {
   let cur: List(#(String, JVal)) = case ffi.pdict_get(ctx_map_key) {
     Ok(v) -> ffi.unsafe_coerce(v)

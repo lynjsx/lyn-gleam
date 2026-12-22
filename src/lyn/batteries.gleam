@@ -158,12 +158,126 @@ pub fn cache_get(key: String) -> Result(JVal, Nil) {
 }
 
 pub fn cache_forget(key: String) -> Nil {
+  asked(cache_try_forget(key), Nil)
+}
+
+/// As cache_forget, but says when the cache doesn't answer.
+pub fn cache_try_forget(key: String) -> Result(Nil, String) {
+  case cache_redis() {
+    Ok(url) -> redis(url, ["DEL", "lyn:" <> key]) |> result.replace(Nil)
+    Error(_) -> Ok(ffi.kv_del(cache_prefix <> key))
+  }
+}
+
+/// Where the values are: "memory" or "redis".
+pub fn cache_store() -> String {
+  case cache_redis() {
+    Ok(_) -> "redis"
+    Error(_) -> "memory"
+  }
+}
+
+pub type CacheEntry {
+  /// `expires_at` in Unix seconds; an error for a value that stays.
+  CacheEntry(key: String, bytes: Int, expires_at: Result(Int, Nil))
+}
+
+@external(erlang, "lyn_service_ffi", "redis_all")
+fn redis_all(
+  url: String,
+  commands: List(List(String)),
+) -> Result(List(List(String)), String)
+
+/// The keys that are cached now, never the values: those may be one visitor's.
+pub fn cache_entries(limit: Int) -> Result(List(CacheEntry), String) {
+  let now = ffi.now_sec()
   case cache_redis() {
     Ok(url) -> {
-      let _ = asked(redis(url, ["DEL", "lyn:" <> key]), [])
-      Nil
+      use keys <- result.try(redis_keys(url, "lyn:*", limit, "0", []))
+      use facts <- result.map(redis_all(
+        url,
+        list.flat_map(keys, fn(k) { [["STRLEN", k], ["TTL", k]] }),
+      ))
+      list.zip(keys, list.sized_chunk(facts, 2))
+      |> list.map(fn(p) {
+        let #(bytes, ttl) = case list.flatten(p.1) {
+          [b, t] -> #(int.parse(b), int.parse(t))
+          _ -> #(Error(Nil), Error(Nil))
+        }
+        CacheEntry(
+          string.drop_start(p.0, 4),
+          result.unwrap(bytes, 0),
+          case ttl {
+            Ok(t) if t >= 0 -> Ok(now + t)
+            _ -> Error(Nil)
+          },
+        )
+      })
     }
-    Error(_) -> ffi.kv_del(cache_prefix <> key)
+    Error(_) ->
+      ffi.kv_keys_prefix(cache_prefix)
+      |> list.sort(string.compare)
+      |> list.filter_map(fn(k) {
+        use v <- result.try(ffi.kv_get(k))
+        let #(val, exp): #(JVal, Int) = ffi.unsafe_coerce(v)
+        case exp > 0 && now >= exp {
+          True -> Error(Nil)
+          False ->
+            Ok(
+              CacheEntry(
+                string.drop_start(k, string.length(cache_prefix)),
+                ffi.bin_size(<<json.encode(val):utf8>>),
+                case exp > 0 {
+                  True -> Ok(exp)
+                  False -> Error(Nil)
+                },
+              ),
+            )
+        }
+      })
+      |> list.take(limit)
+      |> Ok
+  }
+}
+
+/// Some keys of Redis, a page of them at a time (0: all).
+fn redis_keys(
+  url: String,
+  pattern: String,
+  limit: Int,
+  cursor: String,
+  found: List(String),
+) -> Result(List(String), String) {
+  use answer <- result.try(
+    redis(url, ["SCAN", cursor, "MATCH", pattern, "COUNT", "500"]),
+  )
+  let #(next, keys) = case answer {
+    [next, ..keys] -> #(next, keys)
+    [] -> #("0", [])
+  }
+  let found = list.unique(list.append(found, keys))
+  case next == "0" || limit > 0 && list.length(found) >= limit {
+    True ->
+      Ok(case limit > 0 {
+        True -> list.take(found, limit)
+        False -> found
+      })
+    False -> redis_keys(url, pattern, limit, next, found)
+  }
+}
+
+/// Takes everything out of the cache.
+pub fn cache_flush() -> Result(Nil, String) {
+  case cache_redis() {
+    Error(_) -> Ok(cache_reset())
+    Ok(url) -> {
+      use values <- result.try(redis_keys(url, "lyn:*", 0, "0", []))
+      use tags <- result.try(redis_keys(url, "lyn-tag:*", 0, "0", []))
+      case list.append(values, tags) {
+        [] -> Ok(Nil)
+        keys -> redis(url, ["DEL", ..keys]) |> result.replace(Nil)
+      }
+    }
   }
 }
 
@@ -1150,6 +1264,211 @@ pub fn queue_status() -> JVal {
   ])
 }
 
+// --- What Studio shows of the queue ---
+
+fn count(where: String, params: List(JVal)) -> Result(Int, String) {
+  use row <- result.map(db.query_one(
+    "SELECT COUNT(*) AS n FROM _lyn_jobs WHERE " <> where,
+    params,
+  ))
+  json.get_int(row, "n", 0)
+}
+
+const waiting = "status = 'pending'"
+
+/// `{pending, delayed, reserved, failed, queues: {name: jobs}}`: the jobs that wait or
+/// run, and those that failed.
+pub fn queue_stats() -> Result(JVal, String) {
+  queue_ensure_tables()
+  let now = JInt(ffi.now_sec())
+  use pending <- result.try(count(waiting <> " AND available_at <= ?", [now]))
+  use delayed <- result.try(count(waiting <> " AND available_at > ?", [now]))
+  use reserved <- result.try(count("status = 'running'", []))
+  use failed <- result.try(count("status = 'failed'", []))
+  use queues <- result.map(
+    db.query(
+      "SELECT queue, COUNT(*) AS n FROM _lyn_jobs WHERE status IN ('pending', 'running') GROUP BY queue ORDER BY queue",
+      [],
+    ),
+  )
+  JObj([
+    #("pending", JInt(pending)),
+    #("delayed", JInt(delayed)),
+    #("reserved", JInt(reserved)),
+    #("failed", JInt(failed)),
+    #(
+      "queues",
+      JObj(
+        list.map(queues, fn(q) {
+          #(json.get_str(q, "queue", ""), json.get(q, "n"))
+        }),
+      ),
+    ),
+  ])
+}
+
+/// The names of the queues that have jobs waiting or running.
+pub fn queue_names() -> Result(List(String), String) {
+  use stats <- result.map(queue_stats())
+  list.map(json.get_pairs(json.get(stats, "queues")), fn(q) { q.0 })
+}
+
+fn told(v: JVal) -> JVal {
+  case v {
+    JStr("") -> JNull
+    v -> v
+  }
+}
+
+fn kept(text: JVal) -> JVal {
+  json.parse(json.as_str(text)) |> result.unwrap(text)
+}
+
+/// The jobs that wait or run, the next one first.
+pub fn queue_jobs(limit: Int) -> Result(List(JVal), String) {
+  use rows <- result.map(
+    db.query(
+      "SELECT * FROM _lyn_jobs WHERE status IN ('pending', 'running') ORDER BY priority DESC, available_at, id LIMIT ?",
+      [JInt(limit)],
+    ),
+  )
+  use job <- list.map(rows)
+  let at = json.get(job, _)
+  JObj([
+    #("id", at("id")),
+    #("queue", at("queue")),
+    #("name", at("name")),
+    #("payload", kept(at("payload"))),
+    #("attempts", at("attempts")),
+    #("maxAttempts", at("max_attempts")),
+    #("priority", at("priority")),
+    #("availableAt", at("available_at")),
+    #("reservedAt", at("reserved_at")),
+    #("reservedBy", told(at("reserved_by"))),
+    #("uniqueKey", told(at("unique_key"))),
+    #("lastError", told(at("last_error"))),
+    #("createdAt", at("created_at")),
+  ])
+}
+
+/// The jobs that failed for good, the last one first.
+pub fn queue_failed_jobs(limit: Int) -> Result(List(JVal), String) {
+  use rows <- result.map(
+    db.query(
+      "SELECT j.*, COALESCE(p.updated_at, j.reserved_at, j.created_at) AS failed_at FROM _lyn_jobs j LEFT JOIN _lyn_job_progress p ON p.job_id = j.id WHERE j.status = 'failed' ORDER BY j.id DESC LIMIT ?",
+      [JInt(limit)],
+    ),
+  )
+  use job <- list.map(rows)
+  let at = json.get(job, _)
+  JObj([
+    #("id", at("id")),
+    #("queue", at("queue")),
+    #("name", at("name")),
+    #("payload", at("payload")),
+    #("attempts", at("attempts")),
+    // (a job of this port fails with a text)
+    #("exception_class", JStr("Error")),
+    #("error_message", JStr(json.get_str(job, "last_error", ""))),
+    #("trace", JNull),
+    #("failed_at", at("failed_at")),
+  ])
+}
+
+/// The last news from jobs, finished ones too.
+pub fn queue_progress_list(limit: Int) -> Result(List(JVal), String) {
+  use rows <- result.map(
+    db.query(
+      "SELECT p.*, COALESCE(j.queue, '') AS queue, j.last_error AS last_error FROM _lyn_job_progress p LEFT JOIN _lyn_jobs j ON j.id = p.job_id ORDER BY p.updated_at DESC, p.job_id DESC LIMIT ?",
+      [JInt(limit)],
+    ),
+  )
+  use p <- list.map(rows)
+  let at = json.get(p, _)
+  JObj([
+    #("jobId", at("job_id")),
+    #("queue", at("queue")),
+    #("name", at("name")),
+    #("status", at("status")),
+    #("progress", at("progress")),
+    #("message", at("message")),
+    #("result", case at("result") {
+      JStr("") -> JNull
+      text -> kept(text)
+    }),
+    #("error", case at("status") {
+      JStr("failed") -> told(at("last_error"))
+      _ -> JNull
+    }),
+    #("updatedAt", at("updated_at")),
+  ])
+}
+
+const again =
+  "UPDATE _lyn_jobs SET status = 'pending', attempts = 0, available_at = ?, reserved_at = NULL, reserved_by = NULL WHERE status = 'failed'"
+
+/// Lets a failed job run again. False when none with this id has failed: of two calls at
+/// once, one gets it.
+pub fn queue_retry(job_id: Int) -> Result(Bool, String) {
+  use done <- result.map(
+    db.execute(again <> " AND id = ?", [JInt(ffi.now_sec()), JInt(job_id)]),
+  )
+  case done.0 > 0 {
+    True -> {
+      progress(job_id, 0, "Queued again...", "queued", JNull)
+      True
+    }
+    False -> False
+  }
+}
+
+/// Lets all failed jobs run again. Returns how many.
+pub fn queue_retry_all() -> Result(Int, String) {
+  use done <- result.map(db.execute(again, [JInt(ffi.now_sec())]))
+  done.0
+}
+
+/// Takes a failed job away. False when none with this id has failed.
+pub fn queue_forget(job_id: Int) -> Result(Bool, String) {
+  use done <- result.map(
+    db.execute("DELETE FROM _lyn_jobs WHERE status = 'failed' AND id = ?", [
+      JInt(job_id),
+    ]),
+  )
+  case done.0 > 0 {
+    True -> {
+      let _ =
+        db.execute("DELETE FROM _lyn_job_progress WHERE job_id = ?", [
+          JInt(job_id),
+        ])
+      True
+    }
+    False -> False
+  }
+}
+
+/// Takes all failed jobs away. Returns how many.
+pub fn queue_forget_all() -> Result(Int, String) {
+  use done <- result.map(
+    db.execute("DELETE FROM _lyn_jobs WHERE status = 'failed'", []),
+  )
+  let _ =
+    db.execute(
+      "DELETE FROM _lyn_job_progress WHERE status = 'failed' AND job_id NOT IN (SELECT id FROM _lyn_jobs)",
+      [],
+    )
+  done.0
+}
+
+/// Runs waiting jobs of these queues, at most `max_jobs` in all. Returns how many ran.
+pub fn queue_work_some(queues: List(String), max_jobs: Int) -> Int {
+  use ran, queue <- list.fold(queues, 0)
+  case ran < max_jobs {
+    True -> ran + queue_work(queue, max_jobs - ran)
+    False -> ran
+  }
+}
+
 // ============================================================================
 // 5. Scheduler
 // ============================================================================
@@ -1837,6 +2156,15 @@ pub fn mesh_sign_request(
           ])
       }
     }
+  }
+}
+
+/// How calls between services are signed here: "ed25519" or "hmac". An error without a key.
+pub fn mesh_signs() -> Result(String, Nil) {
+  case ffi.kv_get(mesh_ed_priv_key), ffi.kv_get(mesh_hmac_key) {
+    Ok(_), _ -> Ok("ed25519")
+    _, Ok(_) -> Ok("hmac")
+    _, _ -> Error(Nil)
   }
 }
 

@@ -5,11 +5,13 @@ import gleam/list
 import gleam/result
 import gleam/string
 import lyn/crypto
+import lyn/db
 import lyn/env
 import lyn/ffi
 import lyn/html
 import lyn/http.{type Request, type Response}
 import lyn/json.{type JVal, JInt, JNull, JObj, JStr}
+import lyn/redact
 
 const cur_secure_key = "cur_secure"
 
@@ -24,6 +26,12 @@ const gate_prefix = "auth_gate:"
 const resolver_key = "auth_user_resolver"
 
 const login_redir_key = "auth_login_redirect"
+
+const accounts_key = "auth_accounts"
+
+const as_key = "_lyn_as"
+
+const switched_key = "cur_switched"
 
 // ============================================================================
 // 1. Sessions (H-11: HttpOnly, SameSite=Lax, Secure on HTTPS, Fixation Rotation)
@@ -234,6 +242,7 @@ pub fn reset() -> Nil {
   ffi.kv_clear_prefix(gate_prefix)
   ffi.kv_del(resolver_key)
   ffi.kv_del(login_redir_key)
+  ffi.kv_clear_prefix(accounts_key)
   ffi.pdict_del(cur_user_key)
 }
 
@@ -253,15 +262,7 @@ pub fn login_redirect() -> String {
 }
 
 pub fn authenticate_from_request(_req: Request) -> JVal {
-  let u = case ffi.kv_get(resolver_key) {
-    Ok(v) -> {
-      let resolver: fn() -> JVal = ffi.unsafe_coerce(v)
-      resolver()
-    }
-    Error(_) -> session_get("_auth_user")
-  }
-  ffi.pdict_put(cur_user_key, u)
-  u
+  authenticate()
 }
 
 pub fn set_user(u: JVal) -> Nil {
@@ -271,16 +272,173 @@ pub fn set_user(u: JVal) -> Nil {
 pub fn user() -> JVal {
   case ffi.pdict_get(cur_user_key) {
     Ok(v) -> ffi.unsafe_coerce(v)
+    Error(_) -> authenticate()
+  }
+}
+
+fn authenticate() -> JVal {
+  let u = resolve_user()
+  ffi.pdict_put(cur_user_key, u)
+  u
+}
+
+fn resolve_user() -> JVal {
+  let own = own_user()
+  case switched_to(own) {
+    Ok(account) -> {
+      ffi.pdict_put(switched_key, True)
+      account
+    }
+    Error(_) -> {
+      ffi.pdict_del(switched_key)
+      own
+    }
+  }
+}
+
+/// Who signed in to the app in this session.
+fn own_user() -> JVal {
+  case ffi.kv_get(resolver_key) {
+    Ok(v) -> {
+      let resolver: fn() -> JVal = ffi.unsafe_coerce(v)
+      resolver()
+    }
+    Error(_) -> session_get("_auth_user")
+  }
+}
+
+// --- Accounts, and trying the app as another one (Studio, in development) ---
+
+/// How Studio finds the accounts of an app without a `users` table: the first `limit`
+/// of them.
+pub fn use_accounts(accounts: fn(Int) -> List(JVal)) -> Nil {
+  ffi.kv_put(accounts_key, accounts)
+}
+
+/// As `use_accounts`, for when there is no `users` table either.
+pub fn suggest_accounts(accounts: fn(Int) -> List(JVal)) -> Nil {
+  ffi.kv_put(accounts_key <> ":suggested", accounts)
+}
+
+fn accounts_of(key: String, limit: Int) -> Result(List(JVal), Nil) {
+  use f <- result.map(ffi.kv_get(key))
+  let list_them: fn(Int) -> List(JVal) = ffi.unsafe_coerce(f)
+  list_them(limit)
+}
+
+fn has_users_table() -> Bool {
+  db.is_connected()
+  && list.any(result.unwrap(db.columns("users"), []), fn(c) { c.name == "id" })
+}
+
+/// The app's accounts, without their passwords.
+pub fn accounts(limit: Int) -> List(JVal) {
+  let from_table = fn() {
+    case has_users_table() {
+      True ->
+        db.query("SELECT * FROM users ORDER BY id LIMIT ?", [JInt(limit)])
+        |> result.replace_error(Nil)
+      False -> Error(Nil)
+    }
+  }
+  accounts_of(accounts_key, limit)
+  |> result.lazy_or(from_table)
+  |> result.lazy_or(fn() { accounts_of(accounts_key <> ":suggested", limit) })
+  |> result.unwrap([])
+  |> list.take(limit)
+  |> list.map(without_secrets)
+}
+
+/// The account with this id (as text), or this email address when the id is "".
+pub fn find_account(id: String, email: String) -> Result(JVal, Nil) {
+  let is_it = fn(u) {
+    case id {
+      "" ->
+        string.lowercase(json.get_str(u, "email", ""))
+        == string.lowercase(email)
+      _ -> json.get(u, "id") != JNull && json.get_str(u, "id", "") == id
+    }
+  }
+  let from_table = fn() {
+    case has_users_table(), id {
+      False, _ -> Error(Nil)
+      True, "" ->
+        db.first("SELECT * FROM users WHERE lower(email) = lower(?)", [
+          JStr(email),
+        ])
+        |> result.replace_error(Nil)
+      True, _ ->
+        // (7 and "7" are the same row's id, "7x" isn't 7)
+        db.first("SELECT * FROM users WHERE CAST(id AS TEXT) = ?", [JStr(id)])
+        |> result.replace_error(Nil)
+    }
+  }
+  let from_list = fn(key) {
+    accounts_of(key, 10_000) |> result.try(list.find(_, is_it))
+  }
+  case ffi.kv_get(accounts_key) {
+    Ok(_) -> from_list(accounts_key)
     Error(_) ->
-      case ffi.kv_get(resolver_key) {
-        Ok(rv) -> {
-          let resolver: fn() -> JVal = ffi.unsafe_coerce(rv)
-          let u = resolver()
-          ffi.pdict_put(cur_user_key, u)
-          u
-        }
-        Error(_) -> session_get("_auth_user")
+      from_table()
+      |> result.lazy_or(fn() { from_list(accounts_key <> ":suggested") })
+  }
+  |> result.map(without_secrets)
+}
+
+/// An account as a page may show it: no password, token or secret in it.
+pub fn without_secrets(u: JVal) -> JVal {
+  case u {
+    JObj(pairs) -> JObj(list.filter(pairs, fn(p) { !redact.is_sensitive(p.0) }))
+    _ -> u
+  }
+}
+
+/// From now on this session sees the app as this account does; `stop_impersonating`
+/// ends it, and so does another sign-in. Only in development.
+pub fn impersonate(account: JVal) -> Nil {
+  let own = own_user()
+  session_put(
+    as_key,
+    JObj([
+      #("id", JStr(json.get_str(account, "id", ""))),
+      #("by", JStr(json.get_str(own, "id", ""))),
+    ]),
+  )
+  let _ = authenticate()
+  Nil
+}
+
+pub fn stop_impersonating() -> Nil {
+  session_forget(as_key)
+  let _ = authenticate()
+  Nil
+}
+
+pub fn is_impersonating() -> Bool {
+  let _ = user()
+  ffi.pdict_get(switched_key) != Error(Nil)
+}
+
+/// The id of the account that signed in before switching, `JNull` for a visitor.
+pub fn impersonator_id() -> JVal {
+  case is_impersonating() {
+    True -> json.get(own_user(), "id")
+    False -> JNull
+  }
+}
+
+/// The account that Studio switched this session to: still there, and the visitor still
+/// who asked for it.
+fn switched_to(own: JVal) -> Result(JVal, Nil) {
+  case env.is_production(), session_get(as_key) {
+    False, JObj(_) as switched -> {
+      let id = json.get_str(switched, "id", "")
+      case json.get_str(switched, "by", "") == json.get_str(own, "id", "") {
+        True if id != "" -> find_account(id, "")
+        _ -> Error(Nil)
       }
+    }
+    _, _ -> Error(Nil)
   }
 }
 

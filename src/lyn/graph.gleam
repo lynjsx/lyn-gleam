@@ -294,6 +294,16 @@ pub fn graph(cfg: ProjectConfig) -> JVal {
   ])
 }
 
+/// The components that a file has, and the names of those it uses.
+pub fn parts_of(f: lang.File) -> #(List(String), List(String)) {
+  let comps = list.filter(f.defs, fn(d) { is_component(d.name) })
+  let used =
+    list.flat_map(comps, fn(d) {
+      list.map(walk_block(d.body, empty_seen()).parts, fn(p) { p.1 })
+    })
+  #(list.map(comps, fn(d) { d.name }), list.unique(used))
+}
+
 fn access(write: Bool) -> String {
   case write {
     True -> "write"

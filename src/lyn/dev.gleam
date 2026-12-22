@@ -1,5 +1,7 @@
-//// Dev HMR (JSON source/CSS fingerprint /_lyn/hmr), Request/SQL Profiler & Dev ErrorPage.
+//// While developing: hot reloading (a fingerprint of the source and CSS at /_lyn/hmr), and the page that
+//// shows an error.
 
+import gleam/float
 import gleam/int
 import gleam/list
 import gleam/string
@@ -8,28 +10,11 @@ import lyn/db.{type QueryLog}
 import lyn/ffi
 import lyn/html
 import lyn/http.{type Request, type Response}
-import lyn/json.{type JVal, JArr, JInt, JObj, JStr}
+import lyn/json.{type JVal, JObj, JStr}
 
 pub type HmrState {
   HmrState(root_dir: String, public_dir: String)
 }
-
-pub type ProfileEntry {
-  ProfileEntry(
-    id: String,
-    time: String,
-    method: String,
-    path: String,
-    status: Int,
-    duration_ms: Int,
-    kind: String,
-    handler: String,
-    queries: List(QueryLog),
-    error: String,
-  )
-}
-
-const prof_prefix = "profiler:"
 
 pub fn hmr_new(root_dir: String, public_dir: String) -> HmrState {
   HmrState(root_dir: root_dir, public_dir: public_dir)
@@ -111,82 +96,6 @@ pub fn hmr_response(hmr: HmrState) -> Response {
   |> http.set_header("X-Content-Type-Options", "nosniff")
 }
 
-// --- Request & SQL Profiler ---
-
-pub fn profiler_new() -> String {
-  let id = "prof_" <> crypto.random_hex(6)
-  ffi.kv_put(prof_prefix <> id, [])
-  id
-}
-
-pub fn profiler_record(
-  prof_id: String,
-  req: Request,
-  res: Response,
-  duration_ms: Int,
-  kind: String,
-  handler: String,
-  queries: List(QueryLog),
-  err_msg: String,
-) -> Nil {
-  let cur: List(ProfileEntry) = case ffi.kv_get(prof_prefix <> prof_id) {
-    Ok(v) -> ffi.unsafe_coerce(v)
-    Error(_) -> []
-  }
-  let entry =
-    ProfileEntry(
-      id: crypto.random_hex(6),
-      time: ffi.datetime_iso(),
-      method: req.method,
-      path: req.path,
-      status: res.status,
-      duration_ms: duration_ms,
-      kind: kind,
-      handler: handler,
-      queries: queries,
-      error: err_msg,
-    )
-  ffi.kv_put(prof_prefix <> prof_id, list.take([entry, ..cur], 100))
-}
-
-pub fn profiler_entries(prof_id: String) -> List(ProfileEntry) {
-  case ffi.kv_get(prof_prefix <> prof_id) {
-    Ok(v) -> ffi.unsafe_coerce(v)
-    Error(_) -> []
-  }
-}
-
-pub fn profiler_entries_jval(prof_id: String) -> JVal {
-  JArr(
-    list.map(profiler_entries(prof_id), fn(e) {
-      JObj([
-        #("id", JStr(e.id)),
-        #("time", JStr(e.time)),
-        #("method", JStr(e.method)),
-        #("path", JStr(e.path)),
-        #("status", JInt(e.status)),
-        #("durationMs", JInt(e.duration_ms)),
-        #("kind", JStr(e.kind)),
-        #("handler", JStr(e.handler)),
-        #("queryCount", JInt(list.length(e.queries))),
-        #(
-          "queries",
-          JArr(
-            list.map(e.queries, fn(q) {
-              JObj([#("sql", JStr(q.sql)), #("durationMs", JInt(q.duration_ms))])
-            }),
-          ),
-        ),
-        #("error", JStr(e.error)),
-      ])
-    }),
-  )
-}
-
-pub fn profiler_clear(prof_id: String) -> Nil {
-  ffi.kv_put(prof_prefix <> prof_id, [])
-}
-
 pub fn render_error_page(
   err_msg: String,
   req: Request,
@@ -198,7 +107,7 @@ pub fn render_error_page(
       "<li><code>"
       <> html.escape(q.sql)
       <> "</code> <small>("
-      <> int.to_string(q.duration_ms)
+      <> float.to_string(q.duration_ms)
       <> "ms)</small></li>"
     })
     |> string.concat
