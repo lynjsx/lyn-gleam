@@ -14,4 +14,8 @@ for d in "$ROOT"/build/dev/erlang/*/ebin; do
   fi
 done
 
-exec erl "${PA_ARGS[@]}" -noshell -eval 'lyn_gleam:main(), init:stop(0).' -extra "$@"
+# The editor server counts bytes. Otherwise Erlang decodes what it reads ahead as UTF-8, before the server can ask for bytes
+IO_ARGS=()
+if [ "${1:-}" = "lsp" ]; then IO_ARGS=(-kernel standard_io_encoding latin1); fi
+
+exec erl "${PA_ARGS[@]}" ${IO_ARGS[@]+"${IO_ARGS[@]}"} -noshell -eval 'lyn_gleam:main(), init:stop(0).' -extra "$@"

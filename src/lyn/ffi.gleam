@@ -229,6 +229,33 @@ pub fn read_stdin_bytes(n: Int) -> Result(String, Nil)
 @external(erlang, "lyn_beam_ffi", "write_stdout")
 pub fn write_stdout(s: String) -> Nil
 
+// --- The editor server (`lyngl lsp`) ---
+
+/// Standard input and output as bytes, as the Language Server Protocol counts them.
+@external(erlang, "lyn_lsp_ffi", "stdio_bytes")
+pub fn lsp_stdio_bytes() -> Nil
+
+/// Starts the process that checks open files in the background and writes their
+/// diagnostics: `check` gives the framed message for a file's text, `clear` the one
+/// for a closed file.
+@external(erlang, "lyn_lsp_ffi", "start")
+pub fn lsp_checker_start(
+  check: fn(String, String) -> String,
+  clear: fn(String) -> String,
+  timeout_ms: Int,
+) -> Nil
+
+/// A new text of a file, to check `delay_ms` from now unless another one comes first.
+@external(erlang, "lyn_lsp_ffi", "check")
+pub fn lsp_check(uri: String, text: String, delay_ms: Int) -> Nil
+
+@external(erlang, "lyn_lsp_ffi", "close")
+pub fn lsp_close(uri: String) -> Nil
+
+/// Waits until no file waits for its check, at most `timeout_ms`.
+@external(erlang, "lyn_lsp_ffi", "wait_idle")
+pub fn lsp_wait_idle(timeout_ms: Int) -> Nil
+
 @external(erlang, "lyn_beam_ffi", "write_stderr")
 pub fn write_stderr(s: String) -> Nil
 
