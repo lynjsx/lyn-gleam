@@ -1,6 +1,7 @@
 %% Helpers for tests that need more than one process or a raw socket.
 -module(lyn_test_ffi).
--export([sandbox_command/2, sandbox_environment/1,
+-export([command/4, stop_listening/1,
+         sandbox_command/2, sandbox_environment/1,
          after_all/2, run/3, raw/2, raw_to/3, own_address/0, raw_parts/3, in_parallel/2, crash_in_process/1, silent_connections/2, close_all/1, lsp_in_vm/1,
          fake_stdio/1, stdio_contents/1]).
 
@@ -161,3 +162,72 @@ ended(Port, Out, Until) ->
         os:cmd("kill " ++ integer_to_list(Pid)),
         {124, Out}
     end.
+
+%% `lyngl` with these arguments, in this program: {exit code, what it printed, errors too}. One that goes on (a server, a
+%% worker): when it has printed Until, During gets what it printed; then it is stopped, and the code is -1. -2: it took
+%% longer than Ms.
+command(Args, Until, During, Ms) ->
+    Io = spawn(fun() -> text_io([]) end),
+    Real = whereis(standard_error),
+    true = unregister(standard_error),
+    true = register(standard_error, Io),
+    {Pid, Mon} = spawn_monitor(fun() ->
+        group_leader(Io, self()),
+        exit({code, 'lyn@cli':run(Args)})
+    end),
+    try
+        Code = command_ends(Pid, Mon, Io, Until, During, erlang:monotonic_time(millisecond) + Ms),
+        {Code, printed(Io)}
+    after
+        exit(Pid, kill),
+        unregister(standard_error),
+        register(standard_error, Real),
+        exit(Io, kill)
+    end.
+
+command_ends(Pid, Mon, Io, Until, During, End) ->
+    receive
+        {'DOWN', Mon, process, Pid, {code, Code}} -> Code;
+        {'DOWN', Mon, process, Pid, Why} -> error({the_command_stopped, Why})
+    after 30 ->
+        Text = printed(Io),
+        case Until =/= <<>> andalso binary:match(Text, Until) =/= nomatch of
+            true -> During(Text), -1;
+            false ->
+                case erlang:monotonic_time(millisecond) > End of
+                    true -> -2;
+                    false -> command_ends(Pid, Mon, Io, Until, During, End)
+                end
+        end
+    end.
+
+printed(Io) ->
+    Io ! {contents, self()},
+    receive {contents, Out} -> Out end.
+
+%% As a terminal: text in UTF-8, nothing to read
+text_io(Out) ->
+    receive
+        {contents, From} -> From ! {contents, iolist_to_binary(lists:reverse(Out))}, text_io(Out);
+        {io_request, From, ReplyAs, Req} ->
+            {Reply, Out2} = case Req of
+                {put_chars, unicode, M, F, A} -> {ok, [unicode:characters_to_binary(apply(M, F, A)) | Out]};
+                {put_chars, latin1, M, F, A} -> {ok, [unicode:characters_to_binary(apply(M, F, A), latin1) | Out]};
+                {put_chars, unicode, Chars} -> {ok, [unicode:characters_to_binary(Chars) | Out]};
+                {put_chars, latin1, Chars} -> {ok, [unicode:characters_to_binary(Chars, latin1) | Out]};
+                {setopts, _} -> {ok, Out};
+                getopts -> {[binary, {encoding, unicode}], Out};
+                _ -> {eof, Out}
+            end,
+            From ! {io_reply, ReplyAs, Reply},
+            text_io(Out2)
+    end.
+
+%% Ends the server of this program that listens at Port.
+stop_listening(Port) ->
+    [begin
+        {connected, Owner} = erlang:port_info(P, connected),
+        exit(Owner, kill)
+     end || P <- erlang:ports(), erlang:port_info(P, name) =:= {name, "tcp_inet"},
+            {ok, Port} =:= inet:port(P), {error, enotconn} =:= inet:peername(P)],
+    nil.
