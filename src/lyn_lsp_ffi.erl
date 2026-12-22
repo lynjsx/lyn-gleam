@@ -6,7 +6,7 @@
 %% the newer text gets its own check. It is the only writer of diagnostics, so they come in the order of the texts.
 -module(lyn_lsp_ffi).
 
--export([stdio_bytes/0, start/3, check/3, close/1, wait_idle/1]).
+-export([stdio_bytes/0, read/1, write/1, start/3, check/3, close/1, wait_idle/1]).
 
 -define(NAME, lyn_lsp_checker).
 
@@ -16,12 +16,22 @@ stdio_bytes() ->
     ok = io:setopts(standard_io, [binary, {encoding, latin1}]),
     nil.
 
+%% The next N bytes of a message. (`io:get_chars` asks for characters: each byte became one, so "é" came as "Ã©".)
+read(N) ->
+    case file:read(standard_io, N) of
+        {ok, Bytes} -> {ok, iolist_to_binary(Bytes)};
+        _ -> {error, nil}
+    end.
+
 %% Check: fun(Uri, Text) -> the framed message that publishes the file's diagnostics. Clear: fun(Uri) -> the one that
 %% publishes none. TimeoutMs: how long one check may take.
 start(Check, Clear, TimeoutMs) ->
     case whereis(?NAME) of
         undefined -> ok;
-        Old -> exit(Old, kill)
+        Old ->
+            % (its name is free at once: it may not be gone yet)
+            try unregister(?NAME) catch error:badarg -> ok end,
+            exit(Old, kill)
     end,
     Pid = spawn(fun() ->
         loop(#{check => Check, clear => Clear, timeout => TimeoutMs, docs => #{}, queue => [], running => none})
@@ -125,8 +135,11 @@ start_next(St) ->
 busy(#{running := Running, queue := Queue, docs := Docs}) ->
     Running =/= none orelse Queue =/= [] orelse lists:any(fun({_, _, T}) -> T =/= none end, maps:values(Docs)).
 
+%% A message as the bytes it is. (`io:put_chars` would take them for characters to write in latin1: "é" became one byte,
+%% so the message was shorter than it said, and "—" became the text \x{2014}.)
 write(Frame) ->
-    io:put_chars(standard_io, Frame).
+    _ = file:write(standard_io, Frame),
+    nil.
 
 cancel(none) -> ok;
 cancel(Timer) -> erlang:cancel_timer(Timer), ok.

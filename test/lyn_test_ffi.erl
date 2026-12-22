@@ -1,6 +1,7 @@
 %% Helpers for tests that need more than one process or a raw socket.
 -module(lyn_test_ffi).
--export([raw/2, raw_parts/3, in_parallel/2, crash_in_process/1, silent_connections/2, close_all/1]).
+-export([raw/2, raw_parts/3, in_parallel/2, crash_in_process/1, silent_connections/2, close_all/1, lsp_in_vm/1,
+         fake_stdio/1, stdio_contents/1]).
 
 %% Sends bytes, returns everything that comes back until the server closes.
 raw(Port, Bytes) -> raw_parts(Port, [Bytes], 0).
@@ -39,3 +40,74 @@ silent_connections(Port, N) ->
      || _ <- lists:seq(1, N)].
 
 close_all(Socks) -> lists:foreach(fun gen_tcp:close/1, Socks), nil.
+
+%% Runs `lyngl lsp` in this VM (so that the tests' coverage counts it), with Input as its standard input. Returns its exit
+%% code and the bytes it wrote.
+lsp_in_vm(Input) ->
+    Io = fake_stdio(Input),
+    Me = self(),
+    Ref = make_ref(),
+    {Pid, Mon} = spawn_monitor(fun() ->
+        group_leader(Io, self()),
+        Me ! {Ref, 'lyn@cli':run([<<"lsp">>])}
+    end),
+    Code = receive {Ref, C} -> C after 60000 -> exit(Pid, kill), -1 end,
+    receive {'DOWN', Mon, process, Pid, _} -> ok end,
+    case whereis(lyn_lsp_checker) of
+        undefined -> ok;
+        Checker -> exit(Checker, kill)
+    end,
+    {Code, stdio_contents(Io)}.
+
+%% A standard input and output as `bin/lyngl lsp` has them (bytes, latin1): it reads Input and keeps what is written.
+fake_stdio(Input) ->
+    spawn(fun() -> io_server(Input, []) end).
+
+%% What was written to a fake_stdio (and stops it).
+stdio_contents(Io) ->
+    Ref = monitor(process, Io),
+    Io ! {contents, self()},
+    receive
+        {contents, Out} -> demonitor(Ref, [flush]), Out;
+        {'DOWN', Ref, process, _, _} -> <<>>
+    end.
+
+io_server(In, Out) ->
+    receive
+        {io_request, From, ReplyAs, Req} ->
+            {Reply, In2, Out2} = io_req(Req, In, Out),
+            From ! {io_reply, ReplyAs, Reply},
+            io_server(In2, Out2);
+        {contents, From} ->
+            From ! {contents, iolist_to_binary(lists:reverse(Out))}
+    end.
+
+io_req({setopts, _}, In, Out) -> {ok, In, Out};
+io_req(getopts, In, Out) -> {[binary, {encoding, latin1}], In, Out};
+io_req({get_line, _, _}, <<>>, Out) -> {eof, <<>>, Out};
+io_req({get_line, _, _}, In, Out) ->
+    case binary:match(In, <<"\n">>) of
+        {P, 1} -> <<Line:(P + 1)/binary, Rest/binary>> = In, {Line, Rest, Out};
+        nomatch -> {In, <<>>, Out}
+    end;
+io_req({get_chars, _, _, _}, <<>>, Out) -> {eof, <<>>, Out};
+io_req({get_chars, Enc, _, N}, In, Out) ->
+    {Bytes, Rest} = case In of
+        <<B:N/binary, R/binary>> -> {B, R};
+        _ -> {In, <<>>}
+    end,
+    %% (as a latin1 device does: asked for characters, it gives one for each byte)
+    case Enc of
+        latin1 -> {Bytes, Rest, Out};
+        unicode -> {unicode:characters_to_binary(Bytes, latin1, unicode), Rest, Out}
+    end;
+io_req({put_chars, latin1, Chars}, In, Out) -> {ok, In, [iolist_to_binary(Chars) | Out]};
+io_req({put_chars, unicode, Chars}, In, Out) ->
+    %% (as a latin1 device does: one byte for a character under 256, and \x{...} for the others)
+    Bytes = << <<(if C < 256 -> <<C>>; true -> iolist_to_binary(io_lib:format("\\x{~.16B}", [C])) end)/binary>>
+               || C <- unicode:characters_to_list(Chars) >>,
+    {ok, In, [Bytes | Out]};
+io_req({put_chars, Enc, M, F, A}, In, Out) -> io_req({put_chars, Enc, apply(M, F, A)}, In, Out);
+io_req({requests, Reqs}, In, Out) ->
+    lists:foldl(fun(R, {_, I, O}) -> io_req(R, I, O) end, {ok, In, Out}, Reqs);
+io_req(_, In, Out) -> {{error, enotsup}, In, Out}.

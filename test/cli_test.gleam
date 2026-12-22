@@ -228,3 +228,150 @@ pub fn the_editor_server_stays_up_and_reports_each_text_test() {
   let assert [#(7, _)] = lsp_last(frames, plus)
   ffi.rm_rf(dir)
 }
+
+@external(erlang, "lyn_test_ffi", "lsp_in_vm")
+fn lsp_in_vm(input: String) -> #(Int, String)
+
+fn lsp_request(id: Int, method: String, params: json.JVal) -> String {
+  let text =
+    json.encode(
+      JObj([
+        #("jsonrpc", JStr("2.0")),
+        #("id", JInt(id)),
+        #("method", JStr(method)),
+        #("params", params),
+      ]),
+    )
+  "Content-Length: "
+  <> int.to_string(ffi.bin_size(ffi.bin_from_utf8(text)))
+  <> "\r\n\r\n"
+  <> text
+}
+
+fn lsp_change(uri: String, changes: List(String)) -> String {
+  lsp_message(
+    "textDocument/didChange",
+    JObj([
+      #("textDocument", JObj([#("uri", JStr(uri))])),
+      #(
+        "contentChanges",
+        JArr(list.map(changes, fn(t) { JObj([#("text", JStr(t))]) })),
+      ),
+    ]),
+  )
+}
+
+fn lsp_doc(
+  method: String,
+  uri: String,
+  extra: List(#(String, json.JVal)),
+) -> String {
+  lsp_message(
+    method,
+    JObj([#("textDocument", JObj([#("uri", JStr(uri))])), ..extra]),
+  )
+}
+
+/// The same server as `bin/lyngl lsp`, in this program (so that coverage counts it).
+pub fn the_editor_server_in_this_program_test() {
+  let dir = "/tmp/lyn-gleam-lsp-vm-" <> crypto.random_hex(4)
+  cli.run(["new", dir]) |> should.equal(0)
+  let page = fn(name, component, text) {
+    let path = dir <> "/ui/pages/" <> name <> ".lyngl"
+    let text = string.replace(text, "Home()", component <> "()")
+    let assert Ok(_) = ffi.write_file_utf8(path, text)
+    #("file://" <> path, text)
+  }
+  let #(clean, clean_text) = page("index", "Home", lsp_page)
+  // a name with "é" in a message, a page with CRLF line ends, a big page, a page that is saved
+  let #(accent, accent_text) = page("accent", "Accent", lsp_page)
+  let #(crlf, crlf_text) =
+    page("crlf", "Crlf", string.replace(lsp_page, "\n", "\r\n"))
+  let filler =
+    list.repeat("  let x = 1\n", 3000)
+    |> string.concat
+  let #(big, big_text) =
+    page(
+      "big",
+      "Big",
+      string.replace(lsp_page, "  let total", filler <> "  let total"),
+    )
+  let #(saved, saved_text) = page("saved", "Saved", lsp_page)
+  let outside =
+    "file:///tmp/lyn-gleam-no-app-" <> crypto.random_hex(4) <> "/x.lyngl"
+  let input =
+    string.concat([
+      // (a header the server doesn't need, in any case)
+      "content-type: application/vscode-jsonrpc; charset=utf-8\r\n",
+      lsp_request(1, "initialize", JObj([])),
+      // (not JSON: skipped)
+      "Content-Length: 5\r\n\r\n{nope",
+      lsp_message("initialized", JObj([])),
+      // (a page with a problem, closed later)
+      lsp_open(clean, string.replace(clean_text, "count + 1", "nosuchvar + 1")),
+      // (only in the editor: a file of the app that doesn't parse hides the other files' errors)
+      lsp_open(accent, string.replace(accent_text, "{total}", "{café}")),
+      lsp_open(crlf, string.replace(crlf_text, "count + 1", "nosuchvar + 1")),
+      lsp_open(big, string.replace(big_text, "count + 1", "nosuchvar + 1")),
+      lsp_open(outside, string.replace(lsp_page, "count + 1", "nosuchvar + 1")),
+      // (no change in it: nothing to check)
+      lsp_change(clean, []),
+      lsp_change(clean, [
+        string.replace(clean_text, "count + 1", "other + 1"),
+        string.replace(clean_text, "count + 1", "nosuchvar + 1"),
+      ]),
+      // (a file that isn't saved yet)
+      lsp_open("untitled:Untitled-1", "pub fn X() {\n  return <p>{x}</p>\n}\n"),
+      lsp_open(saved, saved_text),
+      lsp_doc("textDocument/didSave", saved, [
+        #(
+          "text",
+          JStr(string.replace(saved_text, "count + 1", "nosuchvar + 1")),
+        ),
+      ]),
+      // (without its text: nothing to check)
+      lsp_doc("textDocument/didSave", saved, []),
+      lsp_doc("textDocument/didClose", clean, []),
+      lsp_request(
+        2,
+        "textDocument/completion",
+        JObj([#("textDocument", JObj([#("uri", JStr(clean))]))]),
+      ),
+      lsp_request(3, "shutdown", JObj([])),
+    ])
+  let #(code, out) = lsp_in_vm(input)
+  code |> should.equal(0)
+  let frames = lsp_frames(out)
+  frames
+  |> list.filter(fn(f) { json.get_int(f, "id", 0) > 0 })
+  |> list.map(fn(f) { json.get_int(f, "id", 0) })
+  |> should.equal([1, 2, 3])
+  // every message is whole: as many bytes as it says
+  list.length(frames)
+  |> should.equal(list.length(string.split(out, "Content-Length: ")) - 1)
+  // closed: nothing shown
+  lsp_last(frames, clean) |> should.equal([])
+  let assert [#(11, accent_message)] = lsp_last(frames, accent)
+  // (what the editor sent, read as it is)
+  accent_message |> should.equal("Expected `}`, found `é`")
+  lsp_last(frames, crlf) |> should.equal([#(7, "`nosuchvar` isn't defined")])
+  lsp_last(frames, big) |> should.equal([#(3007, "`nosuchvar` isn't defined")])
+  let assert [#(7, _)] = lsp_last(frames, outside)
+  lsp_last(frames, saved) |> should.equal([#(7, "`nosuchvar` isn't defined")])
+  let assert [_] = lsp_last(frames, "untitled:Untitled-1")
+  ffi.rm_rf(dir)
+}
+
+pub fn the_editor_server_stops_at_the_end_of_its_input_test() {
+  // (in the middle of a message)
+  lsp_in_vm("Content-Length: 10\r\n\r\n") |> should.equal(#(0, ""))
+}
+
+pub fn the_editor_server_stops_when_the_editor_says_exit_test() {
+  let #(code, out) =
+    lsp_in_vm(
+      lsp_message("exit", JObj([])) <> lsp_request(1, "initialize", JObj([])),
+    )
+  code |> should.equal(0)
+  out |> should.equal("")
+}
