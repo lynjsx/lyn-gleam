@@ -154,7 +154,10 @@ pub fn begin_request() -> Nil {
 
 /// Without any roles configured, nobody has a permission.
 pub fn allowed_for(required: String, u: JVal) -> Bool {
-  list.any(effective_permissions_for(u), fn(g) { matches_perm(g, required) })
+  let granted = effective_permissions_for(u)
+  list.any(rbac.split_keys(required), fn(r) {
+    list.any(granted, matches_perm(_, r))
+  })
 }
 
 pub fn allowed(required: String) -> Bool {

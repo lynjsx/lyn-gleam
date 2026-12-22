@@ -1,0 +1,32 @@
+module ui/components
+
+/// The pages around this one, as numbers.
+fn pg_around(now, pages) {
+  let first = Math.max(1, now - 2)
+  let last = Math.min(pages, now + 2)
+  return [now - 2, now - 1, now, now + 1, now + 2].filter(n => n >= first && n <= last)
+}
+
+/// Links to the pages of a list that the server gives in parts:
+/// <Pagination page={page} pages={12} total={230} perPage={20} link="/posts?page=" />
+pub fn Pagination(page: Int, pages: Int, total: Int, perPage: Int = 20, link: String = "?page=") {
+  let now = Math.max(1, Math.min(pages, page))
+  let near = pg_around(now, Math.max(1, pages))
+  let first = near[0]
+  let last = near[near.length - 1]
+
+  return (
+    <nav class="ui-bar" aria-label="Pages">
+      <span class="ui-empty">{total === 0 ? 0 : (now - 1) * perPage + 1}–{Math.min(total, now * perPage)} of {total}</span>
+      {now > 1 ? <a class="ui-button" href={link + (now - 1)}>Back</a> : <span class="ui-empty">Back</span>}
+      {first > 1 ? <a class="ui-button" href={link + 1}>1</a> : null}
+      {first > 2 ? <span class="ui-empty">…</span> : null}
+      {near.map(n => n === now
+        ? <strong key={n} class="ui-badge" aria-current="page">{n}</strong>
+        : <a key={n} class="ui-button" href={link + n}>{n}</a>)}
+      {last < pages - 1 ? <span class="ui-empty">…</span> : null}
+      {last < pages ? <a class="ui-button" href={link + pages}>{pages}</a> : null}
+      {now < pages ? <a class="ui-button" href={link + (now + 1)}>Next</a> : <span class="ui-empty">Next</span>}
+    </nav>
+  )
+}

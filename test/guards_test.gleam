@@ -334,6 +334,8 @@ pub fn the_account_of_the_settings_test() {
   app.boot(aid) |> should.equal(Ok(Nil))
   admin.reset()
   auth.reset()
+  // (sign-ins of other tests count for the limit too)
+  middleware.rate_limit_reset()
   app.enable_admin(aid, "Settings")
   admin.group("G", "", 1, "")
   admin.register(

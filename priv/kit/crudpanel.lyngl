@@ -1,0 +1,84 @@
+module ui/components
+
+fn cp_text(row, key) {
+  return String(row[key] ?? "")
+}
+
+/// Rows with a form to add and change them, kept in the page: for trying something out.
+/// `lyngl make:crud` makes a page that keeps them in the database.
+/// <CrudPanel title="Teas" columns={[{ key: "name", label: "Name", required: true }]} rows={[{ id: 1, name: "Assam" }]} />
+pub fn CrudPanel(title: String, columns: List, rows: List = [], perPage: Int = 10) {
+  let items = state(rows)
+  let next = state(rows.reduce((n, r) => Math.max(n, Number(r.id) || 0), 0) + 1)
+  let search = state("")
+  let page = state(1)
+  let draft = state(null)
+  let error = state("")
+
+  let q = search.trim().toLowerCase()
+  let found = items.filter(r => columns.some(c => cp_text(r, c.key).toLowerCase().includes(q)))
+  let pages = Math.max(1, Math.ceil(found.length / Math.max(1, perPage)))
+  let now = Math.min(page, pages)
+
+  fn save(e) {
+    e.preventDefault();
+    const missing = columns.find(c => c.required && cp_text(draft, c.key).trim() === "");
+    if (missing) {
+      error = missing.label + " is required";
+      return;
+    }
+    if (draft.id === undefined) {
+      items = [...items, { ...draft, id: next }];
+      next = next + 1;
+    } else {
+      items = items.map(r => r.id === draft.id ? draft : r);
+    }
+    draft = null;
+    error = "";
+  }
+
+  return (
+    <div class="ui-card">
+      <div class="ui-bar">
+        <strong>{title}</strong>
+        <input class="ui-input" type="search" placeholder="Search" aria-label="Search" value={search} onInput={e => { search = e.target.value; page = 1; }} />
+        <button type="button" class="ui-button" onClick={() => { draft = {}; error = ""; }}>New</button>
+      </div>
+      {draft === null ? null : (
+        <form class="ui-bar" onSubmit={save}>
+          {error === "" ? null : <p class="ui-bad" role="alert">{error}</p>}
+          {columns.map(c => (
+            <label key={c.key}>{c.label} <input class="ui-input" name={c.key} value={cp_text(draft, c.key)} onInput={e => draft = Object.fromEntries([...Object.entries(draft), [c.key, e.target.value]])} /></label>
+          ))}
+          <button type="submit" class="ui-button">Save</button>
+          <button type="button" class="ui-button" onClick={() => { draft = null; error = ""; }}>Cancel</button>
+        </form>
+      )}
+      <div class="ui-table">
+        <table>
+          <thead>
+            <tr>{columns.map(c => <th key={c.key}>{c.label}</th>)}<th></th></tr>
+          </thead>
+          <tbody>
+            {found.slice((now - 1) * perPage, now * perPage).map(r => (
+              <tr key={r.id}>
+                {columns.map(c => <td key={c.key}>{cp_text(r, c.key)}</td>)}
+                <td>
+                  <button type="button" class="ui-button" onClick={() => { draft = r; error = ""; }}>Edit</button>
+                  <button type="button" class="ui-button ui-bad" onClick={() => items = items.filter(x => x.id !== r.id)}>Delete</button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {found.length === 0 ? <p class="ui-empty">Nothing here</p> : null}
+      <div class="ui-bar">
+        <span class="ui-empty">{found.length} in all</span>
+        <button type="button" class="ui-button" disabled={now <= 1} onClick={() => page = now - 1}>Back</button>
+        <span>{now} / {pages}</span>
+        <button type="button" class="ui-button" disabled={now >= pages} onClick={() => page = now + 1}>Next</button>
+      </div>
+    </div>
+  )
+}

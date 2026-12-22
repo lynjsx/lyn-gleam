@@ -55,15 +55,29 @@ pub fn catalog() -> List(KitPart) {
     ]),
     KitPart("Card", "card", "Layout", "A box with a title", ["box", "panel"]),
     KitPart(
+      "CrudPanel",
+      "crudpanel",
+      "CRUD",
+      "Rows with a form to add and change them, kept in the page",
+      ["crud", "table", "form", "admin"],
+    ),
+    KitPart(
       "DataTable",
       "datatable",
       "Data",
-      "Rows that can be searched and sorted",
-      ["table", "list", "sort", "search"],
+      "Rows that can be searched, sorted, selected and paged",
+      ["table", "list", "sort", "search", "pagination"],
     ),
     KitPart("Modal", "modal", "Overlay", "A dialog over the page", [
       "dialog", "overlay",
     ]),
+    KitPart(
+      "Pagination",
+      "pagination",
+      "Navigation",
+      "Links to the pages of a list",
+      ["pagination", "navigation", "ssr", "spa"],
+    ),
     KitPart("Progress", "progress", "Display", "A bar for a job or an upload", [
       "bar", "job", "upload",
     ]),
@@ -72,6 +86,13 @@ pub fn catalog() -> List(KitPart) {
       "message",
       "context",
     ]),
+    KitPart(
+      "VirtualList",
+      "virtuallist",
+      "Data",
+      "Ten thousand rows and more: only those in view are in the page",
+      ["virtual", "list", "performance", "scroll"],
+    ),
   ]
 }
 
@@ -111,7 +132,8 @@ pub fn is_installed(cfg: ProjectConfig, name: String) -> Bool {
   }
 }
 
-/// Copies a component of the kit into the project. Gives its file.
+/// Copies a component of the kit into the project, with the kit's stylesheet if the public
+/// folder has none yet. Gives the component's file.
 pub fn add(
   name: String,
   cfg: ProjectConfig,
@@ -129,13 +151,25 @@ pub fn add(
       use source <- result.try(ffi.read_file_utf8(
         ffi.priv_dir() <> "/kit/" <> part.file <> ".lyngl",
       ))
-      write_component(part.file, source, cfg, overwrite)
+      use path <- result.map(write_component(part.file, source, cfg, overwrite))
+      let _ = {
+        use css <- result.try(ffi.read_file_utf8(
+          ffi.priv_dir() <> "/kit/ui.css",
+        ))
+        ffi.write_new_file(stylesheet(cfg), css)
+      }
+      path
     }
   }
 }
 
+/// Where the kit's stylesheet goes: `/ui.css` in the browser.
+pub fn stylesheet(cfg: ProjectConfig) -> String {
+  config.resolve(cfg.root_dir, cfg.public_dir) <> "/ui.css"
+}
+
 /// A file of the project as a bundle. `given` holds what the user typed: name, version,
-/// author, description.
+/// author, description, tags (separated by commas).
 pub fn export(
   file: String,
   given: List(#(String, String)),
@@ -173,7 +207,13 @@ pub fn export(
             ),
             #("author", JStr(or("author", ""))),
             #("license", JStr("MIT")),
-            #("tags", dev_json.strings(["lyn-ui"])),
+            #(
+              "tags",
+              string.split(or("tags", "lyn-ui"), ",")
+                |> list.map(string.trim)
+                |> list.filter(fn(tag) { tag != "" })
+                |> dev_json.strings,
+            ),
             #("components", dev_json.strings(names)),
             #("source", JStr(source)),
           ],

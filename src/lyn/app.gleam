@@ -285,6 +285,11 @@ pub fn configure_admin(app_id: String, cfg: AdminConfig) -> Nil {
   save(AppState(..st, admin_enabled: True, admin_cfg: cfg, studio_cfg: sc))
 }
 
+/// Where the Admin Console is.
+pub fn admin_prefix(app_id: String) -> String {
+  load(app_id).admin_cfg.prefix
+}
+
 pub fn use_middleware(app_id: String, mw: Middleware) -> Nil {
   let st = load(app_id)
   let all = list.append(st.middlewares, [mw])

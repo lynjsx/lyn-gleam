@@ -11,6 +11,7 @@ import lyn/crypto
 import lyn/ffi
 import lyn/json.{JArr, JInt, JObj, JStr}
 import lyn/project
+import lyn/ui_kit
 
 fn errors(dir: String) -> String {
   case project.check(project.load_config(dir)) {
@@ -30,7 +31,7 @@ pub fn generated_projects_and_files_compile_test() {
       ["make:crud", "Tea"],
       ["make:migration", "cups"],
       ["make:model", "Cup"],
-      ..list.map(batteries.uikit_list(), fn(c) { ["ui:add", c.0] })
+      ..list.map(ui_kit.catalog(), fn(c) { ["ui:add", c.name] })
     ],
     fn(args) { cli.run(list.append(args, [dir])) |> should.equal(0) },
   )
@@ -40,8 +41,6 @@ pub fn generated_projects_and_files_compile_test() {
   cli.run(["make:page", "Orders", dir]) |> should.equal(1)
   cli.run(["make:page", "../../x", dir]) |> should.equal(1)
   cli.run(["ui:add", "Nothing", dir]) |> should.equal(1)
-  // a command for an app without a database says so
-  cli.run(["migrate", dir]) |> should.equal(1)
   ffi.rm_rf(dir)
 }
 

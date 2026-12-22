@@ -1,42 +1,81 @@
 module ui/components
 
-/// Rows that can be searched and sorted:
-/// <DataTable rows={orders} columns={[{ key: "name", label: "Name" }]} />
-pub fn DataTable(rows: List, columns: List, empty: String = "Nothing here") {
+fn dt_text(row, key) {
+  return String(row[key] ?? "")
+}
+
+/// Numbers by their value, everything else as text.
+fn dt_order(a, b) {
+  if a != "" && b != "" && !isNaN(a) && !isNaN(b) {
+    return Number(a) - Number(b)
+  }
+  let x = a.toLowerCase()
+  let y = b.toLowerCase()
+  return x < y ? -1 : (x > y ? 1 : 0)
+}
+
+/// Rows that can be searched, sorted, selected and paged:
+/// <DataTable rows={orders} columns={[{ key: "name", label: "Name" }]} perPage={25} />
+pub fn DataTable(rows: List, columns: List, perPage: Int = 15, title: String = "", empty: String = "Nothing here") {
   let search = state("")
   let by = state("")
   let down = state(false)
+  let page = state(1)
+  let size = state(perPage)
+  let selected = state([])
 
-  fn shown() {
-    const q = search.trim().toLowerCase();
-    const found = rows.filter(r => columns.some(c => String(r[c.key] ?? "").toLowerCase().includes(q)));
-    if (by === "") return found;
-    return [...found].sort((a, b) => (a[by] < b[by] ? -1 : a[by] > b[by] ? 1 : 0) * (down ? -1 : 1));
-  }
+  let q = search.trim().toLowerCase()
+  let found = rows.filter(r => columns.some(c => dt_text(r, c.key).toLowerCase().includes(q)))
+  let sorted = by === "" ? found : [...found].sort((a, b) => dt_order(dt_text(a, by), dt_text(b, by)) * (down ? -1 : 1))
+  let pages = Math.max(1, Math.ceil(found.length / Math.max(1, size)))
+  let now = Math.min(page, pages)
+  let from = (now - 1) * size
 
   fn sort(key) {
     down = by === key ? !down : false;
     by = key;
+    page = 1;
+  }
+
+  fn pick(id) {
+    selected = selected.includes(id) ? selected.filter(x => x !== id) : [...selected, id];
   }
 
   return (
     <div class="ui-table">
-      <input class="ui-input" type="search" placeholder="Search" value={search} onInput={e => search = e.target.value} />
+      <div class="ui-bar">
+        {title === "" ? null : <strong>{title}</strong>}
+        {selected.length > 0 ? <span class="ui-badge ui-good">{selected.length} selected</span> : null}
+        <input class="ui-input" type="search" placeholder="Search" aria-label="Search" value={search} onInput={e => { search = e.target.value; page = 1; }} />
+        <select class="ui-input" aria-label="Rows on a page" value={String(size)} onChange={e => { size = Number(e.target.value); page = 1; }}>
+          {[10, 15, 25, 50, perPage].filter((n, i, all) => all.indexOf(n) === i).map(n => <option key={n} value={String(n)}>{n} / page</option>)}
+        </select>
+      </div>
       <table>
         <thead>
           <tr>
+            <th></th>
             {columns.map(c => (
               <th key={c.key}><button type="button" class="ui-button" onClick={() => sort(c.key)}>{c.label}{by === c.key ? (down ? " ↓" : " ↑") : ""}</button></th>
             ))}
           </tr>
         </thead>
         <tbody>
-          {shown().map((r, i) => (
-            <tr key={i}>{columns.map(c => <td key={c.key}>{String(r[c.key] ?? "")}</td>)}</tr>
+          {sorted.slice(from, from + size).map((r, i) => (
+            <tr key={r.id ?? from + i}>
+              <td><input type="checkbox" aria-label="Select this row" checked={selected.includes(r.id ?? from + i)} onChange={() => pick(r.id ?? from + i)} /></td>
+              {columns.map(c => <td key={c.key}>{dt_text(r, c.key)}</td>)}
+            </tr>
           ))}
         </tbody>
       </table>
-      {shown().length === 0 ? <p class="ui-empty">{empty}</p> : null}
+      {found.length === 0 ? <p class="ui-empty">{empty}</p> : null}
+      <div class="ui-bar">
+        <span class="ui-empty">{found.length === 0 ? 0 : from + 1}–{Math.min(found.length, from + size)} of {found.length}</span>
+        <button type="button" class="ui-button" disabled={now <= 1} onClick={() => page = now - 1}>Back</button>
+        <span>Page {now} of {pages}</span>
+        <button type="button" class="ui-button" disabled={now >= pages} onClick={() => page = now + 1}>Next</button>
+      </div>
     </div>
   )
 }

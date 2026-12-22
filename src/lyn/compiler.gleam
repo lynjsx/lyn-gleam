@@ -2575,7 +2575,7 @@ fn shared_code(
 fn helper_js(name: String) -> String {
   case name {
     "allowed" ->
-      "const _allowed=(k)=>{const m=document.querySelector('meta[name=\"lyn-permissions\"]');if(!m)return false;try{const l=JSON.parse(m.getAttribute('content')||'[]');const p=String(k).split('.');return l.indexOf('*')>=0||l.indexOf(String(k))>=0||p.some((_,i)=>i>0&&l.indexOf(p.slice(0,i).join('.')+'.*')>=0);}catch(_){return false;}};\n"
+      "const _allowed=(k)=>{const m=document.querySelector('meta[name=\"lyn-permissions\"]');if(!m)return false;try{const n=(s)=>String(s).trim().toLowerCase();const l=JSON.parse(m.getAttribute('content')||'[]').map(n);return String(k).split(/[|,]/).map(n).some(r=>r!==''&&l.some(g=>g==='*'||g===r||(/[.:]\\*$/.test(g)&&r.startsWith(g.slice(0,-1)))));}catch(_){return false;}};\n"
     "fmt" ->
       "const _fmt=(n)=>(Number(n)||0).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});\n"
     "fmtMoney" ->

@@ -1167,7 +1167,7 @@ fn run_job(job: JVal, lease: String) -> Nil {
           ffi.write_stderr(
             "[lyn] Job " <> name <> " stopped: " <> crash <> "\n",
           )
-          Error(#("The job stopped with an error", True))
+          Error(#("The job stopped with an error" <> trace_mark <> crash, True))
         }
       }
     }
@@ -1190,14 +1190,15 @@ fn run_job(job: JVal, lease: String) -> Nil {
           progress(jid, 100, message, "completed", res)
         }
       }
-    Error(#(why, again)) ->
+    Error(#(whole, again)) -> {
+      let why = split_error(whole).0
       case again && attempts < max_attempts {
         True -> {
           let wait = 5 * int.bitwise_shift_left(1, attempts)
           case
             finish("status = 'pending', available_at = ?, last_error = ?", [
               JInt(ffi.now_sec() + wait),
-              JStr(why),
+              JStr(whole),
             ])
           {
             False -> Nil
@@ -1212,12 +1213,27 @@ fn run_job(job: JVal, lease: String) -> Nil {
           }
         }
         False ->
-          case finish("status = 'failed', last_error = ?", [JStr(why)]) {
+          case finish("status = 'failed', last_error = ?", [JStr(whole)]) {
             False -> Nil
             True -> progress(jid, 100, "Failed: " <> why, "failed", JNull)
           }
       }
+    }
   }
+}
+
+/// What a job that crashed keeps in `last_error` behind the message: where it was.
+const trace_mark = "\n\nTrace: "
+
+fn split_error(text: String) -> #(String, JVal) {
+  case string.split_once(text, trace_mark) {
+    Ok(#(message, trace)) -> #(message, JStr(trace))
+    Error(_) -> #(text, JNull)
+  }
+}
+
+fn error_told(job: JVal) -> JVal {
+  told(JStr(split_error(json.get_str(job, "last_error", "")).0))
 }
 
 /// Works until the program is stopped.
@@ -1346,7 +1362,7 @@ pub fn queue_jobs(limit: Int) -> Result(List(JVal), String) {
     #("reservedAt", at("reserved_at")),
     #("reservedBy", told(at("reserved_by"))),
     #("uniqueKey", told(at("unique_key"))),
-    #("lastError", told(at("last_error"))),
+    #("lastError", error_told(job)),
     #("createdAt", at("created_at")),
   ])
 }
@@ -1361,6 +1377,7 @@ pub fn queue_failed_jobs(limit: Int) -> Result(List(JVal), String) {
   )
   use job <- list.map(rows)
   let at = json.get(job, _)
+  let #(message, trace) = split_error(json.get_str(job, "last_error", ""))
   JObj([
     #("id", at("id")),
     #("queue", at("queue")),
@@ -1369,8 +1386,8 @@ pub fn queue_failed_jobs(limit: Int) -> Result(List(JVal), String) {
     #("attempts", at("attempts")),
     // (a job of this port fails with a text)
     #("exception_class", JStr("Error")),
-    #("error_message", JStr(json.get_str(job, "last_error", ""))),
-    #("trace", JNull),
+    #("error_message", JStr(message)),
+    #("trace", trace),
     #("failed_at", at("failed_at")),
   ])
 }
@@ -1397,7 +1414,7 @@ pub fn queue_progress_list(limit: Int) -> Result(List(JVal), String) {
       text -> kept(text)
     }),
     #("error", case at("status") {
-      JStr("failed") -> told(at("last_error"))
+      JStr("failed") -> error_told(p)
       _ -> JNull
     }),
     #("updatedAt", at("updated_at")),
@@ -2266,36 +2283,10 @@ pub fn mesh_verify_request(
 }
 
 // ============================================================================
-// 8. UI Kit Generators & LSP 3.17 Protocol Handler
+// 8. LSP 3.17 Protocol Handler
 // ============================================================================
 
 pub const version = "0.2.0"
-
-/// Components to copy into a project with `lyngl ui:add`: #(name, what it is, group).
-pub fn uikit_list() -> List(#(String, String, String)) {
-  [
-    #("Badge", "A small label in one of four tones", "Display"),
-    #("Card", "A box with a title", "Layout"),
-    #("DataTable", "Rows that can be searched and sorted", "Data"),
-    #("Modal", "A dialog over the page", "Overlay"),
-    #("Progress", "A bar for a job or an upload", "Display"),
-    #("Toast", "A note that any component can show", "Feedback"),
-  ]
-}
-
-pub fn uikit_source(name: String) -> Result(String, Nil) {
-  let slug = string.lowercase(name)
-  case list.any(uikit_list(), fn(c) { string.lowercase(c.0) == slug }) {
-    False -> Error(Nil)
-    True ->
-      ffi.read_file_utf8(ffi.priv_dir() <> "/kit/" <> slug <> ".lyngl")
-      |> result.replace_error(Nil)
-  }
-}
-
-pub fn uikit_css() -> Result(String, String) {
-  ffi.read_file_utf8(ffi.priv_dir() <> "/kit/ui.css")
-}
 
 /// The message that publishes the problems of the file at `uri` with the text `text`
 /// (no problems: none, which clears those shown before).

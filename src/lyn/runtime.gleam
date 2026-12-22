@@ -790,13 +790,12 @@ pub fn document(
         "<meta name=\"csrf-token\" content=\"" <> html.escape(csrf) <> "\">",
       ])
   }
-  let base_heads = case permissions.is_active() {
+  // (roles that were made in the Admin Console count without any in the code)
+  let granted = permissions.effective_permissions()
+  let base_heads = case permissions.is_active() || granted != [] {
     False -> base_heads
     True -> {
-      let p_json =
-        json.encode(
-          JArr(list.map(permissions.effective_permissions(), fn(p) { JStr(p) })),
-        )
+      let p_json = json.encode(JArr(list.map(granted, JStr)))
       list.append(base_heads, [
         "<meta name=\"lyn-permissions\" content=\""
         <> html.escape(p_json)
