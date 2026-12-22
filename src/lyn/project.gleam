@@ -7,6 +7,7 @@ import gleam/int
 import gleam/list
 import gleam/result
 import gleam/string
+import lyn/admin_item
 import lyn/auth
 import lyn/compiler.{type CompiledFile}
 import lyn/config
@@ -419,6 +420,10 @@ pub fn refresh(
           let tbl3 =
             RouteTable(..tbl2, root_layout: root_layout, not_found: not_found)
           ffi.kv_put(facts_prefix <> cfg.root_dir, facts_of(compiled_list))
+          admin_item.set_functions(
+            cfg.root_dir,
+            compiler.admin_functions(compiled_list),
+          )
           rpc.set_exposed(
             cfg.root_dir,
             compiler.called_functions(compiled_list),

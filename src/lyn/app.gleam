@@ -23,6 +23,7 @@ import lyn/http.{type Request, type Response}
 import lyn/json.{type JVal, JBool, JObj, JStr}
 import lyn/lang.{type CompileError}
 import lyn/middleware.{type Middleware}
+import lyn/permissions
 import lyn/profiler
 import lyn/project.{type ProjectConfig}
 import lyn/routing.{type RouteTable}
@@ -267,7 +268,7 @@ pub fn enable_admin(app_id: String, title: String) -> Nil {
   let st = load(app_id)
   let ac =
     admin.AdminConfig(
-      prefix: "/_lyn/admin",
+      ..st.admin_cfg,
       title: title,
       studio_url: case st.studio_enabled {
         True -> "/_lyn/studio"
@@ -351,6 +352,7 @@ pub fn handle(app_id: String, req: Request) -> Response {
   // Reset per-request context, page meta, and SQL query capture
   runtime.page_begin_request(req.path, req.host)
   trace.start()
+  permissions.begin_request()
   db.start_query_capture()
 
   let st = load(app_id)
@@ -438,7 +440,9 @@ fn dispatch_inner(
   // 1. Lyn Studio (`/_lyn/studio*`)
   use <- bool.lazy_guard(
     st.studio_enabled && is_under(path, "/_lyn/studio"),
-    fn() { studio.handle(st.studio_cfg, st.config, st.routes, req) },
+    fn() {
+      studio.handle(st.studio_cfg, st.config, up_to_date(st).0.routes, req)
+    },
   )
   // 2. HMR Endpoint (`/_lyn/hmr`)
   use <- bool.lazy_guard(st.hot_mode && path == st.hmr_path, fn() {
@@ -503,7 +507,13 @@ fn dispatch_app_core(
         False ->
           // 5c. Application Admin Console (`/_lyn/admin*`)
           case st0.admin_enabled && is_under(path, st0.admin_cfg.prefix) {
-            True -> admin.handle(st0.admin_cfg, req)
+            True ->
+              admin.handle(
+                st0.admin_cfg,
+                st0.config,
+                up_to_date(st0).0.routes,
+                req,
+              )
             False -> {
               // 5d. Static files from `public/` (H-10 traversal/dotfile/symlink hardened)
               let pub_abs =
@@ -520,14 +530,7 @@ fn dispatch_app_core(
                 Ok(resp) -> resp
                 Error(_) -> {
                   // 5e. Hot mode: changed `.lyngl` files compile again; errors are shown
-                  let #(st, errors) = case st0.hot_mode {
-                    False -> #(st0, [])
-                    True ->
-                      case refresh_pages(st0.id, False) {
-                        Ok(_) -> #(load(st0.id), [])
-                        Error(errs) -> #(st0, errs)
-                      }
-                  }
+                  let #(st, errors) = up_to_date(st0)
                   use <- bool.lazy_guard(errors != [], fn() {
                     dev.render_error_page(
                       project.format_compile_errors(errors),
@@ -557,6 +560,19 @@ fn dispatch_app_core(
               }
             }
           }
+      }
+  }
+}
+
+/// While developing, changed `.lyngl` files compile again before they are used. With a
+/// mistake in one, what compiled last stays.
+fn up_to_date(st: AppState) -> #(AppState, List(CompileError)) {
+  case st.hot_mode {
+    False -> #(st, [])
+    True ->
+      case refresh_pages(st.id, False) {
+        Ok(_) -> #(load(st.id), [])
+        Error(errs) -> #(st, errs)
       }
   }
 }

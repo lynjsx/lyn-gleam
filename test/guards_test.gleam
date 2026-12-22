@@ -279,7 +279,7 @@ pub fn admin_panels_ask_for_their_permission_test() {
       JObj([#("id", JStr("g_wipe")), #("args", JObj([]))]),
     ).status
   }
-  // the sign-in says the same to a member as to a wrong password
+  // the password was right, but a member may not come in
   admin.use_accounts(admin.Accounts(
     attempt: fn(name, _) { Ok(person(name)) },
     admins: fn() { [] },
@@ -296,7 +296,7 @@ pub fn admin_panels_ask_for_their_permission_test() {
   auth.reset()
   permissions.reset()
   visitor |> should.equal(401)
-  found |> should.equal([#(401, 401), #(200, 403), #(200, 200)])
+  found |> should.equal([#(403, 401), #(200, 403), #(200, 200)])
 }
 
 /// A page of another site can't make a visitor's browser change something here.
@@ -391,8 +391,8 @@ pub fn the_account_of_the_settings_test() {
   env.unset_var("LYN_ADMIN_USER")
   admin.reset()
   auth.reset()
-  too_short |> should.equal(404)
-  wrong |> should.equal([401, 401, 401, 401])
+  too_short |> should.equal(400)
+  wrong |> should.equal([401, 401, 422, 401])
   right |> should.equal(200)
   inside |> should.equal([200, 200])
   new_session |> should.be_true

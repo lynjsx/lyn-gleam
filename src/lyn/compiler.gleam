@@ -5,8 +5,10 @@
 import gleam/dict.{type Dict}
 import gleam/int
 import gleam/list
+import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
+import lyn/admin_item.{type Options}
 import lyn/env
 import lyn/ffi
 import lyn/json.{type JVal, JArr, JInt, JNull, JObj, JStr}
@@ -60,6 +62,10 @@ pub type CompiledServerFn {
     attrs: RouteAttrs,
     file: String,
     line: Int,
+    /// What `@Admin(...)` says, when it is there
+    admin: Option(Options),
+    /// The first line of the comment above it
+    doc: String,
   )
 }
 
@@ -69,6 +75,8 @@ pub type CompiledFile {
     module: String,
     components: List(CompiledComponent),
     server_fns: List(CompiledServerFn),
+    /// Functions with `@Admin` and without `@Server`: only the Admin Console runs them
+    admin_fns: List(CompiledServerFn),
   )
 }
 
@@ -119,12 +127,14 @@ pub fn compile_all(
       let parsed = list.reverse(parsed)
       let inline =
         list.flat_map(parsed, fn(f) {
-          list.filter(f.defs, is_server_fn)
+          list.filter(f.defs, runs_on_server)
           |> list.map(fn(d: Def) { #(d.name, #(f, d.at)) })
         })
       let twice =
         same_names(inline, list.map(known.server_fns, fn(n) { #(n, Nil) }))
-      let inline = list.map(inline, fn(d) { d.0 })
+      let inline =
+        list.flat_map(parsed, fn(f) { list.filter(f.defs, is_server_fn) })
+        |> list.map(fn(d) { d.name })
       let known =
         Known(
           ..known,
@@ -172,12 +182,23 @@ fn is_server_fn(d: Def) -> Bool {
   list.any(d.notes, fn(n) { n.0 == "@Server" })
 }
 
+/// `@Server`, or `@Admin`: no code of it goes to the browser.
+fn runs_on_server(d: Def) -> Bool {
+  is_server_fn(d)
+  || list.any(d.notes, fn(n) { ffi.regex_match(n.0, "^@Admin\\b") })
+}
+
 /// A guard that guards nothing looks as if it did.
-fn misplaced(d: Def, routes: List(String), is_srv: Bool) -> Nil {
+fn misplaced(d: Def, notes: Notes) -> Nil {
   let wrong = fn(text) { problem(d.at, text) }
-  case is_component(d.name), is_srv, routes, d.notes {
+  let on_server = notes.server || notes.admin != None
+  let what = case notes.server {
+    True -> "@Server"
+    False -> "@Admin"
+  }
+  case is_component(d.name), on_server, notes.routes, d.notes {
     True, True, _, _ ->
-      wrong("@Server is for functions: " <> d.name <> " is a component")
+      wrong(what <> " is for functions: " <> d.name <> " is a component")
     False, True, [_, ..], _ ->
       wrong("@Route is for pages: " <> d.name <> " is a server function")
     False, False, _, [note, ..] ->
@@ -201,44 +222,54 @@ fn compile_file(
   known: Known,
 ) -> #(CompiledFile, List(CompileError)) {
   let shared =
-    list.filter(f.defs, fn(d) { !is_component(d.name) && !is_server_fn(d) })
-  let empty = CompiledFile(f.path, f.module, [], [])
+    list.filter(f.defs, fn(d) { !is_component(d.name) && !runs_on_server(d) })
+  let empty = CompiledFile(f.path, f.module, [], [], [])
   let #(out, errs) =
     list.fold(f.defs, #(empty, []), fn(acc, d) {
       let #(out, errs) = acc
       let line = lang.line_of(f.source, d.at)
-      let #(#(routes, is_srv, attrs), noted) = annotations(d)
+      let #(notes, noted) = annotations(d)
+      let attrs = notes.attrs
       let #(next, found) =
         recording(fn() {
           list.each(noted, fn(e) { problem(e.0, e.1) })
-          misplaced(d, routes, is_srv)
+          misplaced(d, notes)
           there_is(d, "middleware", attrs.middlewares, known.middlewares)
           there_is(d, "gate", attrs.abilities, known.gates)
           case is_component(d.name) {
             True -> {
               let c = component(f, d, shared, known)
               CompiledFile(..out, components: [
-                CompiledComponent(..c, routes: routes, attrs: attrs, line: line),
+                CompiledComponent(
+                  ..c,
+                  routes: notes.routes,
+                  attrs: attrs,
+                  line: line,
+                ),
                 ..out.components
               ])
             }
             False -> {
               check_function(d, shared, known)
-              case is_srv {
-                False -> out
-                True ->
-                  CompiledFile(..out, server_fns: [
-                    CompiledServerFn(
-                      d.name,
-                      specs(d),
-                      helpers_of(shared),
-                      d.body,
-                      attrs,
-                      f.path,
-                      line,
-                    ),
-                    ..out.server_fns
-                  ])
+              let compiled = fn() {
+                CompiledServerFn(
+                  d.name,
+                  specs(d),
+                  helpers_of(shared),
+                  d.body,
+                  attrs,
+                  f.path,
+                  line,
+                  notes.admin,
+                  d.doc,
+                )
+              }
+              case notes.server, notes.admin {
+                True, _ ->
+                  CompiledFile(..out, server_fns: [compiled(), ..out.server_fns])
+                False, Some(_) ->
+                  CompiledFile(..out, admin_fns: [compiled(), ..out.admin_fns])
+                False, None -> out
               }
             }
           }
@@ -254,6 +285,7 @@ fn compile_file(
       ..out,
       components: list.reverse(out.components),
       server_fns: list.reverse(out.server_fns),
+      admin_fns: list.reverse(out.admin_fns),
     ),
     errs,
   )
@@ -347,11 +379,22 @@ fn use_problem(
 // 2. Annotations
 // ============================================================================
 
-type Notes =
-  #(List(String), Bool, RouteAttrs)
+/// What the annotations of a function say.
+pub type Notes {
+  Notes(
+    routes: List(String),
+    server: Bool,
+    admin: Option(Options),
+    attrs: RouteAttrs,
+  )
+}
+
+pub fn no_notes() -> Notes {
+  Notes([], False, None, rpc.empty_attrs())
+}
 
 fn annotations(d: Def) -> #(Notes, List(#(Int, String))) {
-  list.fold(d.notes, #(#([], False, rpc.empty_attrs()), []), fn(acc, n) {
+  list.fold(d.notes, #(no_notes(), []), fn(acc, n) {
     case annotation(n.0, acc.0) {
       Ok(next) -> #(next, acc.1)
       Error(msg) -> #(acc.0, [#(n.1, msg), ..acc.1])
@@ -385,35 +428,52 @@ fn there_is(
 /// One annotation. An unknown or incomplete one is an error: a misspelled guard must
 /// not leave the page open.
 pub fn annotation(text: String, acc: Notes) -> Result(Notes, String) {
-  let #(routes, is_srv, attrs) = acc
+  let attrs = acc.attrs
   let name = case ffi.regex_find_all(text, "^@([A-Za-z_]*)") {
     [[n, ..], ..] -> n
     _ -> ""
   }
   let rest = string.trim(string.drop_start(text, string.length(name) + 1))
+  let inner = case rest == "" {
+    True -> Ok("")
+    False ->
+      case ffi.regex_find_all(rest, "^\\((.*)\\)$") {
+        [[inner, ..], ..] -> Ok(inner)
+        _ -> Error(Nil)
+      }
+  }
   let args = case rest == "" {
     True -> Ok([])
     False ->
-      case ffi.regex_find_all(rest, "^\\((.*)\\)$") {
-        [[inner, ..], ..] -> Ok(list.map(string.split(inner, ","), string.trim))
-        _ -> Error(Nil)
-      }
+      result.map(inner, fn(i) { list.map(string.split(i, ","), string.trim) })
   }
   let words = case args {
     Ok(items) -> list.try_map(items, quoted)
     Error(_) -> Error(Nil)
   }
-  let with = fn(a: RouteAttrs) { Ok(#(routes, is_srv, a)) }
+  let with = fn(a: RouteAttrs) { Ok(Notes(..acc, attrs: a)) }
   let wrong = fn(form) { Error("@" <> name <> " is written " <> form) }
   case name, args, words {
-    "Route", _, Ok([path]) -> Ok(#(list.append(routes, [path]), is_srv, attrs))
+    "Route", _, Ok([path]) ->
+      Ok(Notes(..acc, routes: list.append(acc.routes, [path])))
     "Route", _, Ok([_, _]) ->
       Error(
         "@Route gives a page its path. An endpoint is Gleam code: app.add_endpoint",
       )
     "Route", _, _ -> wrong("@Route(\"/path\")")
-    "Server", Ok([]), _ -> Ok(#(routes, True, attrs))
+    "Server", Ok([]), _ -> Ok(Notes(..acc, server: True))
     "Server", _, _ -> wrong("@Server")
+    "Admin", _, _ ->
+      case inner {
+        Error(_) ->
+          wrong(
+            "@Admin(group: \"Users\", type: \"table\", title: \"All Users\")",
+          )
+        Ok(inner) ->
+          admin_item.parse(inner)
+          |> result.map(fn(o) { Notes(..acc, admin: Some(o)) })
+          |> result.map_error(fn(why) { "@Admin: " <> why })
+      }
     "Auth", Ok([]), _ -> with(RouteAttrs(..attrs, require_auth: True))
     "Auth", _, _ -> wrong("@Auth")
     "Can", _, Ok([_, ..] as abilities) ->
@@ -444,7 +504,7 @@ pub fn annotation(text: String, acc: Notes) -> Result(Notes, String) {
       Error(
         "Unknown annotation @"
         <> name
-        <> ". Known are @Route, @Server, @Auth, @Can, @Permission, @Middleware, @RateLimit and @Service",
+        <> ". Known are @Route, @Server, @Admin, @Auth, @Can, @Permission, @Middleware, @RateLimit and @Service",
       )
   }
 }
@@ -2775,33 +2835,49 @@ pub fn called_functions(files: List(CompiledFile)) -> List(String) {
   |> list.unique
 }
 
+fn rpc_spec(sfn: CompiledServerFn) -> rpc.RpcSpec {
+  rpc.RpcSpec(
+    name: sfn.name,
+    params: sfn.params,
+    attrs: sfn.attrs,
+    source_file: sfn.file,
+    handler: fn(args, _req) {
+      ffi.attempt(fn() {
+        ssr.run_function(
+          sfn.helpers,
+          list.map(sfn.params, fn(p) { p.name }),
+          sfn.body,
+          with_defaults(sfn.params, args),
+        )
+      })
+      |> result.map_error(fn(m) { #(500, failure(sfn, m)) })
+    },
+  )
+}
+
+/// The functions of these files as the Admin Console lists them.
+pub fn admin_functions(files: List(CompiledFile)) -> List(admin_item.Function) {
+  use f <- list.flat_map(files)
+  let entry = fn(server) {
+    fn(sfn: CompiledServerFn) {
+      admin_item.Function(rpc_spec(sfn), sfn.admin, sfn.doc, sfn.line, server)
+    }
+  }
+  list.append(
+    list.map(f.server_fns, entry(True)),
+    list.map(f.admin_fns, entry(False)),
+  )
+}
+
 pub fn register_compiled_file(
   compiled: CompiledFile,
   routes: RouteTable,
 ) -> RouteTable {
+  // (never `admin_fns`: what isn't registered can't be called at /_lyn/rpc)
   list.each(compiled.server_fns, fn(sfn) {
     case rpc.get(sfn.name) {
       Ok(spec) if spec.source_file != sfn.file -> Nil
-      _ ->
-        rpc.register(
-          rpc.RpcSpec(
-            name: sfn.name,
-            params: sfn.params,
-            attrs: sfn.attrs,
-            source_file: sfn.file,
-            handler: fn(args, _req) {
-              ffi.attempt(fn() {
-                ssr.run_function(
-                  sfn.helpers,
-                  list.map(sfn.params, fn(p) { p.name }),
-                  sfn.body,
-                  with_defaults(sfn.params, args),
-                )
-              })
-              |> result.map_error(fn(m) { #(500, failure(sfn, m)) })
-            },
-          ),
-        )
+      _ -> rpc.register(rpc_spec(sfn))
     }
   })
   list.fold(compiled.components, routes, fn(tbl, comp) {

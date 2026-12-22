@@ -397,9 +397,10 @@ pub fn h21_h25_h28_h29_h31_guards_test() {
   let aid = app.create("/tmp/lyn-gleam-sec-adm")
   app.enable_admin(aid, "Prod Admin")
   let tc = testing.client(aid)
-  testing.get(tc, "/_lyn/admin/api/overview").status
-  |> should.equal(403)
-  testing.admin_api(tc, "GET", "/overview", JNull).status
+  // (who isn't signed in learns that first; admin_test asks for the header behind it)
+  testing.get(tc, "/_lyn/admin/api/schema").status
+  |> should.equal(401)
+  testing.admin_api(tc, "GET", "/schema", JNull).status
   |> should.equal(401)
   env.unset_var("APP_ENV")
 }

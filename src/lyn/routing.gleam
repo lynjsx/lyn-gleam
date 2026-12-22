@@ -15,6 +15,7 @@ import lyn/http.{type Request, type Response}
 import lyn/json.{type JVal, JBool, JFloat, JInt, JObj, JStr}
 import lyn/rpc.{type ParamSpec, type RouteAttrs}
 import lyn/runtime
+import lyn/trace
 
 pub type Segment {
   LiteralSeg(String)
@@ -385,13 +386,9 @@ pub fn handle_endpoint(tbl: RouteTable, req: Request) -> Result(Response, Nil) {
             Ok(params) ->
               case ep.method == req.method {
                 True -> {
-                  let merged = merge_req_params(params, req)
                   let res = case refuse_cross_site(ep.attrs, req) {
                     True -> cross_site_response()
-                    False ->
-                      wrap_attrs(ep.name, ep.attrs, req, False, fn(r) {
-                        ep.handler(r, merged)
-                      })
+                    False -> run_endpoint(ep, req, params)
                   }
                   #(Ok(res), acc.1)
                 }
@@ -417,6 +414,18 @@ pub fn handle_endpoint(tbl: RouteTable, req: Request) -> Result(Response, Nil) {
         }
       }
   }
+}
+
+/// Runs an endpoint for a request, with the values of its path: its guards, then its
+/// handler.
+pub fn run_endpoint(
+  ep: EndpointRoute,
+  req: Request,
+  params: List(#(String, JVal)),
+) -> Response {
+  trace.answered("endpoint", ep.pattern, ep.name, params)
+  let merged = merge_req_params(params, req)
+  wrap_attrs(ep.name, ep.attrs, req, False, fn(r) { ep.handler(r, merged) })
 }
 
 fn merge_req_params(
@@ -483,6 +492,7 @@ pub fn handle_page(
                   }
               }
             })
+          trace.answered("page", p.pattern, p.component_name, path_params)
           Ok(#(p, props))
         }
       }
@@ -611,6 +621,7 @@ pub fn render_page(
 /// The details are for the log, and for the developer's browser while developing.
 fn render_failed(component: String, msg: String) -> Response {
   ffi.write_stderr("[lyn] " <> component <> " failed: " <> msg <> "\n")
+  trace.failed(component <> ": " <> msg)
   case env.is_production() {
     True -> http.response_text("Internal Server Error", 500)
     False ->

@@ -2,11 +2,13 @@
 
 import gleam/int
 import gleam/list
+import gleam/result
 import gleam/string
 import lyn/ffi
 import lyn/guard
 import lyn/http.{type Request, type Response}
 import lyn/json.{type JVal, JArr, JBool, JFloat, JInt, JNull, JObj, JStr}
+import lyn/trace
 
 pub const max_body_bytes = 1_048_576
 
@@ -50,6 +52,32 @@ pub fn empty_attrs() -> RouteAttrs {
     service: "",
     csrf: True,
   )
+}
+
+/// The guards as they are written above a function: `@Auth`, `@Can("edit")` …
+pub fn describe(a: RouteAttrs) -> List(String) {
+  let named = fn(name, values: List(String)) {
+    list.map(values, fn(v) { "@" <> name <> "(" <> json.encode(JStr(v)) <> ")" })
+  }
+  list.flatten([
+    case a.require_auth {
+      True -> ["@Auth"]
+      False -> []
+    },
+    named("Can", a.abilities),
+    named("Permission", a.permissions),
+    case a.rate_limit {
+      Ok(#(times, seconds)) -> [
+        "@RateLimit("
+        <> int.to_string(times)
+        <> ", "
+        <> int.to_string(seconds)
+        <> ")",
+      ]
+      Error(_) -> []
+    },
+    named("Middleware", a.middlewares),
+  ])
 }
 
 pub fn reset() -> Nil {
@@ -165,7 +193,7 @@ pub fn handle(req: Request) -> Response {
                         True -> handle_batch(json.get_arr(body, "batch"), req)
                         False -> {
                           let fn_name = json.get_str(body, "fn", "")
-                          let args = json.get_arr(body, "args")
+                          let args = json.get(body, "args")
                           case invoke_single(fn_name, args, req) {
                             Ok(res) ->
                               http.response_json(
@@ -205,7 +233,7 @@ fn handle_batch(calls: List(JVal), req: Request) -> Response {
       let results =
         list.map(calls, fn(c) {
           let fn_name = json.get_str(c, "fn", "")
-          let args = json.get_arr(c, "args")
+          let args = json.get(c, "args")
           case invoke_single(fn_name, args, req) {
             Ok(res) -> JObj([#("ok", JBool(True)), #("result", res)])
             Error(#(st, msg)) ->
@@ -228,22 +256,37 @@ const result_key = "rpc_result"
 
 fn invoke_single(
   fn_name: String,
-  raw_args: List(JVal),
+  args: JVal,
   req: Request,
 ) -> Result(JVal, #(Int, String)) {
   // A function that exists but isn't called by a page is answered like one that
   // doesn't exist, so that nobody can find out which there are.
   case get(fn_name), is_exposed(fn_name) {
-    Ok(spec), True -> guarded(spec, raw_args, req)
+    Ok(spec), True ->
+      call(spec, args, req)
+      |> result.map_error(fn(f) {
+        // (400 is what a wrong argument has always been here)
+        case f.field {
+          "" -> #(f.status, f.message)
+          _ -> #(400, f.message)
+        }
+      })
     _, _ -> Error(#(404, "Unknown server function"))
   }
 }
 
-fn guarded(
+/// Why a call gave no result. `field` is the argument it is about, or "".
+pub type Failure {
+  Failure(status: Int, message: String, field: String)
+}
+
+/// Runs a function for a request: its guards, the types of its arguments (in order, or
+/// by name in an object), its middlewares, then the function.
+pub fn call(
   spec: RpcSpec,
-  raw_args: List(JVal),
+  raw_args: JVal,
   req: Request,
-) -> Result(JVal, #(Int, String)) {
+) -> Result(JVal, Failure) {
   let attrs = spec.attrs
   case
     guard.check(
@@ -255,11 +298,17 @@ fn guarded(
       req,
     )
   {
-    Error(refusal) -> Error(#(refusal.status, refusal.message))
+    Error(refusal) -> Error(Failure(refusal.status, refusal.message, ""))
     Ok(_) ->
-      case validate_typed_args(spec.params, raw_args) {
-        Error(msg) -> Error(#(400, msg))
+      case ordered(spec.params, raw_args) {
+        Error(#(field, msg)) -> Error(Failure(422, msg, field))
         Ok(args) -> {
+          trace.answered(
+            "rpc",
+            "",
+            spec.name,
+            list.zip(list.map(spec.params, fn(p) { p.name }), args),
+          )
           ffi.pdict_del(result_key)
           let res =
             guard.with_middlewares(attrs.middlewares, req, fn(r) {
@@ -267,19 +316,57 @@ fn guarded(
               http.response_text("", 200)
             })
           case ffi.pdict_get(result_key) {
-            Ok(v) -> ffi.unsafe_coerce(v)
+            Ok(v) -> {
+              let done: Result(JVal, #(Int, String)) = ffi.unsafe_coerce(v)
+              result.map_error(done, fn(e) {
+                case e.0 >= 500 {
+                  True -> trace.failed(spec.name <> ": " <> e.1)
+                  False -> Nil
+                }
+                Failure(e.0, e.1, "")
+              })
+            }
             // A middleware answered itself: the function didn't run.
             Error(_) ->
-              Error(#(
+              Error(Failure(
                 case res.status >= 400 {
                   True -> res.status
                   False -> 403
                 },
                 "Refused",
+                "",
               ))
           }
         }
       }
+  }
+}
+
+/// The arguments in the order of the parameters: from a list, or from an object with
+/// their names.
+fn ordered(
+  params: List(ParamSpec),
+  args: JVal,
+) -> Result(List(JVal), #(String, String)) {
+  case args {
+    JNull -> typed(params, [])
+    JArr(items) -> typed(params, items)
+    JObj(pairs) -> {
+      let unknown =
+        list.find(pairs, fn(p) { !list.any(params, fn(q) { q.name == p.0 }) })
+      case unknown {
+        Ok(#(name, _)) -> Error(#(name, "Unknown argument '" <> name <> "'"))
+        Error(_) ->
+          list.try_map(params, fn(p) {
+            case list.key_find(pairs, p.name) {
+              Ok(v) -> typed([p], [v])
+              Error(_) -> typed([p], [])
+            }
+          })
+          |> result.map(list.flatten)
+      }
+    }
+    _ -> Error(#("args", "\"args\" must be a list or an object"))
   }
 }
 
@@ -288,12 +375,21 @@ pub fn validate_typed_args(
   params: List(ParamSpec),
   raw_args: List(JVal),
 ) -> Result(List(JVal), String) {
+  typed(params, raw_args) |> result.map_error(fn(e) { e.1 })
+}
+
+/// (An error has the parameter's name, and what is wrong.)
+fn typed(
+  params: List(ParamSpec),
+  raw_args: List(JVal),
+) -> Result(List(JVal), #(String, String)) {
   case list.length(raw_args) > list.length(params) {
     True ->
-      Error(
+      Error(#(
+        "args",
         "Too many arguments: expected at most "
-        <> int.to_string(list.length(params)),
-      )
+          <> int.to_string(list.length(params)),
+      ))
     False -> match_params(params, raw_args, [])
   }
 }
@@ -302,24 +398,25 @@ fn match_params(
   params: List(ParamSpec),
   args: List(JVal),
   acc: List(JVal),
-) -> Result(List(JVal), String) {
+) -> Result(List(JVal), #(String, String)) {
   case params, args {
     [], [] -> Ok(list.reverse(acc))
     [p, ..pt], [] ->
       case p.optional {
         True -> match_params(pt, [], [p.default, ..acc])
-        False -> Error("Missing required argument '" <> p.name <> "'")
+        False ->
+          Error(#(p.name, "Missing required argument '" <> p.name <> "'"))
       }
     [p, ..pt], [a, ..at] ->
       case a == JNull && p.optional {
         True -> match_params(pt, at, [p.default, ..acc])
         False ->
           case check_arg_type(p, a) {
-            Error(e) -> Error(e)
+            Error(e) -> Error(#(p.name, e))
             Ok(v) -> match_params(pt, at, [v, ..acc])
           }
       }
-    [], _ -> Error("Too many arguments")
+    [], _ -> Error(#("args", "Too many arguments"))
   }
 }
 

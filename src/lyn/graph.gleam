@@ -22,7 +22,6 @@ import lyn/lang.{
 }
 import lyn/project.{type ProjectConfig}
 import lyn/routing
-import lyn/rpc
 
 type Comp {
   Comp(
@@ -49,6 +48,8 @@ type Seen {
     contexts: List(#(String, String, Int)),
     /// `context_set("key", value)` while the server renders
     sets: List(String),
+    /// Permission keys: key, kind, how it is asked for, place
+    permissions: List(#(String, String, String, Int)),
   )
 }
 
@@ -318,11 +319,11 @@ fn is_component(name: String) -> Bool {
 
 /// The paths of a component's `@Route` annotations.
 fn routes_of(d: lang.Def) -> List(String) {
-  let #(routes, _, _) =
-    list.fold(d.notes, #([], False, rpc.empty_attrs()), fn(acc, n) {
+  let notes =
+    list.fold(d.notes, compiler.no_notes(), fn(acc, n) {
       result.unwrap(compiler.annotation(n.0, acc), acc)
     })
-  routes
+  notes.routes
 }
 
 // --- Props ---
@@ -442,10 +443,64 @@ fn context_uses(c: Comp, s: Seen) -> List(Use) {
   })
 }
 
+// --- Permission keys ---
+
+/// The permission keys that the `.lyngl` files ask for: `permission="key"` on a tag,
+/// `allowed("key")` and `/// @Permission("key")`, each with where it is, for the Admin
+/// Console. A file that doesn't parse has none.
+pub fn permission_keys(cfg: ProjectConfig) -> List(#(String, JVal)) {
+  use path <- list.flat_map(project.discover_lyngl_files(cfg))
+  let parsed =
+    ffi.read_file_utf8(path)
+    |> result.replace_error(Nil)
+    |> result.try(fn(src) {
+      lang.parse_file(src, path) |> result.replace_error(Nil)
+    })
+  let source = fn(kind, tag, component, line) {
+    JObj([
+      #("kind", JStr(kind)),
+      #("tag", JStr(tag)),
+      #("component", JStr(component)),
+      #("file", JStr(project.rel_path(path, cfg.root_dir))),
+      #("line", JInt(line)),
+    ])
+  }
+  case parsed {
+    Error(_) -> []
+    Ok(file) ->
+      list.flat_map(file.defs, fn(d) {
+        let line_of = lang.line_of(file.source, _)
+        let guards =
+          list.fold(d.notes, compiler.no_notes(), fn(acc, n) {
+            result.unwrap(compiler.annotation(n.0, acc), acc)
+          }).attrs.permissions
+        list.append(
+          list.map(guards, fn(key) {
+            #(
+              key,
+              source(
+                "component_attr",
+                "@Permission(...)",
+                d.name,
+                line_of(d.at),
+              ),
+            )
+          }),
+          walk_block(d.body, empty_seen()).permissions
+            |> list.reverse
+            |> list.map(fn(p) {
+              let #(key, kind, tag, at) = p
+              #(key, source(kind, tag, d.name, line_of(at)))
+            }),
+        )
+      })
+  }
+}
+
 // --- Walking a component's code ---
 
 fn empty_seen() -> Seen {
-  Seen([], [], [], [])
+  Seen([], [], [], [], [])
 }
 
 fn walk_block(b: List(Stmt), s: Seen) -> Seen {
@@ -494,6 +549,11 @@ fn walk_expr(e: Expr, s: Seen) -> Seen {
     Index(a, b, _) | Binary(_, a, b) -> walk_exprs([a, b], s)
     Assign(_, target, value, _) -> walk_exprs([target, value], gives(target, s))
     Step(_, _, target, _) -> walk_expr(target, gives(target, s))
+    Call(Name("allowed", _), [Lit(JStr(key)), ..], at) ->
+      Seen(..s, permissions: [
+        #(key, "jsx_flow", "allowed()", at),
+        ..s.permissions
+      ])
     Call(f, args, _) | New(f, args, _) -> walk_exprs([f, ..args], s)
     Fun(_, Gives(x), _) -> walk_expr(x, s)
     Fun(_, Does(b), _) -> walk_block(b, s)
@@ -525,14 +585,34 @@ fn walk_node(n: Node, s: Seen) -> Seen {
     Text(_) -> s
     Hole(e, _) -> walk_expr(e, s)
     Fragment(kids) -> list.fold(kids, s, fn(s, k) { walk_node(k, s) })
-    Element(_, attrs, kids, _) -> walk_inside(attrs, kids, s)
+    Element(tag, attrs, kids, _) ->
+      walk_inside(attrs, kids, asks(tag, "jsx_tag", attrs, s))
     Part(name, attrs, kids, at) ->
       walk_inside(
         attrs,
         kids,
-        Seen(..s, parts: [#(at, name, attrs, kids), ..s.parts]),
+        asks(
+          name,
+          "jsx_component",
+          attrs,
+          Seen(..s, parts: [#(at, name, attrs, kids), ..s.parts]),
+        ),
       )
   }
+}
+
+/// `permission="key"` on a tag.
+fn asks(tag: String, kind: String, attrs: List(lang.Attr), s: Seen) -> Seen {
+  list.fold(attrs, s, fn(s, a) {
+    case a.name, a.value {
+      "permission", lang.Plain(key) ->
+        Seen(..s, permissions: [
+          #(key, kind, "<" <> tag <> " permission>", a.at),
+          ..s.permissions
+        ])
+      _, _ -> s
+    }
+  })
 }
 
 fn walk_inside(attrs: List(lang.Attr), kids: List(Node), s: Seen) -> Seen {

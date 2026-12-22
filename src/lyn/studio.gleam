@@ -437,7 +437,7 @@ fn list_routes(c: Context) -> Result(Response, Refused) {
         #("path", JStr(p.pattern)),
         #("component", JStr(p.component_name)),
         #("layouts", dev_json.strings(page_layouts(c, p))),
-        #("attributes", dev_json.strings(attributes(p.attrs))),
+        #("attributes", dev_json.strings(rpc.describe(p.attrs))),
       ])
     })
   let endpoints =
@@ -447,7 +447,7 @@ fn list_routes(c: Context) -> Result(Response, Refused) {
         #("path", JStr(e.pattern)),
         #("function", JStr(e.name)),
         #("params", JArr(list.filter_map(e.segments, segment_param))),
-        #("attributes", dev_json.strings(attributes(e.attrs))),
+        #("attributes", dev_json.strings(rpc.describe(e.attrs))),
       ])
     })
   let functions =
@@ -474,7 +474,7 @@ fn list_routes(c: Context) -> Result(Response, Refused) {
         #("callers", dev_json.strings(callers)),
         #("params", JArr(params)),
         #("signature", JStr(signature(f))),
-        #("attributes", dev_json.strings(attributes(f.attrs))),
+        #("attributes", dev_json.strings(rpc.describe(f.attrs))),
       ])
     })
   ok(
@@ -546,31 +546,6 @@ fn line_in_gleam(c: Context, f: rpc.RpcSpec) -> Int {
 
 /// The annotations that guard a page, an endpoint or a function, as a `.lyngl` file has
 /// them.
-fn attributes(a: RouteAttrs) -> List(String) {
-  let named = fn(name, values: List(String)) {
-    list.map(values, fn(v) { "@" <> name <> "(" <> json.encode(JStr(v)) <> ")" })
-  }
-  list.flatten([
-    case a.require_auth {
-      True -> ["@Auth"]
-      False -> []
-    },
-    named("Can", a.abilities),
-    named("Permission", a.permissions),
-    case a.rate_limit {
-      Ok(#(times, seconds)) -> [
-        "@RateLimit("
-        <> int.to_string(times)
-        <> ", "
-        <> int.to_string(seconds)
-        <> ")",
-      ]
-      Error(_) -> []
-    },
-    named("Middleware", a.middlewares),
-  ])
-}
-
 fn services(c: Context) -> Result(Response, Refused) {
   let services =
     list.map(service.all(), fn(s) {
@@ -638,7 +613,7 @@ fn middlewares(c: Context) -> Result(Response, Refused) {
       #("method", JStr(method)),
       #("target", JStr(target)),
       #("symbol", JStr(symbol)),
-      #("middlewares", dev_json.strings(attributes(attrs))),
+      #("middlewares", dev_json.strings(rpc.describe(attrs))),
       #(
         "protected",
         JBool(
