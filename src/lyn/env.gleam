@@ -55,7 +55,11 @@ pub fn load(path: String) -> Result(Nil, String) {
   // (it is UTF-8 text; one that isn't is read as Latin-1)
   let content =
     ffi.utf8_from_bin(bytes) |> result.lazy_unwrap(fn() { ffi.latin1(bytes) })
-  content
+  // (Windows editors may start the file with a byte order mark)
+  case content {
+    "\u{FEFF}" <> rest -> rest
+    _ -> content
+  }
   |> string.replace("\r\n", "\n")
   |> string.split("\n")
   |> list.each(fn(raw) {

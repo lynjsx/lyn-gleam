@@ -60,8 +60,9 @@ pub fn load(folder: String) -> ProjectConfig {
   let sources = case json.get(raw, "sources") {
     JNull -> Good(default_sources(root))
     // (as in ports with namespaces: folder → namespace)
-    JObj([_, ..] as pairs) -> Good(list.map(pairs, fn(p) { p.0 }))
-    JStr(s) if s != "" -> Good([s])
+    JObj([_, ..] as pairs) ->
+      Good(list.map(pairs, fn(p) { strip_trailing_slash(p.0) }))
+    JStr(s) if s != "" -> Good([strip_trailing_slash(s)])
     JArr([_, ..] as items) ->
       case list.try_map(items, folder_name) {
         Ok(folders) -> Good(folders)
