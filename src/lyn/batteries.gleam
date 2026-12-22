@@ -1941,7 +1941,7 @@ pub fn mesh_verify_request(
 // 8. UI Kit Generators & LSP 3.17 Protocol Handler
 // ============================================================================
 
-pub const version = "0.3.0"
+pub const version = "0.3.1"
 
 /// Components to copy into a project with `lyngl ui:add`: #(name, what it is, group).
 pub fn uikit_list() -> List(#(String, String, String)) {
