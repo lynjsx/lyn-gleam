@@ -9,6 +9,8 @@
 //// - a few environment variables (language, time zone): nothing from .env, no keys;
 //// - none of the app's functions: `call("…")` finds nothing there, and a `.lyngl` file has
 ////   no other way to files, programs or connections;
+//// - on macOS, the system's own sandbox as well: no connections, nothing written outside of
+////   its folder, and neither the project nor the user's files read;
 //// - a limit on its time, output and memory; its whole process group is stopped when it
 ////   goes over one;
 //// - one run at a time for each demo.

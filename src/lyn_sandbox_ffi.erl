@@ -2,7 +2,7 @@
 %% on its time and output. Shared in large part with lyn-erlang (lyn_remote_demo).
 -module(lyn_sandbox_ffi).
 
--export([own_folder/0, run/4, once/2, ebin_dirs/0]).
+-export([own_folder/0, run/4, once/2, ebin_dirs/0, sandboxed/3, environment/1]).
 
 -include_lib("kernel/include/file.hrl").
 
@@ -38,8 +38,9 @@ run(Dir0, Function, Time, Max) ->
         Erl ->
             %% (the shell sets what Erlang can't: processor time, the size of a file it writes, no core dump)
             Script = "ulimit -t " ++ integer_to_list(Time div 1000 + 5) ++ "; ulimit -f 40000; ulimit -c 0; exec \"$0\" \"$@\"",
-            Port = open_port({spawn_executable, "/bin/sh"}, [
-                {args, ["-c", Script, Erl | arguments(Function)]}, {cd, Dir}, {env, environment(Dir)},
+            [Program | Args] = sandboxed(Dir, os:type(), ["/bin/sh", "-c", Script, Erl | arguments(Function)]),
+            Port = open_port({spawn_executable, Program}, [
+                {args, Args}, {cd, Dir}, {env, environment(Dir)},
                 binary, exit_status, stderr_to_stdout, in, use_stdio, hide
             ]),
             Pid = case erlang:port_info(Port, os_pid) of {os_pid, P} -> P; undefined -> none end,
@@ -51,6 +52,29 @@ run(Dir0, Function, Time, Max) ->
                 flush(Port)
             end
     end.
+
+%% The command in the sandbox that macOS has: no connection to anywhere, nothing written outside of the demo's folder,
+%% and neither the user's files nor the project's read (but for Erlang itself and Lyn). Elsewhere the command as it is.
+sandboxed(Dir, {unix, darwin}, Command) ->
+    case filelib:is_regular("/usr/bin/sandbox-exec") of
+        false -> Command;
+        true ->
+            {ok, Cwd} = file:get_cwd(),
+            Private = [real(P) || P <- [Cwd | case os:getenv("HOME") of false -> []; Home -> [Home] end], P =/= "/"],
+            Own = [real(P) || P <- [Dir, code:root_dir(), unicode:characters_to_list(lyn_beam_ffi:priv_dir()) | [unicode:characters_to_list(D) || D <- ebin_dirs()]]],
+            Paths = fun(Ps) -> [[" (subpath ", quoted(P), ")"] || P <- Ps] end,
+            Profile = ["(version 1)(allow default)(deny network*)(deny file-write*)",
+                       "(allow file-write* (literal \"/dev/null\")", Paths([real(Dir)]), ")",
+                       [["(deny file-read-data", Paths(Private), ")"] || Private =/= []],
+                       "(allow file-read-data", Paths(Own), ")"],
+            ["/usr/bin/sandbox-exec", "-p", unicode:characters_to_list(Profile) | Command]
+    end;
+sandboxed(_, _, Command) -> Command.
+
+%% The sandbox compares paths without symbolic links
+real(Path) -> unicode:characters_to_list(lyn_beam_ffi:realpath(unicode:characters_to_binary(Path))).
+
+quoted(Path) -> [$", [case C of $" -> "\\\""; $\\ -> "\\\\"; _ -> C end || C <- Path], $"].
 
 wait(Port, Until, Time, Max, Said) ->
     receive
