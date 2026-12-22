@@ -142,6 +142,10 @@ pub fn import_admin_users(rows: List) {
 ssr.register_fn(\"all_users\", fn(_) {
   JArr(result.unwrap(db.query(\"SELECT id, name, email, role FROM users\", []), []))
 })
+ssr.register_fn(\"add_users\", fn(args) {
+  let rows = list.flat_map(args, json.as_list)
+  JObj([#(\"received\", JInt(list.length(rows)))])
+})
 "
 
 const group_snippet =
