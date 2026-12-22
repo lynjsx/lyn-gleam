@@ -32,9 +32,12 @@ pub type Request {
     body: BitArray,
     files: List(UploadedFile),
     fields: List(#(String, String)),
+    /// The visitor's address: with `LYN_TRUSTED_PROXIES`, the one a proxy passed on.
     remote_addr: String,
     scheme: String,
     host: String,
+    /// The address that connected, whatever the headers say.
+    peer: String,
   )
 }
 
@@ -92,6 +95,7 @@ pub fn new_request(
     remote_addr: client_ip,
     scheme: scheme,
     host: host,
+    peer: remote_addr,
   )
 }
 
@@ -216,7 +220,12 @@ fn origin_of(url: String) -> String {
 
 /// The name in `Host`, without the port.
 pub fn host_name(req: Request) -> String {
-  let h = string.lowercase(req.host)
+  bare_host(req.host)
+}
+
+/// A host name without its port, in lower case: `[::1]:8080` is `[::1]`.
+pub fn bare_host(host: String) -> String {
+  let h = string.lowercase(host)
   case string.starts_with(h, "[") {
     True ->
       case string.split_once(h, "]") {

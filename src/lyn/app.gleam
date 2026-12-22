@@ -271,6 +271,7 @@ pub fn handle(app_id: String, req: Request) -> Response {
 
   // Session + Auth user resolution
   let _ = auth.session_start(req)
+  admin.end_quick_session(req)
   let _ = auth.authenticate_from_request(req)
 
   let st0 = load(app_id)
@@ -340,7 +341,11 @@ fn dispatch_inner(
             False ->
               // 4. Component Source Maps in dev (`/_lyn/map/<Comp>.js.map`)
               case st.hot_mode && string.starts_with(path, "/_lyn/map/") {
-                True -> #(handle_sourcemap(path), "map", "sourcemap")
+                True ->
+                  case studio.refuse_visitor(st.studio_cfg, req) {
+                    Error(r) -> #(r, "map", "sourcemap:blocked")
+                    Ok(_) -> #(handle_sourcemap(path), "map", "sourcemap")
+                  }
                 False ->
                   // 5. Run global middleware stack around app handlers
                   #(

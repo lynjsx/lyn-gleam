@@ -59,7 +59,7 @@ shop.example.com {
 | Errors | The message | "Something went wrong"; details on stderr |
 | `APP_KEY` | made up when missing | needed for tokens, OAuth and signed links |
 | Mail without a server | kept in memory | an error |
-| Admin console | offers the admins of `use_accounts` as buttons | asks for a password |
+| Admin console | offers the admins of `use_accounts` as buttons, for this computer | asks for a password |
 
 ## Limits of the server
 

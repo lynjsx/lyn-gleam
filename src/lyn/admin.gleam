@@ -11,6 +11,7 @@ import lyn/html
 import lyn/http.{type Request, type Response}
 import lyn/json.{type JVal, JArr, JBool, JInt, JNull, JObj, JStr}
 import lyn/permissions
+import lyn/visitor
 
 pub type AdminGroup {
   AdminGroup(name: String, icon: String, order: Int, description: String)
@@ -108,7 +109,13 @@ pub type Accounts {
 
 const accounts_key = "admin:accounts"
 
+/// In the session: how the visitor signed in to the console, and the account's id.
 const signed_in_key = "_lyn_admin"
+
+const by_password = "password:"
+
+/// By the quick sign-in, which asks for no password.
+const by_click = "quick:"
 
 const env_session_key = "_lyn_admin_env"
 
@@ -167,7 +174,8 @@ fn console_user() -> JVal {
     JNull -> {
       let u = auth.user()
       let id = json.get_str(u, "id", "")
-      case id != "" && auth.session_get_str(signed_in_key, "") == id {
+      let mark = auth.session_get_str(signed_in_key, "")
+      case id != "" && { mark == by_password <> id || mark == by_click <> id } {
         True -> u
         False -> JNull
       }
@@ -295,7 +303,7 @@ fn api_login(req: Request) -> Response {
           case acc.attempt(login, password) {
             Ok(u) ->
               case is_admin(u) {
-                True -> signed_in(acc, u, req)
+                True -> signed_in(acc, u, by_password, req)
                 False -> failed_login(login, req)
               }
             Error(_) -> failed_login(login, req)
@@ -337,50 +345,79 @@ fn api_dev_login(req: Request) -> Response {
     Ok(v) -> json.get_str(v, "id", "")
     Error(_) -> ""
   }
-  case accounts(), is_developer(req) {
+  case accounts(), quick_sign_in(req) {
     Ok(acc), True ->
       case
         list.find(acc.admins(), fn(u) {
           json.get_str(u, "id", "") == id && is_admin(u)
         })
       {
-        Ok(u) -> signed_in(acc, u, req)
+        Ok(u) -> signed_in(acc, u, by_click, req)
         Error(_) -> refuse("Account not found", 404)
       }
     _, _ ->
-      refuse("One-click sign-in works only on localhost while developing", 403)
+      refuse(
+        "One-click sign-in works only on localhost while developing, and without LYN_ADMIN_PASSWORD"
+          <> visitor.reason(req),
+        403,
+      )
   }
 }
 
-fn signed_in(acc: Accounts, u: JVal, req: Request) -> Response {
+fn signed_in(acc: Accounts, u: JVal, how: String, req: Request) -> Response {
   let _ = auth.session_regenerate(req)
   let clean = auth.strip_password(u)
   acc.sign_in(clean)
-  auth.session_put(signed_in_key, JStr(json.get_str(clean, "id", "")))
+  auth.session_put(signed_in_key, JStr(how <> json.get_str(clean, "id", "")))
   auth.set_user(clean)
   http.response_json(JObj([#("ok", JBool(True)), #("user", clean)]), 200)
 }
 
 /// Somebody at this computer, with a browser that was really sent to localhost: a
-/// website can give its own name this computer's address, so the name counts too.
+/// website can give its own name this computer's address, so the name counts too. One in
+/// LYN_ALLOWED_HOSTS isn't enough: it may be a tunnel's.
 pub fn is_developer(req: Request) -> Bool {
+  at_this_computer(req) && !http.is_cross_site(req)
+}
+
+fn at_this_computer(req: Request) -> Bool {
   !env.is_production()
-  && html.is_loopback_ip(req.remote_addr)
-  && is_local_name(http.host_name(req))
-  && http.header(req, "x-forwarded-for", "") == ""
-  && !http.is_cross_site(req)
+  && visitor.is_local(req)
+  && visitor.is_local_host(req.host)
+}
+
+/// Whether the quick sign-in is there: for the developer, until a password is set (one
+/// that is too short for an account counts too).
+fn quick_sign_in(req: Request) -> Bool {
+  is_developer(req) && !has_password()
+}
+
+fn has_password() -> Bool {
+  env.get("LYN_ADMIN_PASSWORD", "") != ""
+}
+
+/// A session that began with the quick sign-in is the app's sign-in too, so all of it ends
+/// as soon as the visitor couldn't make it any more: elsewhere, or once a password is set.
+/// Those of v0.3.0 and before don't say how they began, and end as well.
+pub fn end_quick_session(req: Request) -> Nil {
+  let ends = case auth.session_get_str(signed_in_key, "") {
+    "" | "password:" <> _ -> False
+    "quick:" <> _ -> !at_this_computer(req) || has_password()
+    _ -> True
+  }
+  case ends {
+    True -> auth.session_destroy()
+    False -> Nil
+  }
 }
 
 pub fn is_local_name(host: String) -> Bool {
-  host == "localhost"
-  || string.ends_with(host, ".localhost")
-  || host == "[::1]"
-  || html.is_loopback_ip(host)
+  visitor.is_local_host(host)
   || list.contains(env.list("LYN_ALLOWED_HOSTS"), host)
 }
 
 fn dev_picker(req: Request) -> String {
-  case accounts(), is_developer(req) {
+  case accounts(), quick_sign_in(req) {
     Ok(acc), True ->
       case list.filter(acc.admins(), is_admin) {
         [] -> ""
