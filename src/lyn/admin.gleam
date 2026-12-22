@@ -1488,7 +1488,7 @@ fn endpoint_item(v: Visit, ep: EndpointRoute) -> Result(Item, Nil) {
         list.key_find(from_path, f.0) == Error(Nil)
       })
         |> list.map(fn(f) {
-          let source = case { f.1 }.input, takes_body {
+          let source = case string.lowercase({ f.1 }.input), takes_body {
             "file", _ -> "file"
             _, True -> "body"
             _, False -> "query"
@@ -1662,7 +1662,7 @@ fn value_type(kind: String) -> String {
 }
 
 fn type_of_input(input: String) -> String {
-  case input {
+  case string.lowercase(input) {
     "number" -> "float"
     "checkbox" -> "bool"
     "json" -> "array"
