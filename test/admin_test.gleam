@@ -385,6 +385,20 @@ pub fn a_session_ends_with_what_let_it_in_test() {
   again(fn() { auth.session_reset() })
 }
 
+/// A session ends some time after its last request: the cookie is still sent then.
+pub fn a_session_ends_with_time_test() {
+  use b <- with_console(fn(c) { c })
+  users()
+  middleware.rate_limit_reset()
+  ffi.env_set("LYN_SESSION_LIFETIME", "3")
+  use <- ffi.ensure(_, fn() { ffi.env_unset("LYN_SESSION_LIFETIME") })
+  enter(b, "ada@example.com", "right password") |> should.equal(200)
+  inside(b) |> should.equal(200)
+  ffi.sleep_ms(4100)
+  testing.cookies(b.tc) |> should.not_equal([])
+  inside(b) |> should.equal(401)
+}
+
 pub fn the_account_of_the_settings_test() {
   use b <- with_console(fn(c) { c })
   let in_with = fn(vars, name, password) {
