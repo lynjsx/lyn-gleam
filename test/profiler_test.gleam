@@ -257,6 +257,13 @@ pub fn a_call_of_a_server_function_test() {
   is_silent(e, "hunter-two")
   is_silent(e, "other-secret")
   list.length(json.get_arr(get(e, "params.rpc"), "batch")) |> should.equal(2)
+  get(e, "response.status") |> should.equal(JInt(200))
+  // The same without "batch", which is refused
+  let e =
+    send(b, [#("content-type", "application/json")], <<
+      "[{\"fn\": \"sign_in\", \"args\": [\"ada\", \"hunter-two\"]}, 5, null]":utf8,
+    >>)
+  is_silent(e, "hunter-two")
 }
 
 pub fn the_values_of_a_statement_test() {

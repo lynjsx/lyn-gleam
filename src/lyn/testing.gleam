@@ -161,7 +161,7 @@ pub fn rpc_batch(
 ) -> Response {
   let items =
     list.map(calls, fn(c) { JObj([#("fn", JStr(c.0)), #("args", JArr(c.1))]) })
-  let body = ffi.bin_from_utf8(json.encode(JArr(items)))
+  let body = ffi.bin_from_utf8(json.encode(JObj([#("batch", JArr(items))])))
   request(
     tc,
     "POST",

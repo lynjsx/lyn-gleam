@@ -306,6 +306,8 @@ fn preview(body: BitArray, secrets: List(String)) -> JVal {
 /// parameters. A function that isn't known keeps none of its text arguments. Gives the
 /// masked call, and what was masked.
 fn redact_call(call: JVal) -> #(JVal, List(String)) {
+  // (a list of calls without its "batch" is refused, but may have the same in it)
+  use <- on_list(call)
   case json.get(call, "batch"), json.get(call, "fn"), json.get(call, "args") {
     JArr(calls), _, _ -> {
       let #(shown, secrets) = list.unzip(list.map(calls, redact_call))
@@ -333,5 +335,18 @@ fn redact_call(call: JVal) -> #(JVal, List(String)) {
       #(json.set(call, "args", JArr(shown)), list.flatten(secrets))
     }
     _, _, _ -> #(call, [])
+  }
+}
+
+fn on_list(
+  v: JVal,
+  otherwise: fn() -> #(JVal, List(String)),
+) -> #(JVal, List(String)) {
+  case v {
+    JArr(items) -> {
+      let #(shown, secrets) = list.unzip(list.map(items, redact_call))
+      #(JArr(shown), list.flatten(secrets))
+    }
+    _ -> otherwise()
   }
 }
