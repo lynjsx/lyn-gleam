@@ -46,5 +46,5 @@ grammar = "gleam"
 
 ```bash
 printf 'Content-Length: 58\r\n\r\n{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' | lyngl lsp
-# {"jsonrpc":"2.0","id":1,"result":{"serverInfo":{"name":"lyngl","version":"0.2.0"},…
+# {"jsonrpc":"2.0","id":1,"result":{"serverInfo":{"name":"lyngl","version":"0.3.0"},…
 ```

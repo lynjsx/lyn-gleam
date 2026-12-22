@@ -47,3 +47,7 @@ jobs:
         run: node test/js/live_tabs.mjs
       - name: All tests (compiler, server, services, command line, the example apps, the code in the guides)
         run: gleam test
+      # The same tests again, with the line coverage of src/ (test/lyn_cover.erl): under the floor, the job fails
+      - name: Line coverage of src/ (at least 75%)
+        if: matrix.otp == '29'
+        run: erl -noshell -pa build/dev/erlang/*/ebin -eval 'lyn_cover:main(["75"])'

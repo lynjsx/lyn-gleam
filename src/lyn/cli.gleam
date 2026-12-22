@@ -840,7 +840,7 @@ fn lsp_loop() -> Int {
         }
         _ -> {
           list.each(batteries.lsp_answers(msg, lsp_problems), fn(answer) {
-            ffi.write_stdout(frame(answer))
+            ffi.lsp_write(frame(answer))
           })
           lsp_loop()
         }
@@ -894,7 +894,7 @@ fn read_message(length: Int) -> Result(json.JVal, Nil) {
       case string.trim(line), string.split_once(string.lowercase(line), ":") {
         "", _ if length == 0 -> read_message(0)
         "", _ -> {
-          use text <- result.try(ffi.read_stdin_bytes(length))
+          use text <- result.try(ffi.lsp_read(length))
           case json.parse(text) {
             Ok(v) -> Ok(v)
             Error(_) -> read_message(0)
