@@ -117,24 +117,27 @@ fn in_its_own_program(dir: String, limits: Limits) -> Result(String, String) {
   }
 }
 
-/// What the other program does: its folder's files become page.html or error.txt.
+/// What the other program does, in its folder.
 pub fn child() -> Nil {
-  let read = fn(file) { result.unwrap(ffi.read_file_utf8(file), "") }
+  ffi.halt_code(make_page("."))
+}
+
+/// The folder's files become page.html (0) or error.txt (1).
+pub fn make_page(dir: String) -> Int {
+  let read = fn(file) {
+    result.unwrap(ffi.read_file_utf8(dir <> "/" <> file), "")
+  }
   let made =
     ffi.attempt(fn() {
       document(read("component.lyngl"), read("demo.lyngl"), read("title.txt"))
     })
     |> result.flatten
-  case made {
-    Ok(html) -> {
-      let _ = ffi.write_file_utf8("page.html", html)
-      ffi.halt_code(0)
-    }
-    Error(why) -> {
-      let _ = ffi.write_file_utf8("error.txt", why)
-      ffi.halt_code(1)
-    }
+  let #(file, text, code) = case made {
+    Ok(html) -> #("page.html", html, 0)
+    Error(why) -> #("error.txt", why, 1)
   }
+  let _ = ffi.write_file_utf8(dir <> "/" <> file, text)
+  code
 }
 
 /// Compiles both files and shows the demo: its component `Demo`, or its last one.

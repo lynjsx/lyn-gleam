@@ -27,7 +27,7 @@ once(Name, Fun) ->
 %% The folders with this framework's compiled code and with the libraries it uses
 ebin_dirs() ->
     lists:usort([unicode:characters_to_binary(filename:absname(filename:dirname(File)))
-                 || M <- [?MODULE, 'gleam@list'], File <- [code:which(M)], is_list(File)]).
+                 || M <- [?MODULE, 'gleam@list'], File <- [code:where_is_file(atom_to_list(M) ++ ".beam")], is_list(File)]).
 
 %% Runs `Module:Function()` in an Erlang of its own. {ok, ExitCode, Output} or {error, Why}; whatever it left running
 %% is stopped as well.

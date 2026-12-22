@@ -89,6 +89,46 @@ pub fn the_page_of_a_demo_test() {
   |> should.be_true
 }
 
+/// What the other program does, done here: its folder's files become a page or a reason.
+pub fn a_folder_becomes_a_page_test() {
+  let made = fn(demo_source) {
+    let dir =
+      bench.folder("sandboxed", [
+        #("component.lyngl", badge),
+        #("demo.lyngl", demo_source),
+        #("title.txt", "É"),
+      ])
+    let code = sandbox.make_page(dir)
+    let read = fn(f) { ffi.read_file_utf8(dir <> "/" <> f) }
+    let answer = #(code, read("page.html"), read("error.txt"))
+    ffi.rm_rf(dir)
+    answer
+  }
+  let assert #(0, Ok(page), Error(_)) =
+    made(
+      "module app/demos\nimport app/components.{Badge}\n\npub fn First() {\n  return <i>first</i>\n}\n\npub fn Last() {\n  return <Badge label=\"last\" />\n}\n",
+    )
+  bench.contains(page, "last")
+  string.contains(page, "first") |> should.be_false
+  let assert #(0, Ok(page), _) =
+    made(
+      demo("return <i>the demo</i>")
+      <> "\npub fn Zed() {\n  return <i>zed</i>\n}\n",
+    )
+  bench.contains(page, "the demo")
+  let failed = fn(demo_source, says) {
+    let assert #(1, Error(_), Ok(why)) = made(demo_source)
+    bench.contains(why, says)
+  }
+  failed("module app/demos\n\npub fn x() {\n  return 1\n}\n", "no component")
+  failed("pub fn Demo() {", "demo.lyngl:")
+  failed(
+    demo("Page.redirect(\"/x\")\n  return <p>x</p>"),
+    "leads to another page",
+  )
+  failed(demo("return <p>{call(\"gone\")}</p>"), "gone")
+}
+
 fn is_error(r: runtime.RenderSignal) -> Bool {
   case r {
     runtime.RenderError(_) -> True
