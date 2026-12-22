@@ -187,6 +187,7 @@ pub fn a_guard_decides_test() {
   app.allow_studio_hosts(b.app, ["studio.example"])
   ask([#("x-key", "right"), #("host", "team.example")]) |> should.equal(403)
   ask([#("x-key", "right"), #("host", "studio.example")]) |> should.equal(200)
+  ask([#("x-key", "right"), #("host", "localhost")]) |> should.equal(403)
 }
 
 pub fn no_studio_in_production_test() {

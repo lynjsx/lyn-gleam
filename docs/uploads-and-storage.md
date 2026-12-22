@@ -48,7 +48,7 @@ import lyn/rpc
 
 pub fn boot(app_id: String, project_dir: String) -> Nil {
   // links to its files start with /photos
-  batteries.storage_register_local("photos", project_dir <> "/data/photos", "/photos", "")
+  batteries.storage_register_local("photos", project_dir <> "/storage/photos", "/photos", "")
   let members = rpc.RouteAttrs(..rpc.empty_attrs(), require_auth: True)
   app.add_endpoint(app_id, "POST", "/api/photos", "add_photo", members, [], add)
 }

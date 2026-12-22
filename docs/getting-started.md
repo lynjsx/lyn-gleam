@@ -26,7 +26,8 @@ lyngl version
 ```bash
 lyngl new hello
 lyngl dev hello
-# Lyn-Gleam listening on http://127.0.0.1:8080 (dev + HMR + Studio)
+# Lyn-Gleam listening on http://127.0.0.1:8080 (dev)
+# Studio: http://127.0.0.1:8080/_lyn/studio  Admin: http://127.0.0.1:8080/_lyn/admin
 ```
 
 ## The first page
@@ -75,23 +76,10 @@ Save it, and the open page shows it. What happens here:
 
 ## Add Gleam code
 
-Give the app a `gleam.toml`, and name a module in `lyn.json`. Its `boot` function runs once, before the first request:
-
-```toml
-name = "hello"
-version = "1.0.0"
-
-[dependencies]
-gleam_stdlib = ">= 1.0.0 and < 2.0.0"
-lyn_gleam = { path = "../lyn-gleam" }
-```
-
-```json
-{ "sources": ["ui/pages", "ui/components"], "pages": "ui/pages", "boot_module": "hello_app" }
-```
+`src/boot.gleam` runs once, before the first request: lyn.json names it as `"bootstrap"`. Let it register a function:
 
 ```gleam
-// src/hello_app.gleam
+// src/boot.gleam
 import gleam/list
 import lyn/json.{JArr, JStr}
 import lyn/ssr
@@ -117,32 +105,25 @@ pub fn Teas() {
 
 `lyngl dev` runs `gleam build` by itself when it starts. Start it again after changing Gleam code.
 
-## Project layout
+## Project layout and lyn.json
 
 ```text
 hello/
-  lyn.json            configuration
-  gleam.toml          only with Gleam code of your own
-  .env                secrets and settings of this machine (don't commit it)
-  src/                Gleam: the boot module, database, jobs
-  migrations/         optional: SQL files for lyngl migrate
-  public/             files served as they are: /app.css is public/app.css
-  data/               database and files of the app (don't commit it)
+  lyn.json              configuration
+  gleam.toml            the app's Gleam package
+  .env                  secrets and settings of this computer (don't commit it)
+  src/                  Gleam: boot.gleam, endpoints, jobs
   ui/
-    components/       components
-    pages/            one file per page
+    components/         components
+    pages/              one file per page
+  public/               files served as they are: /app.css is public/app.css
+  database/
+    app.sqlite          the database, made on first use (don't commit it)
+    migrations/         SQL files for lyngl migrate
 ```
 
-## Configuration: lyn.json
-
-| Key | Default | Meaning |
-| --- | --- | --- |
-| `sources` | `["ui/pages", "ui/components", "src"]` | Folders with `.lyngl` files |
-| `pages` | `ui/pages` | Folder whose files are pages |
-| `public` | `public` | Folder with static files |
-| `cache` | `.lyn-cache` | Folder for generated code and sign-ins. Don't commit it |
-| `navigation` | `spa` | `spa`: links swap the page in place. `ssr`: they load pages normally. See [Navigation](pages.md#navigation) |
-| `boot_module` | none | A Gleam module with `pub fn boot(app_id: String, project_dir: String) -> Nil` |
+It is the same in every Lyn port: [Project structure and lyn.json](project-structure.md) has every key of `lyn.json`, what older projects
+have instead, and how to move one.
 
 ## Environment variables
 
@@ -170,12 +151,16 @@ pub fn is_live() -> Bool {
 | --- | --- |
 | `APP_ENV` | `production` turns on [production mode](building-and-deploying.md#what-production-mode-changes). `lyngl serve` sets it when it isn't set |
 | `APP_KEY` | Signs tokens, OAuth state and storage links. At least 32 bytes in production: `openssl rand -hex 32` |
-| `LYN_DATA_DIR` | Where `env.data_dir` points, instead of `data` in the project |
+| `APP_NAME` | The app's name, for your own code |
+| `DB_DSN` | Another database than lyn.json's: `sqlite:/srv/data/app.sqlite` |
+| `LYN_DATA_DIR` | Where `env.data_dir` points, instead of `database` in the project |
 | `LYN_SESSION_LIFETIME` | Seconds without a request after which a session ends (43200) |
 | `LYN_SESSION_FILE` | Where sign-ins are kept over a restart (`.lyn-cache/sessions`) |
 | `LYN_TRUSTED_PROXIES` | Proxies whose `X-Forwarded-For` is believed: addresses or CIDR ranges, with commas |
 | `LYN_ALLOWED_ORIGINS` | Other origins whose pages may post here |
-| `LYN_ALLOWED_HOSTS` | More host names under which [Studio](studio.md#who-can-open-it) answers you |
+| `LYN_STUDIO_HOSTS`, `LYN_ADMIN_HOSTS` | More host names under which [Studio](studio.md#who-can-open-it) and the [Admin Console](admin.md#who-gets-in) answer you |
+| `LYN_ADMIN_USER` or `LYN_ADMIN_EMAIL`, `LYN_ADMIN_PASSWORD` or `LYN_ADMIN_PASSWORD_HASH` | [An account for the console](admin.md#who-gets-in) |
+| `LYN_SERVICE_NAME` | This app's name between [services](microservices.md) |
 | `LYN_MAX_BODY`, `LYN_MAX_CONNECTIONS`, `LYN_HEAD_TIMEOUT_MS` | [Limits of the server](building-and-deploying.md#limits-of-the-server) |
 | `SMTP_HOST` and others | [Mail](mail.md) |
 

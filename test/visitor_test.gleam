@@ -190,6 +190,39 @@ pub fn origins_of_this_site_test() {
   |> list.each(fn(c) { #(c, foreign(c.0, c.1)) |> should.equal(#(c, True)) })
 }
 
+/// Sec-Fetch-Site: what no browser sends counts as another site, and so does one value of
+/// several.
+pub fn what_the_browser_says_of_the_sender_test() {
+  let says = fn(values) {
+    let req =
+      ask(
+        "localhost",
+        list.map(values, fn(v) { #("Sec-Fetch-Site", v) }),
+        "127.0.0.1",
+      )
+    #(
+      visitor.is_cross_site(req),
+      visitor.is_own_page(req),
+      visitor.is_same_origin(req),
+    )
+  }
+  says([]) |> should.equal(#(False, True, False))
+  says([" Same-Origin "]) |> should.equal(#(False, True, True))
+  says(["none"]) |> should.equal(#(False, True, False))
+  says(["same-site"]) |> should.equal(#(False, False, False))
+  list.each(
+    [
+      ["cross-site"],
+      ["evil"],
+      ["same-origin\u{0000}"],
+      ["same-origin, cross-site"],
+      ["same-origin", "cross-site"],
+    ],
+    fn(v) { says(v) |> should.equal(#(True, False, False)) },
+  )
+  says(["same-origin", "same-origin"]) |> should.equal(#(False, True, False))
+}
+
 pub fn headers_only_make_a_visitor_less_local_test() {
   list.each(elsewhere(), fn(h) {
     #(h, visitor.is_local(ask("localhost", h, "127.0.0.1")))

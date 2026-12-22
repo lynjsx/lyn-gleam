@@ -80,21 +80,16 @@ pub fn DeliveryQuote() {
 ```
 
 ```gleam
-// src/notes_app.gleam
+// src/boot.gleam
 import gleam/result
 import lyn/batteries
 import lyn/db
-import lyn/env
-import lyn/ffi
 import lyn/json.{JArr, JNull, JObj}
 import lyn/rpc
 import lyn/ssr
 import lyn/validation
 
-pub fn boot(_app_id: String, project_dir: String) -> Nil {
-  let dir = env.data_dir(project_dir)
-  let _ = ffi.mkdir_p(dir)
-  let assert Ok(_) = db.connect("sqlite:" <> dir <> "/notes.sqlite")
+pub fn boot(_app_id: String, _project_dir: String) -> Nil {
   let assert Ok(_) =
     db.execute(
       "CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL)",
@@ -107,14 +102,14 @@ pub fn boot(_app_id: String, project_dir: String) -> Nil {
     name: "notes_list",
     params: [],
     attrs: rpc.empty_attrs(),
-    source_file: "src/notes_app.gleam",
+    source_file: "src/boot.gleam",
     handler: fn(_args, _req) { Ok(all()) },
   ))
   rpc.register(rpc.RpcSpec(
     name: "notes_add",
     params: [rpc.ParamSpec("body", "String", False, JNull)],
     attrs: rpc.empty_attrs(),
-    source_file: "src/notes_app.gleam",
+    source_file: "src/boot.gleam",
     handler: fn(args, _req) { add(args) },
   ))
 }
@@ -139,7 +134,7 @@ fn add(args) {
 ```
 
 ```json
-{ "sources": ["ui"], "pages": "ui/pages", "boot_module": "notes_app" }
+{ "name": "Notes", "bootstrap": "src/boot.gleam", "database": "database/notes.sqlite" }
 ```
 
 - `quote_delivery` and `notes_add` run on the server. The handlers call them as if they were local, without `await`.
@@ -183,8 +178,8 @@ lyngl dev lyn-gleam/examples/kanban --port 8764
 | Live updates | `live()` with channels that are closed until you open them | [Live Updates](docs/live.md) |
 | Background work | Jobs with progress, a cron-like schedule | [Jobs](docs/queue-and-schedule.md) |
 | Storage, mail, cache | Local disk and S3, SMTP, memory and Redis | [Storage](docs/uploads-and-storage.md), [Mail](docs/mail.md), [Cache](docs/cache.md) |
-| Admin console | `/_lyn/admin`: your panels, each with its permission | [Admin Console](docs/admin.md) |
-| Tools | A test client, a language server, Studio, hot reloading | [Testing](docs/testing.md), [Editors](docs/editors.md), [Studio](docs/studio.md), [Deploying](docs/building-and-deploying.md) |
+| Admin console | `/_lyn/admin`: your functions with their forms, tables and charts, each with its permission; roles and groups | [Admin Console](docs/admin.md) |
+| Tools | A test client, a language server, Studio with a component graph, SQL, a profiler and a UI kit, hot reloading | [Testing](docs/testing.md), [Editors](docs/editors.md), [Studio](docs/studio.md), [Deploying](docs/building-and-deploying.md) |
 
 All guides: [docs/README.md](docs/README.md). For AI assistants there is [llms.txt](llms.txt).
 

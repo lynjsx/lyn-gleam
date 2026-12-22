@@ -1,8 +1,13 @@
 {
-  "sources": ["ui/pages", "ui/components"],
+  "name": "Roster",
+  "sources": ["ui"],
   "pages": "ui/pages",
+  "components": "ui/components",
   "public": "public",
   "cache": ".lyn-cache",
   "navigation": "spa",
-  "boot_module": "roster_app"
+  "bootstrap": "src/roster_app.gleam",
+  "database": "database/roster.sqlite",
+  "migrations": "database/migrations",
+  "port": 8080
 }

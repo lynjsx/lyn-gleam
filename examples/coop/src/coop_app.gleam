@@ -1,5 +1,5 @@
 //// Self-Contained BayaniCoop Backend (`examples/coop/src/coop_app.gleam`).
-//// Zero demo logic in `src/lyn/` — dynamically loaded via `lyn.json` `boot_module`.
+//// Zero demo logic in `src/lyn/` — it runs because lyn.json names it as `bootstrap`.
 
 import gleam/float
 import gleam/int

@@ -1,0 +1,116 @@
+# Project structure and lyn.json
+
+Every Lyn port (PHP, Go, Python, Ruby, Gleam and the rest) uses the same project layout and the same `lyn.json` keys, so a Lyn app looks
+the same whatever language runs it. This page is the same in every port; only the code-entry file and the module syntax change. In
+lyn-gleam the code entry is `src/boot.gleam`: Gleam compiles only what is in `src/`, so the app's code can't be in `app/` as in other ports.
+
+## The layout
+
+`lyngl new my-app` creates:
+
+```text
+my-app/
+├── lyn.json              the project's settings (below)
+├── .env                  APP_ENV, APP_KEY (random), APP_NAME; never committed
+├── .gitignore            .env, the cache, build/, database/*.sqlite
+├── gleam.toml            the app's Gleam package, and manifest.toml
+├── ui/
+│   ├── pages/            pages: ui/pages/index.lyngl is /, ui/pages/layout.lyngl wraps them
+│   └── components/       components the pages use
+├── public/               static files (images, CSS, favicon), served as they are
+├── database/
+│   ├── app.sqlite        the default SQLite database (created on first use, gitignored)
+│   └── migrations/       migrations, run in file-name order
+├── src/                  server code in Gleam, with the bootstrap: src/boot.gleam
+└── test/                 optional: gleam test
+```
+
+Other folders under `ui/` are yours: `ui/admin/` for functions of the Admin Console, `ui/billing/` for a team's feature. Every `.lyngl`
+file under a source folder belongs to the project.
+
+## lyn.json
+
+```json
+{
+  "name": "My App",
+  "sources": ["ui"],
+  "pages": "ui/pages",
+  "components": "ui/components",
+  "public": "public",
+  "cache": ".lyn-cache",
+  "navigation": "spa",
+  "bootstrap": "src/boot.gleam",
+  "database": "database/app.sqlite",
+  "migrations": "database/migrations",
+  "port": 8080
+}
+```
+
+Every key may be left out, or be `null`; the default is used then. `lyngl new` writes them all so they are easy to find and change. Paths
+are relative to the folder lyn.json is in (absolute paths work too, except for `bootstrap`).
+
+A key with a wrong value (`"port": "http"`, a number where a folder goes) is named once on the command line (or in the server's log) and
+its default is used: the other keys still count. `lyngl check` and `lyngl build` fail until it is right. Only a wrong `sources` or
+`bootstrap`, or a file that isn't a JSON object, stops the app: without its bootstrap it would run without its sign-in and access rules.
+Keys Lyn doesn't know are ignored. lyn.json may be saved with Windows line endings and a byte order mark.
+
+| Key | Meaning | Default |
+| --- | --- | --- |
+| `name` | The app's name: the Admin Console's title (`<name> Admin`) | none (`Lyn Admin`) |
+| `sources` | The source folders. A `.lyngl` file names its module itself, so this is a list; an object (`{"ui": "…"}`, as ports with namespaces write it) is read as its keys | `["ui"]`, and `"src"` when it has `.lyngl` files |
+| `pages` | The pages folder; `false` for none | `ui/pages` |
+| `components` | The components folder: where `lyngl ui:add`, Studio's UI kit and the generators put components | `ui/components` |
+| `public` | Static files, served as they are (never dotfiles) | `public` |
+| `cache` | Compiled files and sign-ins | `.lyn-cache` |
+| `navigation` | `"spa"`: links load the next page in the background and keep shared layouts alive; `"mpa"`: every link loads a whole page | `"spa"` |
+| `bootstrap` | The Gleam file every entry point runs first (`pub fn boot(app_id: String, project_dir: String) -> Nil`): sign-in, jobs, endpoints, another database | `src/boot.gleam` when that file exists |
+| `database` | The default SQLite database: used when the bootstrap connects no database. Opened on the first query | none |
+| `migrations` | The migrations folder: `lyngl migrate`, `lyngl make:migration`, Studio's Migrations tab | `database/migrations` |
+| `port` | The port `lyngl dev` and `lyngl serve` listen on unless `--port` is given | `8080` |
+
+lyn-gleam: `"ssr"` is accepted as another name for `"mpa"`. `DB_DSN` in `.env` (`sqlite:/srv/data/app.sqlite`) names another database
+than `database`. SQLite is the only driver: an app with a `DB_DSN` for MySQL or PostgreSQL doesn't start instead of writing to an empty
+file; use a Gleam package for those in the bootstrap.
+
+## Folder names and case
+
+The standard folders are lowercase: `ui/pages`, `ui/components`. Gleam's own rule for modules fits: `module app/components`, and a
+component's file is named after it in snake case (`ui/components/data_grid.lyngl` has `DataGrid`).
+
+## Compatibility
+
+Projects made before this layout keep working unchanged:
+
+- `"boot_module": "my_app"` still names the bootstrap, and `"title"` the app.
+- `migrations/` is still read when there is no `database/migrations/`, and `data/` when there is no `database/` (what `env.data_dir`
+  gives).
+- `.lyngl` files in `src/` are still found when `sources` isn't set.
+- Each older name prints one line that says the new one, once per start: `lyn.json: "title" is now "name"`,
+  `lyn.json: "boot_module": "my_app" is now "bootstrap": "src/my_app.gleam"`,
+  `The migrations folder is now database/migrations (migrations/ is still read)`. With both names in lyn.json, the new one counts.
+
+`lyngl new` only writes the standard layout.
+
+## What `lyngl new` writes
+
+`lyn.json` with every key above, `.env` with a random `APP_KEY`, `.gitignore`, `gleam.toml` and `manifest.toml`, `src/boot.gleam`,
+`ui/pages/layout.lyngl`, `ui/pages/index.lyngl`, `ui/components/greeter.lyngl`, `public/app.css` and `database/migrations/` (with a
+`.gitkeep`). lyn-gleam has one preset.
+
+The app's name comes from its folder: `lyngl new my-shop` names it "My Shop" in `lyn.json` and `.env`. `lyngl new` makes a new folder, or
+fills an empty one; it never writes into a folder that has files in it.
+
+## Upgrading an existing project
+
+Nothing has to change. To use the standard layout:
+
+1. Write `"bootstrap": "src/my_app.gleam"` instead of `"boot_module": "my_app"`. The file may keep its name; `src/boot.gleam` is found
+   without the key.
+2. Move `migrations/` to `database/migrations/`. The names of the files stay, so what ran already doesn't run again.
+3. Move the database: with the server stopped, move all of `data/` to `database/` (`-wal` and `-shm` files too), and add
+   `/database/*.sqlite*` to `.gitignore`. Or leave it, and name it: `"database": "data/app.sqlite"`.
+4. Rename `"title"` to `"name"`, set `"sources": ["ui"]`, and add the keys you want: `components`, `database`, `migrations`, `port`.
+5. `"navigation": "ssr"` may become `"mpa"`; both work.
+
+What else is new since 0.3: `LYN_STUDIO_HOSTS` is the name for `LYN_ALLOWED_HOSTS`, which is still read, and the
+[Admin Console](admin.md) checks the host name in development also when it has a password: put a tunnel's name into `LYN_ADMIN_HOSTS`.

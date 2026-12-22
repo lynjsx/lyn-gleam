@@ -127,7 +127,7 @@ An `Error` or a crash undoes everything. A transaction inside another is a savep
 ## Migrations
 
 ```sql
--- migrations/1766100000_create_teas.sql
+-- database/migrations/20261219_104500_create_teas.sql
 CREATE TABLE teas (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, price INTEGER NOT NULL);
 CREATE INDEX teas_price ON teas (price);
 -- down
@@ -138,6 +138,7 @@ DROP TABLE teas;
 lyngl make:migration create_teas
 lyngl migrate
 lyngl migrate:rollback
+lyngl migrate:status
 ```
 
 Files run in the order of their names, each once and in a transaction.

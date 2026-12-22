@@ -40,6 +40,8 @@ User=shop
 WantedBy=multi-user.target
 ```
 
+The database of lyn.json is in the app's folder; `DB_DSN=sqlite:/var/lib/shop/app.sqlite` puts it elsewhere.
+
 `/etc/shop.env` holds `APP_KEY=…` (from `openssl rand -hex 32`), readable by root only. The user `shop` must be able to write to
 `LYN_DATA_DIR` and `.lyn-cache`. A second service runs `lyngl queue:work /srv/shop`, a third `lyngl schedule:work /srv/shop`.
 
@@ -59,7 +61,7 @@ shop.example.com {
 | Errors | The message | "Something went wrong"; details on stderr |
 | `APP_KEY` | made up when missing | needed for tokens, OAuth and signed links |
 | Mail without a server | kept in memory | an error |
-| Admin console | offers the admins of `use_accounts` as buttons, for this computer | asks for a password |
+| Admin console | on; offers the administrators as buttons, for this computer | off until the app or `LYN_ADMIN_PASSWORD` turns it on, and asks for a password |
 
 ## Limits of the server
 

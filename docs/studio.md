@@ -1,27 +1,45 @@
 # Lyn Studio
 
-`lyngl dev` serves development tools at `/_lyn/studio`:
+`lyngl dev` serves development tools at `/_lyn/studio`: the same page, with the same API, in every Lyn port.
 
-| Screen | Shows |
+| Tab | What it shows and does |
 | --- | --- |
-| Overview | Counts of pages, components and functions, and the environment with secrets masked |
-| Routes | Pages, endpoints and server functions |
-| Components | The component graph: props, what renders what, layouts, and who reads or writes each context |
-| Database | Tables and their rows |
-| Jobs | Waiting, running, done and failed |
-| Profiler | The last requests: status, time, SQL statements, errors |
+| Overview | Counts of files, components, pages, endpoints and functions, the last compile, the database, `.env` (values masked; one at a time after a click), the cache's keys |
+| Routes | Pages with their layouts, endpoints, server functions with their callers, services; a playground that calls a function through `/_lyn/rpc` |
+| Components | [The component graph](#components-the-component-graph) |
+| Auth | Try the app as another account, each route's guards, the middleware |
+| Database | Tables with their columns and rows (secret columns too: it is your development database), an SQL field, migrations: run and undo |
+| Queue | Waiting, running and failed jobs: run some, try again, remove |
+| Profiler | The last requests with their time, SQL statements, parameters and answer, secrets masked |
+| UI Kit | Adds the kit's components; shows and installs components of a GitHub repository (`lynjsx/gleam-components` unless you name another); makes a CRUD page for a table; writes a component as a file for other projects and installs one |
+| Diagnostics | What `lyngl check` finds |
+
+- **SQL** runs one `SELECT` that only reads, until you tick "Allow write queries".
+- **Try as** (Auth) signs only your own browser in as one of the first 50 rows of the `users` table. An app that keeps its accounts
+  elsewhere names them: `auth.use_accounts(fn(limit) { … })`. It is for development, and ends with "Stop" or another sign-in.
+- **Installed components** are recorded in `lyn-ui.lock.json` with their repository, commit and SHA-256. Commit that file: a download that
+  differs from it is refused.
+- **Live Demo** of a component on GitHub is somebody else's code, so it doesn't run in the dev server. An Erlang of its own compiles and
+  shows it, without your `.env`, environment, database and functions, in a new folder that is removed afterwards, with limits on time,
+  output and memory; on macOS also without connections and without your files. That is a layer, not a container: Studio asks before it runs
+  one from a repository other than the default one. The page is shown in a sandboxed frame.
+
+`/_lyn/studio/api/schedule` lists the scheduled tasks and `/_lyn/studio/api/env` the masked settings as JSON; the page has no tab for the
+tasks. `lyngl schedule:list` shows them too.
 
 ## Who can open it
 
 Studio, hot reloading and source maps are for you, at this computer. In production they don't exist.
 
-- The name in the address bar is `localhost`, one that ends in `.localhost`, `127.0.0.1` or `[::1]`. Another name of yours, such as
-  `myapp.test`, goes into `LYN_ALLOWED_HOSTS`.
-- Pages of other sites are refused.
+- The name in the address bar is `localhost`, one that ends in `.localhost`, or an IP address. Another name of yours, such as
+  `myapp.test`, goes into `LYN_STUDIO_HOSTS` (`LYN_ALLOWED_HOSTS` is its older name) or `app.allow_studio_hosts`.
+- Pages of other sites are refused, and changes need `POST` and the header `X-Lyn-Studio: 1`, which only Studio's own page sends.
 - So are visitors of a tunnel or proxy that says whom it connects for, as ngrok and cloudflared do, whatever name they use. They connect
   from this computer too, so Lyn also reads the address they pass on (`X-Forwarded-For`, `X-Real-IP`, `CF-Connecting-IP`,
-  `True-Client-IP`, `X-Client-IP`, `X-Cluster-Client-IP`, `Fly-Client-IP`, `Forwarded`) and the name in `X-Forwarded-Host`. The answer
-  is a 403 that says which header it was.
+  `True-Client-IP`, `X-Client-IP`, `X-Cluster-Client-IP`, `Fly-Client-IP`, `Forwarded`, and names that end in one of these) and the name in
+  `X-Forwarded-Host`. The answer is a 403 that says which header it was.
+- `app.guard_studio(app_id, guard, in_production)` lets your own function decide instead of "this computer". With `True` at the end,
+  Studio is there in production too, for those it lets in.
 
 ### Tunnels and proxies
 

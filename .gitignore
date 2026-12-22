@@ -5,5 +5,7 @@ erl_crash.dump
 /priv/sqlite/lyn_sqlite_port
 /priv/sqlite/lyn_sqlite_port.*[0-9]
 .lyn-cache/
+# what the example apps write (data/: until the standard layout)
+examples/*/database/
 examples/*/data/
 node_modules/
