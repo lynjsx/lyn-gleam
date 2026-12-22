@@ -12,6 +12,7 @@ import gleam/int
 import gleam/list
 import gleam/result
 import gleam/string
+import lyn/db
 import lyn/dev_json
 import lyn/ffi
 import lyn/html
@@ -42,8 +43,11 @@ const min_secret = 4
 pub fn is_sensitive(name: String) -> Bool {
   let letters = ffi.regex_replace_all(string.lowercase(name), "[^a-z0-9]+", "")
   list.any(secret_names, string.contains(letters, _))
-  // (not `className`)
-  || ffi.regex_match(name, "(?i)(?<![A-Za-z])ssn(?![a-z])")
+  // (`user_ssn` and `userSSN`, not `className`)
+  || ffi.regex_match(
+    name,
+    "(?i:(?<![A-Za-z])ssn(?![a-z]))|(?<=[a-z])S(?:SN|sn)(?![a-z])",
+  )
 }
 
 // --- What the secrets are ---
@@ -297,15 +301,26 @@ fn columns(sql: String) -> List(#(Int, String)) {
       "(?s)'(?:[^']|'')*+'|--[^\\n]*|/\\*.*?\\*/",
       "''",
     )
+  let bare = ffi.regex_replace_all(_, "[\\s\"`\\[\\]]+", "")
   let #(names, values) = case
     ffi.regex_find_all(
       plain,
-      "(?is)\\A\\s*(?:INSERT(?:\\s+OR\\s+\\w+)?|REPLACE)\\s+INTO\\s+[^\\s(]+(?:\\s+AS\\s+\\w+)?\\s*\\(([^)]*)\\)\\s*VALUES(.*)\\z",
+      "(?is)\\A\\s*(?:INSERT(?:\\s+OR\\s+\\w+)?|REPLACE)\\s+INTO\\s+([^\\s(]+)(?:\\s+AS\\s+\\w+)?\\s*(\\(([^)]*)\\)\\s*)?VALUES(.*)\\z",
     )
   {
-    [[names, values]] -> #(
-      string.split(names, ",")
-        |> list.map(ffi.regex_replace_all(_, "[\\s\"`\\[\\]]+", "")),
+    // Without a list of columns the values are the table's, in its order
+    [[table, "", _, values]] -> {
+      let table = bare(table)
+      let table = result.unwrap(list.last(string.split(table, ".")), table)
+      #(
+        db.columns(table)
+          |> result.unwrap([])
+          |> list.map(fn(c) { c.name }),
+        values,
+      )
+    }
+    [[_, _, names, values]] -> #(
+      string.split(names, ",") |> list.map(bare),
       values,
     )
     _ -> #([], "")
