@@ -23,19 +23,17 @@ pub fn has_crlf_nul(s: String) -> Bool {
   || string.contains(s, ffi.codepoint_to_utf8(0))
 }
 
-/// H-09: Reject protocol-relative (`//evil.com`), cross-origin absolute URLs, `javascript:`, backslashes, and control chars.
+/// H-09: Only an address of this site. Browsers leave tabs and newlines out of an address
+/// (`/<tab>/evil.example` is `//evil.example`), read a backslash as a slash, and take
+/// `https:evil.example` for another site.
 pub fn safe_redirect_location(loc: String) -> Result(String, String) {
   let trimmed = string.trim(loc)
-  let lower = string.lowercase(trimmed)
   case
     trimmed == ""
-    || has_crlf_nul(trimmed)
-    || string.contains(trimmed, "\\")
-    || string.starts_with(trimmed, "//")
-    || string.starts_with(lower, "javascript:")
-    || string.starts_with(lower, "vbscript:")
-    || string.starts_with(lower, "data:")
-    || { !string.starts_with(trimmed, "/") && string.contains(trimmed, "://") }
+    || ffi.regex_match(
+      trimmed,
+      "[\\x00-\\x1f\\x7f\\\\]|\\A//|\\A[A-Za-z][A-Za-z0-9+.-]*:",
+    )
   {
     True -> Error("Unsafe redirect location blocked (H-09): " <> trimmed)
     False -> Ok(trimmed)
