@@ -35,22 +35,29 @@ pub fn is_production() -> Bool {
   e == "production" || e == "prod"
 }
 
+/// Reads a `.env` file: `NAME=value`, also with `export` before it, quotes around the value and a comment after it. A
+/// variable that the program was started with keeps its value.
 pub fn load(path: String) -> Result(Nil, String) {
   case ffi.read_file_utf8(path) {
     Error(e) -> Error(e)
     Ok(content) -> {
-      content
+      // (Windows editors may put a byte order mark before the first name)
+      ffi.regex_replace_all(content, "\\A\\x{FEFF}", "")
       |> exact.split("\n")
       |> list.each(fn(raw) {
-        let line = string.trim(raw)
+        let line = case string.trim(raw) {
+          "export " <> rest | "export\t" <> rest -> string.trim(rest)
+          line -> line
+        }
         case line == "" || string.starts_with(line, "#") {
           True -> Nil
           False ->
             case exact.split_once(line, "=") {
               Ok(#(k, v)) -> {
                 let key = string.trim(k)
-                let val = strip_quotes(string.trim(v))
-                case key != "" {
+                let val = plain_value(string.trim(v))
+                // (what the program was started with wins over the file)
+                case key != "" && ffi.env_get(key) == Error(Nil) {
                   True -> set_var(key, val)
                   False -> Nil
                 }
@@ -64,13 +71,12 @@ pub fn load(path: String) -> Result(Nil, String) {
   }
 }
 
-fn strip_quotes(s: String) -> String {
-  case
-    { string.starts_with(s, "\"") && string.ends_with(s, "\"") }
-    || { string.starts_with(s, "'") && string.ends_with(s, "'") }
-  {
-    True -> exact.slice(s, 1, exact.length(s) - 2)
-    False -> s
+/// A value without its quotes and without the comment after it. In quotes, `#` is a sign as any other; without them a
+/// comment begins at a `#` that has a blank before it.
+fn plain_value(text: String) -> String {
+  case ffi.regex_find_all(text, "(?s)\\A([\"'])(.*?)\\1\\s*(?:#.*)?\\z") {
+    [[_, inner, ..], ..] -> inner
+    _ -> ffi.regex_replace_all(text, "(?s)(?:\\A|\\s+)#.*\\z", "")
   }
 }
 
