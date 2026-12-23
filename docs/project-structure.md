@@ -169,7 +169,6 @@ The old layout keeps working; [what an app from 0.3 can notice](#what-an-app-fro
 - A task whose claim fails counts as failed; it was skipped. `lyngl schedule:run` ends with 1 when a task failed.
 - The numbers of live events begin at the clock's milliseconds, so they don't start over with a new database or server.
 - Limits count an IPv6 visitor by the network (`/64`), not by the single address.
-- `crud_save` leaves a column that isn't among the values as it is; it was emptied.
 
 **Gleam code**
 
