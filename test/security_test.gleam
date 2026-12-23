@@ -231,6 +231,25 @@ pub fn h08_h09_h10_http_and_static_guards_test() {
   should.be_error(html.safe_redirect_location("https://evil.com/phish"))
   should.be_error(html.safe_redirect_location("//evil.com/phish"))
   should.be_ok(html.safe_redirect_location("/dashboard?tab=1"))
+  // A browser drops tabs and newlines in an address, reads \\ as / and needs no // after a scheme
+  list.each(
+    [
+      "/\t/other.example", "\t//other.example", "/\n/other.example",
+      "/\r/other.example", "/\\other.example", "\\\\other.example",
+      "http:/other.example", "https:other.example", "HTTPS:/other.example",
+      "javascript:alert(1)", "mailto:a@other.example", "", " ",
+    ],
+    fn(to) {
+      #(to, html.safe_redirect_location(to) |> is_error)
+      |> should.equal(#(to, True))
+      http.response_redirect(to, 302)
+      |> http.response_header("location")
+      |> should.equal("")
+    },
+  )
+  list.each(["/", "/a//b", "/é?q=a:b", "next/page", "?page=2", "#top"], fn(to) {
+    html.safe_redirect_location(to) |> should.equal(Ok(to))
+  })
 
   let tmp_pub = "/tmp/lyn-gleam-pub-" <> crypto.random_hex(4)
   let _ = ffi.mkdir_p(tmp_pub)
@@ -403,4 +422,11 @@ pub fn h21_h25_h28_h29_h31_guards_test() {
   testing.admin_api(tc, "GET", "/overview", JNull).status
   |> should.equal(401)
   env.unset_var("APP_ENV")
+}
+
+fn is_error(r: Result(a, b)) -> Bool {
+  case r {
+    Ok(_) -> False
+    Error(_) -> True
+  }
 }
