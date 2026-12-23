@@ -6,6 +6,7 @@ import gleam/list
 import gleam/string
 import gleeunit/should
 import lyn/auth
+import lyn/batteries
 import lyn/ffi
 import lyn/project
 
@@ -100,10 +101,13 @@ pub fn the_gleam_code_in_the_guides_builds_test() {
         }
       })
     })
+  // (and on the version: the manifest.toml that a build leaves there locks it)
   let dir =
     ffi.cwd()
     <> "/build/guides/gleam_"
-    <> stamp(string.concat(list.map(files, fn(f) { f.2 })))
+    <> stamp(
+      string.concat([batteries.version, ..list.map(files, fn(f) { f.2 })]),
+    )
   ffi.write_file_utf8(
     dir <> "/gleam.toml",
     "name = \"guides\"\nversion = \"1.0.0\"\n[dependencies]\ngleam_stdlib = \">= 1.0.0 and < 2.0.0\"\nlyn_gleam = { path = \"../../..\" }\n[dev_dependencies]\ngleeunit = \">= 1.0.0 and < 2.0.0\"\n",
