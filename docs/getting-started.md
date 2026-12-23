@@ -146,7 +146,7 @@ hello/
 
 ## Environment variables
 
-`.env` in the app's folder is loaded first. A variable that the process already has wins over the file.
+`.env` in the app's folder is loaded first. A variable that the process already has wins over the file. A `#` with a blank before it starts a comment: put a value that contains one in quotes.
 
 ```text
 APP_ENV=development

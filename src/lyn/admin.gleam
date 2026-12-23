@@ -6,6 +6,7 @@ import gleam/string
 import lyn/auth
 import lyn/crypto
 import lyn/env
+import lyn/exact
 import lyn/ffi
 import lyn/html
 import lyn/http.{type Request, type Response}
@@ -127,7 +128,7 @@ fn env_account() -> Result(#(String, String), Nil) {
     n -> n
   }
   let password = env.get("LYN_ADMIN_PASSWORD", "")
-  case string.length(password) >= 10 {
+  case exact.length(password) >= 10 {
     True -> Ok(#(name, password))
     False -> Error(Nil)
   }
@@ -141,7 +142,7 @@ pub fn has_env_account() -> Bool {
 /// In the session instead of a plain yes: another name or password ends it.
 fn env_mark(account: #(String, String)) -> String {
   crypto.sha256_hex(
-    int.to_string(string.length(account.0))
+    int.to_string(exact.length(account.0))
     <> ":"
     <> account.0
     <> ":"
@@ -220,7 +221,7 @@ pub fn handle(cfg: AdminConfig, req: Request) -> Response {
   let path = html.canonical_path(req.path)
   let sub = case path == cfg.prefix {
     True -> "/"
-    False -> string.drop_start(path, string.length(cfg.prefix))
+    False -> exact.drop_start(path, exact.length(cfg.prefix))
   }
   let is_api = string.starts_with(sub, "/api/")
   let get = req.method == "GET" || req.method == "HEAD"
@@ -443,8 +444,8 @@ fn dev_picker(req: Request) -> String {
 fn slugify_group(name: String) -> String {
   name
   |> string.lowercase
-  |> string.replace(" ", "-")
-  |> string.replace("&", "and")
+  |> exact.replace(" ", "-")
+  |> exact.replace("&", "and")
 }
 
 fn handle_schema(cfg: AdminConfig) -> Response {
@@ -652,19 +653,19 @@ fn render_ui_template(
   let html_str = case ffi.read_file_utf8(path) {
     Ok(s) ->
       s
-      |> string.replace("__ADMIN_TITLE__", html.escape(cfg.title))
-      |> string.replace("__ADMIN_PREFIX__", html.escape(cfg.prefix))
-      |> string.replace("__BASE_JSON__", base_json)
-      |> string.replace("__STUDIO_LINK__", studio_link)
-      |> string.replace("__DEV_PICKER__", dev_picker(req))
-      |> string.replace(
+      |> exact.replace("__ADMIN_TITLE__", html.escape(cfg.title))
+      |> exact.replace("__ADMIN_PREFIX__", html.escape(cfg.prefix))
+      |> exact.replace("__BASE_JSON__", base_json)
+      |> exact.replace("__STUDIO_LINK__", studio_link)
+      |> exact.replace("__DEV_PICKER__", dev_picker(req))
+      |> exact.replace(
         "__REASON__",
         "You do not have permission to access this console.",
       )
-      |> string.replace("{{PREFIX}}", html.escape(cfg.prefix))
-      |> string.replace("{{TITLE}}", html.escape(cfg.title))
-      |> string.replace("{{STUDIO_URL}}", html.escape(cfg.studio_url))
-      |> string.replace("{{CSRF_TOKEN}}", html.escape(auth.csrf_token()))
+      |> exact.replace("{{PREFIX}}", html.escape(cfg.prefix))
+      |> exact.replace("{{TITLE}}", html.escape(cfg.title))
+      |> exact.replace("{{STUDIO_URL}}", html.escape(cfg.studio_url))
+      |> exact.replace("{{CSRF_TOKEN}}", html.escape(auth.csrf_token()))
     Error(_) ->
       "<!doctype html><html><body><h1>"
       <> html.escape(cfg.title)

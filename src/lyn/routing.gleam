@@ -8,6 +8,7 @@ import gleam/order
 import gleam/string
 import lyn/auth
 import lyn/env
+import lyn/exact
 import lyn/ffi
 import lyn/guard
 import lyn/html
@@ -74,8 +75,8 @@ pub fn normalize_pattern(pat: String) -> String {
     True -> "/" <> p
     False -> p
   }
-  case string.length(p) > 1 && string.ends_with(p, "/") {
-    True -> string.slice(p, 0, string.length(p) - 1)
+  case exact.length(p) > 1 && string.ends_with(p, "/") {
+    True -> exact.slice(p, 0, exact.length(p) - 1)
     False -> p
   }
 }
@@ -92,16 +93,16 @@ pub fn parse_segments(
     True -> []
     False ->
       trimmed
-      |> string.split("/")
+      |> exact.split("/")
       |> list.map(fn(seg) {
         let is_param =
           { string.starts_with(seg, "{") && string.ends_with(seg, "}") }
           || { string.starts_with(seg, "[") && string.ends_with(seg, "]") }
         case is_param {
           True -> {
-            let inner = string.slice(seg, 1, string.length(seg) - 2)
+            let inner = exact.slice(seg, 1, exact.length(seg) - 2)
             case string.starts_with(inner, "...") {
-              True -> CatchAllSeg(string.drop_start(inner, 3))
+              True -> CatchAllSeg(exact.drop_start(inner, 3))
               False -> {
                 let pt = case list.key_find(param_types, inner) {
                   Ok(t) -> t
@@ -119,11 +120,11 @@ pub fn parse_segments(
 
 fn trim_slashes(s: String) -> String {
   let s1 = case string.starts_with(s, "/") {
-    True -> trim_slashes(string.drop_start(s, 1))
+    True -> trim_slashes(exact.drop_start(s, 1))
     False -> s
   }
   case string.ends_with(s1, "/") {
-    True -> trim_slashes(string.slice(s1, 0, string.length(s1) - 1))
+    True -> trim_slashes(exact.slice(s1, 0, exact.length(s1) - 1))
     False -> s1
   }
 }
@@ -144,12 +145,12 @@ fn specificity_key(segs: List(Segment), pat: String) -> String {
 
 pub fn file_path_to_pattern(rel_path: String) -> String {
   let no_ext = case string.ends_with(rel_path, ".lyngl") {
-    True -> string.slice(rel_path, 0, string.length(rel_path) - 6)
+    True -> exact.slice(rel_path, 0, exact.length(rel_path) - 6)
     False -> rel_path
   }
   let segs =
     no_ext
-    |> string.split("/")
+    |> exact.split("/")
     |> list.filter(fn(s) { s != "" })
   let segs = case list.reverse(segs) {
     [last, ..rest] ->
@@ -276,7 +277,7 @@ pub fn match_segments(
   let p_segs =
     path
     |> trim_slashes
-    |> string.split("/")
+    |> exact.split("/")
     |> list.filter(fn(s) { s != "" })
   do_match_segs(segs, p_segs, [])
 }
@@ -435,7 +436,7 @@ fn merge_req_params(
       list.key_set(acc, pair.0, JStr(pair.1))
     })
   let ct = string.lowercase(http.header(req, "content-type", ""))
-  case string.contains(ct, "application/json") {
+  case exact.contains(ct, "application/json") {
     True ->
       case json.parse(http.body_text(req)) {
         Ok(JObj(pairs)) ->

@@ -3,6 +3,7 @@
 
 import gleam/list
 import gleam/string
+import lyn/exact
 import lyn/ffi
 import lyn/http.{type Request}
 
@@ -38,13 +39,13 @@ pub fn remote_header(req: Request) -> Result(String, Nil) {
       "forwarded" -> list.any(forwarded_for(h.1), is_remote_hop)
       // a tunnel that asks for localhost here says in this one which name the visitor used
       "x-forwarded-host" ->
-        list.any(string.split(h.1, ","), is_other_host(_, req))
+        list.any(exact.split(h.1, ","), is_other_host(_, req))
       _ ->
         list.any(address_headers, string.ends_with(name, _))
-        && list.any(string.split(h.1, ","), is_remote_hop)
+        && list.any(exact.split(h.1, ","), is_remote_hop)
     }
     case remote {
-      True -> Ok(name <> ": " <> string.slice(h.1, 0, 100))
+      True -> Ok(name <> ": " <> exact.slice(h.1, 0, 100))
       False -> Error(Nil)
     }
   })
@@ -64,10 +65,10 @@ pub fn reason(req: Request) -> String {
 /// The `for=` values of a Forwarded header (RFC 7239), each up to the next separator, in
 /// quotes or not: whatever else stands there makes the address unreadable.
 fn forwarded_for(value: String) -> List(String) {
-  string.replace(value, ";", ",")
-  |> string.split(",")
+  exact.replace(value, ";", ",")
+  |> exact.split(",")
   |> list.filter_map(fn(pair) {
-    case string.split_once(pair, "=") {
+    case exact.split_once(pair, "=") {
       Ok(#(key, hop)) ->
         case string.lowercase(string.trim(key)) {
           "for" -> Ok(hop)
@@ -96,7 +97,7 @@ fn is_remote_hop(raw: String) -> Bool {
 }
 
 fn is_other_host(raw: String, req: Request) -> Bool {
-  let name = string.trim(string.replace(raw, "\"", ""))
+  let name = string.trim(exact.replace(raw, "\"", ""))
   name != ""
   && !is_local_host(name)
   && http.bare_host(name) != http.host_name(req)

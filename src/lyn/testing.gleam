@@ -6,6 +6,7 @@ import gleam/list
 import gleam/string
 import lyn/app
 import lyn/crypto
+import lyn/exact
 import lyn/ffi
 import lyn/http.{type Response}
 import lyn/json.{type JVal, JArr, JObj, JStr}
@@ -52,11 +53,11 @@ fn absorb_set_cookies(tc: TestClient, res: Response) -> Nil {
       case string.lowercase(pair.0) == "set-cookie" {
         False -> jar
         True -> {
-          let first = case string.split_once(pair.1, ";") {
+          let first = case exact.split_once(pair.1, ";") {
             Ok(#(kv, _)) -> kv
             Error(_) -> pair.1
           }
-          case string.split_once(first, "=") {
+          case exact.split_once(first, "=") {
             Ok(#(k, v)) -> list.key_set(jar, string.trim(k), string.trim(v))
             Error(_) -> jar
           }

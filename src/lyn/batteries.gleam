@@ -16,6 +16,7 @@ import lyn/auth
 import lyn/crypto
 import lyn/db
 import lyn/env
+import lyn/exact
 import lyn/ffi
 import lyn/html
 import lyn/http.{type Request, type Response}
@@ -116,7 +117,7 @@ fn cache_sweep() -> Nil {
     True -> {
       ffi.kv_keys_prefix(cache_prefix)
       |> list.each(fn(k) {
-        cache_get(string.drop_start(k, string.length(cache_prefix)))
+        cache_get(exact.drop_start(k, exact.length(cache_prefix)))
       })
       ffi.kv_keys_prefix(cache_tag_prefix)
       |> list.each(fn(k) {
@@ -244,8 +245,8 @@ fn disk(name: String) -> Result(DiskConfig, String) {
 
 fn normalize_storage_key(key: String) -> Result(String, String) {
   let segs =
-    string.replace(key, "\\", "/")
-    |> string.split("/")
+    exact.replace(key, "\\", "/")
+    |> exact.split("/")
     |> list.filter(fn(s) { s != "" && s != "." })
   case
     segs == []
@@ -260,7 +261,7 @@ fn normalize_storage_key(key: String) -> Result(String, String) {
 /// The file of a key. A link on the way there could lead out of the folder.
 fn local_path(root: String, key: String) -> Result(String, String) {
   use clean <- result.try(normalize_storage_key(key))
-  string.split(clean, "/")
+  exact.split(clean, "/")
   |> list.try_fold(root, fn(at, seg) {
     let next = at <> "/" <> seg
     case ffi.is_symlink(next) {
@@ -311,7 +312,7 @@ fn s3(
 fn s3_place(d: DiskConfig, key: String) -> #(String, String) {
   let assert S3Disk(bucket, region, _, _, endpoint, _) = d
   let path =
-    string.split(key, "/")
+    exact.split(key, "/")
     |> list.map(html.url_encode)
     |> string.join("/")
   case endpoint {
@@ -394,7 +395,7 @@ pub fn storage_temporary_url(
       let expires = ffi.now_sec() + int.max(1, ttl_sec)
       use sig <- result.map(link_signature(disk_name, sk, clean, expires))
       let path =
-        string.split(clean, "/")
+        exact.split(clean, "/")
         |> list.map(html.url_encode)
         |> string.join("/")
       url_prefix
@@ -431,16 +432,16 @@ pub fn storage_response(req: Request) -> Result(Response, Nil) {
   let place =
     ffi.kv_keys_prefix(disk_prefix)
     |> list.find_map(fn(k) {
-      let name = string.drop_start(k, string.length(disk_prefix))
+      let name = exact.drop_start(k, exact.length(disk_prefix))
       case disk(name) {
         Ok(LocalDisk(_, prefix, _)) if prefix != "" ->
           case string.starts_with(req.path, prefix <> "/") {
             True ->
               Ok(#(
                 name,
-                html.url_decode(string.drop_start(
+                html.url_decode(exact.drop_start(
                   req.path,
-                  string.length(prefix) + 1,
+                  exact.length(prefix) + 1,
                 )),
               ))
             False -> Error(Nil)
@@ -480,7 +481,7 @@ pub fn download(data: BitArray, name: String) -> Response {
     _ -> #("application/octet-stream", "attachment")
   }
   let file =
-    string.split(name, "/")
+    exact.split(name, "/")
     |> list.last
     |> result.unwrap("file")
     |> ffi.regex_replace_all("[^A-Za-z0-9._-]+", "_")
@@ -517,13 +518,13 @@ pub fn s3_presigned_url(
 fn s3_link(d: DiskConfig, key: String, method: String, ttl_sec: Int) -> String {
   let assert S3Disk(_, region, access_key, secret_key, _, _) = d
   let #(endpoint, uri) = s3_place(d, key)
-  let host = case string.split_once(endpoint, "://") {
+  let host = case exact.split_once(endpoint, "://") {
     Ok(#(_, h)) -> h
     Error(_) -> endpoint
   }
   let ttl = int.max(1, int.min(604_800, ttl_sec))
   let amz_date = ffi.amz_date()
-  let date_stamp = string.slice(amz_date, 0, 8)
+  let date_stamp = exact.slice(amz_date, 0, 8)
   let scope = date_stamp <> "/" <> region <> "/s3/aws4_request"
   let q =
     "X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential="
@@ -1291,7 +1292,7 @@ fn cron_fields(expression: String) -> Result(List(#(Bool, List(Int))), String) {
     "@hourly" -> "0 * * * *"
     t -> t
   }
-  let fields = string.split(ffi.regex_replace_all(text, "\\s+", " "), " ")
+  let fields = exact.split(ffi.regex_replace_all(text, "\\s+", " "), " ")
   case fields {
     [mi, h, d, mo, dow] ->
       list.try_map(
@@ -1304,7 +1305,7 @@ fn cron_fields(expression: String) -> Result(List(#(Bool, List(Int))), String) {
         ],
         fn(f) {
           let #(field, low, high, names) = f
-          string.split(field, ",")
+          exact.split(field, ",")
           |> list.try_map(cron_part(_, low, high, names))
           |> result.map(fn(vs) {
             #(string.starts_with(field, "*"), list.flatten(vs))
@@ -1338,13 +1339,13 @@ fn cron_part(
       False -> Error(Nil)
     }
   }
-  let #(range, step) = case string.split_once(part, "/") {
+  let #(range, step) = case exact.split_once(part, "/") {
     Ok(#(r, s)) -> #(r, int.parse(s))
     Error(_) -> #(part, Ok(1))
   }
-  let stepped = string.contains(part, "/")
+  let stepped = exact.contains(part, "/")
   use step <- result.try(step)
-  use #(a, b) <- result.try(case range, string.split_once(range, "-") {
+  use #(a, b) <- result.try(case range, exact.split_once(range, "-") {
     "*", _ -> Ok(#(low, high))
     _, Ok(#(x, y)) -> {
       use a <- result.try(number(x))
@@ -1441,8 +1442,8 @@ fn match_channel_pattern(
   case pattern == channel {
     True -> Ok([])
     False -> {
-      let p_segs = string.split(pattern, ":")
-      let c_segs = string.split(channel, ":")
+      let p_segs = exact.split(pattern, ":")
+      let c_segs = exact.split(channel, ":")
       case list.length(p_segs) == list.length(c_segs) {
         False -> Error(Nil)
         True -> match_ch_segs(p_segs, c_segs, [])
@@ -1461,7 +1462,7 @@ fn match_ch_segs(
     [p, ..pt], [c, ..ct] ->
       case string.starts_with(p, "{") && string.ends_with(p, "}") {
         True -> {
-          let name = string.slice(p, 1, string.length(p) - 2)
+          let name = exact.slice(p, 1, exact.length(p) - 2)
           match_ch_segs(pt, ct, [#(name, c), ..acc])
         }
         False ->
@@ -1595,7 +1596,7 @@ pub fn live_handle(req: Request) -> Response {
       let raw_ch = http.query_param(req, "channels", "")
       let channels =
         raw_ch
-        |> string.split(",")
+        |> exact.split(",")
         |> list.map(string.trim)
         |> list.filter(fn(c) { c != "" })
         |> list.unique
@@ -1683,7 +1684,7 @@ pub fn live_handle(req: Request) -> Response {
               let accept = string.lowercase(http.header(req, "accept", ""))
               let is_sse =
                 http.query_param(req, "stream", "") == "1"
-                || string.contains(accept, "text/event-stream")
+                || exact.contains(accept, "text/event-stream")
               case is_sse {
                 True -> {
                   let body = case events {
@@ -1941,7 +1942,7 @@ pub fn mesh_verify_request(
 // 8. UI Kit Generators & LSP 3.17 Protocol Handler
 // ============================================================================
 
-pub const version = "0.3.3"
+pub const version = "0.3.4"
 
 /// Components to copy into a project with `lyngl ui:add`: #(name, what it is, group).
 pub fn uikit_list() -> List(#(String, String, String)) {
@@ -1976,8 +1977,8 @@ pub fn lsp_report(
   text: String,
   problems: fn(String, String) -> List(#(Int, String)),
 ) -> JVal {
-  let path = case string.split_once(uri, "://") {
-    Ok(#(_, p)) -> html.url_decode(string.replace(p, "+", "%2B"))
+  let path = case exact.split_once(uri, "://") {
+    Ok(#(_, p)) -> html.url_decode(exact.replace(p, "+", "%2B"))
     Error(_) -> uri
   }
   let place = fn(line, column) {

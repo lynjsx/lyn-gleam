@@ -3,6 +3,7 @@
 import gleam/list
 import gleam/string
 import lyn/auth
+import lyn/exact
 import lyn/ffi
 import lyn/json.{type JVal, JNull}
 
@@ -116,7 +117,7 @@ pub fn matches_perm(granted: String, required: String) -> Bool {
     False ->
       case string.ends_with(granted, ".*") {
         True -> {
-          let pfx = string.slice(granted, 0, string.length(granted) - 1)
+          let pfx = exact.slice(granted, 0, exact.length(granted) - 1)
           string.starts_with(required, pfx)
         }
         False -> False

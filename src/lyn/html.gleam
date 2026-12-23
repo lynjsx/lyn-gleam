@@ -4,23 +4,24 @@
 import gleam/list
 import gleam/result
 import gleam/string
+import lyn/exact
 import lyn/ffi
 import lyn/json.{type JVal, JArr, JBool, JFloat, JInt, JNull, JObj, JStr}
 import lyn/lang
 
 pub fn escape(s: String) -> String {
   s
-  |> string.replace("&", "&amp;")
-  |> string.replace("<", "&lt;")
-  |> string.replace(">", "&gt;")
-  |> string.replace("\"", "&quot;")
-  |> string.replace("'", "&#39;")
+  |> exact.replace("&", "&amp;")
+  |> exact.replace("<", "&lt;")
+  |> exact.replace(">", "&gt;")
+  |> exact.replace("\"", "&quot;")
+  |> exact.replace("'", "&#39;")
 }
 
 pub fn has_crlf_nul(s: String) -> Bool {
-  string.contains(s, "\r")
-  || string.contains(s, "\n")
-  || string.contains(s, ffi.codepoint_to_utf8(0))
+  exact.contains(s, "\r")
+  || exact.contains(s, "\n")
+  || exact.contains(s, ffi.codepoint_to_utf8(0))
 }
 
 /// H-09: Only an address of this site. Browsers leave tabs and newlines out of an address
@@ -42,13 +43,13 @@ pub fn safe_redirect_location(loc: String) -> Result(String, String) {
 
 /// H-10: Canonicalize URL path, collapsing `//`, `.`, and `..` segments.
 pub fn canonical_path(raw: String) -> String {
-  let base = case string.split_once(raw, "?") {
+  let base = case exact.split_once(raw, "?") {
     Ok(#(p, _)) -> p
     Error(_) -> raw
   }
   let segs =
     base
-    |> string.split("/")
+    |> exact.split("/")
     |> list.fold([], fn(acc, seg) {
       case seg {
         "" | "." -> acc
@@ -87,7 +88,7 @@ fn is_unreserved_byte(b: Int) -> Bool {
 }
 
 pub fn url_decode(s: String) -> String {
-  let plus_fixed = string.replace(s, "+", " ")
+  let plus_fixed = exact.replace(s, "+", " ")
   let bytes =
     decode_pct_bytes(ffi.bin_byte_list(ffi.bin_from_utf8(plus_fixed)), [])
   case ffi.utf8_from_bin(ffi.bin_from_bytes(bytes)) {
@@ -122,12 +123,12 @@ pub fn parse_query_string(qs: String) -> List(#(String, String)) {
     "" -> []
     q ->
       q
-      |> string.split("&")
+      |> exact.split("&")
       |> list.filter_map(fn(part) {
         case part {
           "" -> Error(Nil)
           _ ->
-            case string.split_once(part, "=") {
+            case exact.split_once(part, "=") {
               Ok(#(k, v)) -> Ok(#(url_decode(k), url_decode(v)))
               Error(_) -> Ok(#(url_decode(part), ""))
             }
@@ -167,9 +168,9 @@ pub fn sniff_mime(data: BitArray, filename: String) -> String {
 }
 
 pub fn extension_of(path: String) -> String {
-  case list.last(string.split(path, ".")) {
+  case list.last(exact.split(path, ".")) {
     Ok(e) ->
-      case string.contains(path, ".") {
+      case exact.contains(path, ".") {
         True -> e
         False -> ""
       }
@@ -246,12 +247,12 @@ pub fn initials(name: String) -> String {
   let parts =
     name
     |> string.trim
-    |> string.split(" ")
+    |> exact.split(" ")
     |> list.filter(fn(p) { p != "" })
   let chars =
     parts
     |> list.take(2)
-    |> list.map(fn(p) { string.slice(p, 0, 1) })
+    |> list.map(fn(p) { exact.slice(p, 0, 1) })
     |> string.concat
     |> string.uppercase
   case chars {
@@ -359,7 +360,7 @@ fn style(pairs: List(#(String, JVal))) -> String {
 
 /// A ; { or } in a value stays part of the value.
 fn css_escape(s: String) -> String {
-  css_chars(string.to_graphemes(s), [])
+  css_chars(exact.signs(s), [])
   |> list.reverse
   |> string.concat
 }
@@ -380,7 +381,7 @@ pub fn safe_url(url: String, attr: String) -> String {
   let bare = ffi.regex_replace_all(url, "[\\x00-\\x20]", "")
   let allowed = case attr {
     "srcset" ->
-      string.split(url, ",")
+      exact.split(url, ",")
       |> list.all(fn(part) { scheme_ok(string.trim(part), "src") })
     _ -> scheme_ok(bare, attr)
   }

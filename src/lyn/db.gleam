@@ -5,6 +5,7 @@ import gleam/int
 import gleam/list
 import gleam/result
 import gleam/string
+import lyn/exact
 import lyn/ffi
 import lyn/json.{type JVal, JInt, JNull, JObj, JStr}
 
@@ -55,7 +56,7 @@ fn sqlite_unpin() -> Nil
 
 pub fn connect(dsn: String) -> Result(Nil, String) {
   let path = case string.starts_with(dsn, "sqlite:") {
-    True -> string.drop_start(dsn, 7)
+    True -> exact.drop_start(dsn, 7)
     False -> dsn
   }
   sqlite_open(path)
@@ -325,7 +326,7 @@ pub fn select_where(
               let ord_res = case string.trim(order_by) {
                 "" -> Ok("")
                 o ->
-                  case string.split(string.trim(o), " ") {
+                  case exact.split(string.trim(o), " ") {
                     [c] ->
                       case safe_ident(c) {
                         Ok(sc) -> Ok(" ORDER BY " <> sc)
@@ -559,9 +560,9 @@ pub fn migration_files(dir: String) -> List(#(String, String, String)) {
   |> list.filter_map(fn(file) {
     use text <- result.map(ffi.read_file_utf8(dir <> "/" <> file))
     let #(up, down) =
-      string.split_once(string.replace(text, "\r\n", "\n"), "\n-- down\n")
+      exact.split_once(exact.replace(text, "\r\n", "\n"), "\n-- down\n")
       |> result.unwrap(#(text, ""))
-    #(string.drop_end(file, 4), up, down)
+    #(exact.drop_end(file, 4), up, down)
   })
 }
 

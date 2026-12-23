@@ -5,6 +5,7 @@ import gleam/list
 import gleam/string
 import lyn/crypto
 import lyn/db.{type QueryLog}
+import lyn/exact
 import lyn/ffi
 import lyn/html
 import lyn/http.{type Request, type Response}
@@ -99,9 +100,9 @@ pub fn hmr_fingerprint(hmr: HmrState) -> JVal {
   let code_entries = scan_fingerprint(hmr.root_dir, ["lyngl", "gleam"])
   let css_entries = scan_fingerprint(hmr.public_dir, ["css"])
   let code_hash =
-    string.slice(crypto.sha256_hex(string.join(code_entries, "\n")), 0, 16)
+    exact.slice(crypto.sha256_hex(string.join(code_entries, "\n")), 0, 16)
   let css_hash =
-    string.slice(crypto.sha256_hex(string.join(css_entries, "\n")), 0, 16)
+    exact.slice(crypto.sha256_hex(string.join(css_entries, "\n")), 0, 16)
   JObj([#("code", JStr(code_hash)), #("css", JStr(css_hash))])
 }
 

@@ -2,6 +2,7 @@
 
 import gleam/list
 import gleam/string
+import lyn/exact
 import lyn/ffi
 
 const env_prefix = "env:"
@@ -34,22 +35,29 @@ pub fn is_production() -> Bool {
   e == "production" || e == "prod"
 }
 
+/// Reads a `.env` file: `NAME=value`, also with `export` before it, quotes around the value and a comment after it. A
+/// variable that the program was started with keeps its value.
 pub fn load(path: String) -> Result(Nil, String) {
   case ffi.read_file_utf8(path) {
     Error(e) -> Error(e)
     Ok(content) -> {
-      content
-      |> string.split("\n")
+      // (Windows editors may put a byte order mark before the first name)
+      ffi.regex_replace_all(content, "\\A\\x{FEFF}", "")
+      |> exact.split("\n")
       |> list.each(fn(raw) {
-        let line = string.trim(raw)
+        let line = case string.trim(raw) {
+          "export " <> rest | "export\t" <> rest -> string.trim(rest)
+          line -> line
+        }
         case line == "" || string.starts_with(line, "#") {
           True -> Nil
           False ->
-            case string.split_once(line, "=") {
+            case exact.split_once(line, "=") {
               Ok(#(k, v)) -> {
                 let key = string.trim(k)
-                let val = strip_quotes(string.trim(v))
-                case key != "" {
+                let val = plain_value(string.trim(v))
+                // (what the program was started with wins over the file)
+                case key != "" && ffi.env_get(key) == Error(Nil) {
                   True -> set_var(key, val)
                   False -> Nil
                 }
@@ -63,13 +71,12 @@ pub fn load(path: String) -> Result(Nil, String) {
   }
 }
 
-fn strip_quotes(s: String) -> String {
-  case
-    { string.starts_with(s, "\"") && string.ends_with(s, "\"") }
-    || { string.starts_with(s, "'") && string.ends_with(s, "'") }
-  {
-    True -> string.slice(s, 1, string.length(s) - 2)
-    False -> s
+/// A value without its quotes and without the comment after it. In quotes, `#` is a sign as any other; without them a
+/// comment begins at a `#` that has a blank before it.
+fn plain_value(text: String) -> String {
+  case ffi.regex_find_all(text, "(?s)\\A([\"'])(.*?)\\1\\s*(?:#.*)?\\z") {
+    [[_, inner, ..], ..] -> inner
+    _ -> ffi.regex_replace_all(text, "(?s)(?:\\A|\\s+)#.*\\z", "")
   }
 }
 
@@ -77,7 +84,7 @@ pub fn is_sensitive_key(key: String) -> Bool {
   let u = string.uppercase(key)
   list.any(
     ["SECRET", "PASSWORD", "PASSWD", "TOKEN", "KEY", "CREDENTIAL", "PRIVATE"],
-    fn(needle) { string.contains(u, needle) },
+    fn(needle) { exact.contains(u, needle) },
   )
 }
 
@@ -96,7 +103,7 @@ pub fn masked_all() -> List(#(String, String)) {
   let overrides =
     ffi.kv_keys_prefix(env_prefix)
     |> list.map(fn(k) {
-      let name = string.drop_start(k, string.length(env_prefix))
+      let name = exact.drop_start(k, exact.length(env_prefix))
       #(name, get(name, ""))
     })
   overrides
@@ -118,9 +125,9 @@ pub fn check_secret(secret: String, label: String) -> Result(Nil, String) {
   let weak =
     trimmed == ""
     || ffi.bin_size(ffi.bin_from_utf8(trimmed)) < 32
-    || string.contains(lower, "changeme")
-    || string.contains(lower, "secret_here")
-    || string.contains(lower, "your-secret")
+    || exact.contains(lower, "changeme")
+    || exact.contains(lower, "secret_here")
+    || exact.contains(lower, "your-secret")
     || lower == "00000000000000000000000000000000"
   case weak {
     True ->
@@ -143,7 +150,7 @@ pub fn write_private_file(
 /// A comma-separated setting as a list, in lower case.
 pub fn list(name: String) -> List(String) {
   get(name, "")
-  |> string.split(",")
+  |> exact.split(",")
   |> list.map(fn(x) { string.lowercase(string.trim(x)) })
   |> list.filter(fn(x) { x != "" })
 }
