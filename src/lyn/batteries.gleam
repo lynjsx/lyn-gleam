@@ -8,6 +8,7 @@
 //// 7. Signed calls between services
 //// 8. UI kit and editor server
 
+import gleam/bool
 import gleam/dynamic.{type Dynamic}
 import gleam/int
 import gleam/list
@@ -1558,21 +1559,26 @@ pub type CronTask {
 
 const sched_key = "schedule:tasks"
 
+/// The minute of a task's last run, in an app without a database
+const sched_ran_prefix = "schedule:ran:"
+
 pub fn schedule_reset() -> Nil {
   ffi.kv_put(sched_key, [])
+  ffi.kv_clear_prefix(sched_ran_prefix)
 }
 
 /// Registers a task for a cron time: "0 7 * * mon-fri", "*/15 * * * *", "@daily".
-/// The clock is the server's own. A time that can't be read stops the program here.
+/// The clock is the server's own. A task whose time can't be read is in the list, with
+/// what is wrong with it, and never runs at a time; the app and the other tasks do.
 pub fn schedule_call(
   name: String,
   expression: String,
   description: String,
   run: fn() -> Nil,
 ) -> Nil {
-  case cron_fields(expression) {
-    Ok(_) -> Nil
-    Error(e) -> panic as { "Scheduled task " <> name <> ": " <> e }
+  case cron_problem(expression) {
+    "" -> Nil
+    e -> env.notice("[lyn] Scheduled task " <> name <> ": " <> e)
   }
   let filtered = list.filter(schedule_list(), fn(t) { t.name != name })
   ffi.kv_put(
@@ -1602,9 +1608,13 @@ pub fn schedule_list_jval() -> JVal {
 
 /// Runs every task now, whatever its time. Returns how many.
 pub fn schedule_run_all() -> Int {
-  let tasks = schedule_list()
-  list.each(tasks, run_task)
-  list.length(tasks)
+  list.length(schedule_runs_all())
+}
+
+/// As schedule_run_all, with how each one ended.
+pub fn schedule_runs_all() -> List(#(String, ScheduleRun)) {
+  use t <- list.map(schedule_list())
+  #(t.name, run_task(t))
 }
 
 /// How a run of a task ended. `error` is empty when it ran to its end; `duration_ms` is
@@ -1662,30 +1672,36 @@ fn ended(t: CronTask, note: Dynamic, run: ScheduleRun) -> ScheduleRun {
   run
 }
 
-@external(erlang, "lyn_service_ffi", "local_time")
-fn local_time() -> #(Int, Int, Int, Int, Int, Int)
-
 /// Runs the tasks whose time is this minute, each once, however many servers ask.
 /// Call it every minute (`lyngl schedule:run` from cron, or `lyngl schedule:work`).
 /// Returns the names of those that ran, also when one stopped with an error.
 pub fn schedule_run_due() -> List(String) {
-  let #(y, mo, d, h, mi, dow) = local_time()
-  let minute = string.join(list.map([y, mo, d, h, mi], int.to_string), "-")
-  schedule_list()
-  |> list.filter(fn(t) { cron_matches(t.expression, mi, h, d, mo, dow) })
-  |> list.filter_map(fn(t) {
-    case first_to_run(t.name, minute) {
-      Ok(True) -> {
-        run_task(t)
-        Ok(t.name)
-      }
-      Ok(False) -> Error(Nil)
-      Error(why) -> {
-        not_run(t, "It can't be told whether another server runs it: " <> why)
-        Error(Nil)
-      }
-    }
-  })
+  use #(name, run) <- list.filter_map(schedule_runs_due())
+  case run.duration_ms {
+    // (it never began)
+    None -> Error(Nil)
+    Some(_) -> Ok(name)
+  }
+}
+
+/// As schedule_run_due, with how each one ended; also those that couldn't begin.
+pub fn schedule_runs_due() -> List(#(String, ScheduleRun)) {
+  let now = ffi.now_sec()
+  // (the minute itself, not what the clock shows: that comes twice when it is set back)
+  let minute = int.to_string(now / 60)
+  use t <- list.filter_map(schedule_list())
+  let problem = cron_problem(t.expression)
+  use <- bool.guard(problem == "" && !cron_due(t.expression, now), Error(Nil))
+  case first_to_run(t.name, minute) {
+    Ok(False) -> Error(Nil)
+    Ok(True) if problem == "" -> Ok(#(t.name, run_task(t)))
+    Ok(True) -> Ok(#(t.name, not_run(t, problem)))
+    Error(why) ->
+      Ok(#(
+        t.name,
+        not_run(t, "It can't be told whether another server runs it: " <> why),
+      ))
+  }
 }
 
 @external(erlang, "lyn_service_ffi", "kv_add")
@@ -1693,7 +1709,17 @@ fn kv_add(key: String, val: a) -> Bool
 
 fn first_to_run(name: String, minute: String) -> Result(Bool, String) {
   case db.is_connected() {
-    False -> Ok(kv_add("schedule:ran:" <> name <> ":" <> minute, True))
+    False -> {
+      // (one key for a task: they would pile up)
+      use <- in_turn("schedule")
+      let key = sched_ran_prefix <> name
+      let last: String = case ffi.kv_get(key) {
+        Ok(v) -> ffi.unsafe_coerce(v)
+        Error(_) -> ""
+      }
+      ffi.kv_put(key, minute)
+      Ok(last != minute)
+    }
     True -> {
       use _ <- result.try(
         db.execute(
@@ -1730,6 +1756,14 @@ const months = [
 ]
 
 const weekdays = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"]
+
+/// What is wrong with a cron time, or "".
+pub fn cron_problem(expression: String) -> String {
+  case cron_fields(expression) {
+    Ok(_) -> ""
+    Error(why) -> why
+  }
+}
 
 /// The values each field stands for: minutes, hours, days, months, weekdays (0 = Sunday).
 fn cron_fields(expression: String) -> Result(List(#(Bool, List(Int))), String) {
@@ -1838,12 +1872,7 @@ pub fn cron_matches(
   }
 }
 
-fn on_this_day(
-  fields: List(#(Bool, List(Int))),
-  day: Int,
-  month: Int,
-  weekday: Int,
-) -> Bool {
+fn on_this_day(fields: Fields, day: Int, month: Int, weekday: Int) -> Bool {
   case fields {
     [_, _, #(any_day, d), #(_, mo), #(any_dow, dow)] -> {
       let on_day = list.contains(d, day)
@@ -1859,59 +1888,142 @@ fn on_this_day(
   }
 }
 
-fn field_values(fields: List(#(Bool, List(Int))), at: Int) -> List(Int) {
+fn field_values(fields: Fields, at: Int) -> List(Int) {
   list.drop(fields, at)
   |> list.first
   |> result.map(fn(f) { f.1 })
   |> result.unwrap([])
 }
 
-@external(erlang, "lyn_service_ffi", "local_at")
-fn local_at(unix: Int) -> #(Int, Int, Int, Int, Int, Int)
+/// How far the server's clock is ahead of UTC at a moment (Unix seconds), in seconds.
+@external(erlang, "lyn_service_ffi", "clock_offset")
+fn clock_offset(unix: Int) -> Int
 
-@external(erlang, "lyn_service_ffi", "day_after")
-fn day_after(year: Int, month: Int, day: Int) -> #(Int, Int, Int, Int)
+/// Year, month, day, hour, minute and weekday (0 = Sunday) of a moment in UTC.
+@external(erlang, "lyn_service_ffi", "utc_at")
+fn utc_at(unix: Int) -> #(Int, Int, Int, Int, Int, Int)
 
-/// When a minute of the server's clock begins, in Unix seconds. An error for one that the
-/// clock leaves out in spring; of one that is there twice in autumn, the first.
-@external(erlang, "lyn_service_ffi", "local_to_unix")
-fn local_to_unix(y: Int, mo: Int, d: Int, h: Int, mi: Int) -> Result(Int, Nil)
+type Fields =
+  List(#(Bool, List(Int)))
 
-/// The next minute after `after` (Unix seconds) that a cron time stands for. An error when
-/// there is none within four years, or the time can't be read.
-pub fn cron_next(expression: String, after: Int) -> Result(Int, Nil) {
-  use fields <- result.try(cron_fields(expression) |> result.replace_error(Nil))
-  let #(y, mo, d, _, _, dow) = local_at(after)
-  let sorted = fn(at) { list.sort(field_values(fields, at), int.compare) }
-  next_day(fields, sorted(1), sorted(0), #(y, mo, d, dow), after, 1462)
+/// Whether a cron time is the minute of this moment (Unix seconds) by the server's clock.
+///
+/// When the clocks change, as cron does it: a time that has both its minute and its hour
+/// (`30 2 * * *`) runs once when an hour comes twice, and in the first minute afterwards
+/// when its own was left out. One with a `*` there (`*/5 * * * *`, `@hourly`) follows the
+/// real time.
+pub fn cron_due(expression: String, at: Int) -> Bool {
+  cron_due_at(expression, at, clock_offset)
 }
 
-fn next_day(
-  fields: List(#(Bool, List(Int))),
-  hours: List(Int),
-  minutes: List(Int),
-  day: #(Int, Int, Int, Int),
+/// The next minute after `after` (Unix seconds) that a cron time stands for: the first one
+/// that `cron_due` finds. An error when there is none within four years, or the time can't
+/// be read.
+pub fn cron_next(expression: String, after: Int) -> Result(Int, Nil) {
+  cron_next_at(expression, after, clock_offset)
+}
+
+/// As cron_due, by the clock that `offset` gives.
+@internal
+pub fn cron_due_at(
+  expression: String,
+  at: Int,
+  offset: fn(Int) -> Int,
+) -> Bool {
+  case cron_fields(expression) {
+    Ok(fields) -> is_due(fields, at, offset)
+    Error(_) -> False
+  }
+}
+
+/// As cron_next, by the clock that `offset` gives.
+@internal
+pub fn cron_next_at(
+  expression: String,
   after: Int,
-  left: Int,
+  offset: fn(Int) -> Int,
 ) -> Result(Int, Nil) {
-  let #(y, mo, d, dow) = day
-  let found = case on_this_day(fields, d, mo, dow) {
-    False -> Error(Nil)
-    True -> {
-      use h <- list.find_map(hours)
-      use mi <- list.find_map(minutes)
-      case local_to_unix(y, mo, d, h, mi) {
-        Ok(at) if at > after -> Ok(at)
-        _ -> Error(Nil)
-      }
+  use fields <- result.try(cron_fields(expression) |> result.replace_error(Nil))
+  let first = after - after % 60 + 60
+  next_due(fields, first, first + 1461 * 86_400, offset)
+}
+
+fn is_due(fields: Fields, at: Int, offset: fn(Int) -> Int) -> Bool {
+  // (neither the minute nor the hour starts with `*`)
+  let fixed = !list.any(list.take(fields, 2), fn(f) { f.0 })
+  let now = shows(fields, at + offset(at))
+  use <- bool.guard(!fixed, now)
+  case last_change(at, offset), now {
+    Error(_), _ -> now
+    // the second time the clock shows this minute
+    Ok(#(from, by)), True if by < 0 -> at >= from - by
+    Ok(_), True -> True
+    // the first minute after some were left out: was its own among them?
+    Ok(#(from, by)), False if by > 0 && at < from + 60 -> {
+      let left_out = from + offset(from) - by
+      int.range(0, by / 60, [], list.prepend)
+      |> list.any(fn(n) { shows(fields, left_out + n * 60) })
     }
+    Ok(_), False -> False
   }
-  case found, left {
-    Ok(at), _ -> Ok(at)
-    _, 0 -> Error(Nil)
-    _, _ ->
-      next_day(fields, hours, minutes, day_after(y, mo, d), after, left - 1)
+}
+
+/// Whether these fields are a minute of the clock (its time as if it were UTC).
+fn shows(fields: Fields, clock: Int) -> Bool {
+  let #(_, mo, d, h, mi, dow) = utc_at(clock)
+  on_this_day(fields, d, mo, dow)
+  && list.contains(field_values(fields, 0), mi)
+  && list.contains(field_values(fields, 1), h)
+}
+
+/// The change of the clock in the three hours before a moment: when it was, and by how
+/// many seconds it went forward (less than 0: back).
+fn last_change(at: Int, offset: fn(Int) -> Int) -> Result(#(Int, Int), Nil) {
+  let before = offset(at - 10_800)
+  let after = offset(at)
+  case before == after {
+    True -> Error(Nil)
+    False -> Ok(#(change_between(at - 10_800, at, offset), after - before))
   }
+}
+
+/// The first second with the new offset: `old` has the old one, `new` the new one.
+fn change_between(old: Int, new: Int, offset: fn(Int) -> Int) -> Int {
+  use <- bool.guard(new - old <= 1, new)
+  let middle = { old + new } / 2
+  case offset(middle) == offset(old) {
+    True -> change_between(middle, new, offset)
+    False -> change_between(old, middle, offset)
+  }
+}
+
+/// Counts moments, not what the clock shows: it may show an hour twice, or leave one out.
+fn next_due(
+  fields: Fields,
+  at: Int,
+  end: Int,
+  offset: fn(Int) -> Int,
+) -> Result(Int, Nil) {
+  use <- bool.guard(at > end, Error(Nil))
+  use <- bool.guard(is_due(fields, at, offset), Ok(at))
+  let #(_, mo, d, h, mi, dow) = utc_at(at + offset(at))
+  // To the next day, hour or minute
+  let minutes = case
+    on_this_day(fields, d, mo, dow),
+    list.contains(field_values(fields, 1), h)
+  {
+    False, _ -> 1440 - 60 * h - mi
+    _, False -> 60 - mi
+    _, _ -> 1
+  }
+  let next = at + 60 * minutes
+  // but not past a change of the clock, where the next of them is another
+  let next = case offset(next) == offset(at) {
+    True -> next
+    False -> change_between(at, next, offset)
+  }
+  // (a change is at a whole minute; if one isn't, the minute after it)
+  next_due(fields, { next + 59 } / 60 * 60, end, offset)
 }
 
 // ============================================================================

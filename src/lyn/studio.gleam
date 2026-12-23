@@ -1364,8 +1364,10 @@ fn schedules(c: Context) -> Result(Response, Refused) {
               #("expression", JStr(t.expression)),
               // (the clock of this computer, which has no name here)
               #("timezone", JNull),
-              // (a time that can't be read stops the app where it registers the task)
-              #("problem", JNull),
+              #("problem", case batteries.cron_problem(t.expression) {
+                "" -> JNull
+                why -> JStr(mask.message(why))
+              }),
               #("nextRun", case batteries.cron_next(t.expression, now) {
                 Ok(at) -> JInt(at)
                 Error(_) -> JNull

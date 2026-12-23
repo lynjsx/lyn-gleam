@@ -220,6 +220,15 @@ pub fn jobs_and_tasks_from_the_command_line_test() {
   batteries.schedule_reset()
   batteries.schedule_call("cmd_never", "0 0 30 2 *", "", fn() { Nil })
   says(["schedule:run", dir], ["No task is due this minute"])
+  // One that fails: the command says so to whoever started it (cron sends a mail then)
+  batteries.schedule_call("cmd_bad", "* * * * *", "", fn() { panic as "no" })
+  batteries.schedule_call("cmd_odd", "wat", "", fn() { Nil })
+  says(["schedule:list", dir], [
+    "cmd_odd",
+    "Never runs: \"wat\" isn't a cron time",
+  ])
+  fails(["schedule:run", dir], "Failed: cmd_bad, cmd_odd")
+  fails(["schedule:run", "--all", dir], "Failed: cmd_bad")
   let #(code, _) =
     command(["schedule:work", dir], "at their times", fn(_) { Nil }, 20_000)
   code |> should.equal(-1)

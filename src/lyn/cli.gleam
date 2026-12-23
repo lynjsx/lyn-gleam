@@ -490,6 +490,10 @@ fn cmd_schedule_list(dir: String) -> Int {
     io.println(
       string.pad_end(t.expression, 20, " ") <> t.name <> "  " <> t.description,
     )
+    case batteries.cron_problem(t.expression) {
+      "" -> Nil
+      why -> io.println("  Never runs: " <> why)
+    }
   })
   0
 }
@@ -497,18 +501,29 @@ fn cmd_schedule_list(dir: String) -> Int {
 fn cmd_schedule_run(args: Args, dir: String) -> Int {
   use app_id <- with_app(dir)
   activity.keep_in(app.config(app_id))
-  case has(args, "--all") {
-    True ->
-      io.println(
-        "Ran " <> int.to_string(batteries.schedule_run_all()) <> " task(s)",
-      )
-    False ->
-      case batteries.schedule_run_due() {
-        [] -> io.println("No task is due this minute")
-        names -> io.println("Ran " <> string.join(names, ", "))
+  let #(runs, none) = case has(args, "--all") {
+    True -> #(batteries.schedule_runs_all(), "There are no scheduled tasks")
+    False -> #(batteries.schedule_runs_due(), "No task is due this minute")
+  }
+  let #(well, failed) = list.partition(runs, fn(r) { { r.1 }.ran })
+  let names = fn(runs: List(#(String, batteries.ScheduleRun))) {
+    string.join(list.map(runs, fn(r) { r.0 }), ", ")
+  }
+  case runs, well {
+    [], _ -> io.println(none)
+    _, [] -> Nil
+    _, _ ->
+      case has(args, "--all") {
+        True ->
+          io.println("Ran " <> int.to_string(list.length(well)) <> " task(s)")
+        False -> io.println("Ran " <> names(well))
       }
   }
-  0
+  // (why is on standard error already)
+  case failed {
+    [] -> 0
+    _ -> wrong("Failed: " <> names(failed))
+  }
 }
 
 fn cmd_schedule_work(dir: String) -> Int {

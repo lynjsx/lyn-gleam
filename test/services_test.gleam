@@ -344,8 +344,7 @@ pub fn cron_times_test() {
   no("0 0 13 * fri", 0, 0, 12, 3, 4)
   yes("0 0 1 jan,jul *", 0, 0, 1, 7, 3)
   list.each(["", "* * * *", "60 * * * *", "* * * * x", "*/0 * * * *"], fn(c) {
-    ffi.attempt(fn() { batteries.schedule_call("t", c, "", fn() { Nil }) })
-    |> should.be_error
+    batteries.cron_problem(c) |> should.not_equal("")
   })
 }
 

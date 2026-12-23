@@ -381,7 +381,7 @@ pub fn the_next_time_is_the_schedulers_test() {
   first_minute(from + 1, matches) |> should.equal(next)
 }
 
-@external(erlang, "lyn_service_ffi", "local_at")
+@external(erlang, "lyn_test_ffi", "local_at")
 fn local_at(unix: Int) -> #(Int, Int, Int, Int, Int, Int)
 
 fn first_minute(unix: Int, matches: fn(Int) -> Bool) -> Int {
@@ -389,6 +389,131 @@ fn first_minute(unix: Int, matches: fn(Int) -> Bool) -> Int {
     True -> unix
     False -> first_minute(unix + 60, matches)
   }
+}
+
+type Change {
+  /// The clock of a place: seconds ahead of UTC before and after this moment.
+  Change(place: String, at: Int, before: Int, after: Int)
+}
+
+const changes = [
+  Change("New York, forward", 1_772_953_200, -18_000, -14_400),
+  Change("New York, back", 1_793_512_800, -14_400, -18_000),
+  Change("Lord Howe, back", 1_775_314_800, 39_600, 37_800),
+  Change("Lord Howe, forward", 1_791_041_400, 37_800, 39_600),
+  Change("Santiago, forward at midnight", 1_788_667_200, -14_400, -10_800),
+  Change("Kathmandu", 0, 20_700, 20_700),
+]
+
+fn clock(c: Change) -> fn(Int) -> Int {
+  fn(unix) {
+    case unix < c.at {
+      True -> c.before
+      False -> c.after
+    }
+  }
+}
+
+fn around(c: Change) -> Int {
+  case c.at {
+    0 -> 1_777_000_000
+    at -> at
+  }
+}
+
+/// On the nights when the clocks change: the next time is the first minute that the scheduler finds.
+pub fn the_next_time_when_the_clocks_change_test() {
+  use c <- list.each(changes)
+  let offset = clock(c)
+  use cron <- list.each([
+    "0 0 * * *", "45 1 * * *", "30 2 * * *", "*/7 * * * *", "15 */2 * * *",
+    "10-20 1,2 * * 0", "@hourly", "5 1 * * *",
+  ])
+  use n <- list.each(list.index_map(list.repeat(Nil, 9), fn(_, i) { i }))
+  let from = around(c) - 4 * 3600 + 17 + n * 41 * 60
+  let first =
+    first_minute(from - from % 60 + 60, fn(unix) {
+      batteries.cron_due_at(cron, unix, offset)
+    })
+  #(c.place, cron, n, batteries.cron_next_at(cron, from, offset))
+  |> should.equal(#(c.place, cron, n, Ok(first)))
+}
+
+/// How often tasks run in the six hours around a change of the clocks.
+pub fn runs_when_the_clocks_change_test() {
+  let runs = fn(cron, c: Change) {
+    list.index_map(list.repeat(Nil, 360), fn(_, i) {
+      around(c) - 3 * 3600 + i * 60
+    })
+    |> list.filter(batteries.cron_due_at(cron, _, clock(c)))
+  }
+  let assert [forward, back, half, ..] = changes
+  // what follows the real time never stops
+  list.each([forward, back, half], fn(c) {
+    list.length(runs("* * * * *", c)) |> should.equal(360)
+    list.length(runs("*/5 * * * *", c)) |> should.equal(72)
+  })
+  // a fixed time: once, the first time it is there
+  runs("30 1 * * *", back) |> should.equal([back.at - 1800])
+  runs("45 1 * * *", half) |> should.equal([half.at - 900])
+  // and in the first minute afterwards when it was left out
+  runs("30 2 * * *", forward) |> should.equal([forward.at])
+  runs("0-59 2 * * *", forward) |> should.equal([forward.at])
+  runs("0 3 * * *", forward) |> should.equal([forward.at])
+  // (not one of another day)
+  runs("30 2 1 1 *", forward) |> should.equal([])
+  // the clock of this computer
+  batteries.cron_due("* * * * *", ffi.now_sec()) |> should.be_true
+  batteries.cron_due("nope", ffi.now_sec()) |> should.be_false
+}
+
+/// One task whose time can't be read: the app starts, and the others run.
+pub fn a_time_that_cannot_be_read_test() {
+  use b <- in_both_kept
+  batteries.schedule_reset()
+  batteries.schedule_call("odd", "wat", "", fn() { panic as "it ran" })
+  batteries.schedule_call("good", "* * * * *", "", fn() { Nil })
+  let task = fn(name) {
+    let assert Ok(t) =
+      json.get_arr(read(b, "schedules"), "tasks")
+      |> list.find(fn(t) { json.get(t, "id") == JStr(name) })
+    t
+  }
+  bench.contains(
+    json.get_str(task("odd"), "problem", ""),
+    "\"wat\" isn't a cron time",
+  )
+  json.get(task("odd"), "nextRun") |> should.equal(JNull)
+  json.get(task("good"), "problem") |> should.equal(JNull)
+  let runs = batteries.schedule_runs_due()
+  list.map(runs, fn(r) { #(r.0, { r.1 }.ran) })
+  |> should.equal([#("odd", False), #("good", True)])
+  bench.contains(
+    json.get_str(json.get(task("odd"), "lastRun"), "error", ""),
+    "isn't a cron time",
+  )
+  // each once a minute
+  batteries.schedule_runs_due()
+  |> list.length
+  |> fn(n) { n == 0 || n == 2 }
+  |> should.be_true
+  batteries.schedule_reset()
+}
+
+fn in_both_kept(run: fn(Bench) -> Nil) -> Nil {
+  keeping([], fn(_) { Nil }, run)
+  keeping([], memory, run)
+}
+
+/// Without a database, what ran is noted once for a task, not once a minute.
+pub fn runs_do_not_pile_up_test() {
+  use _ <- with([], fn(_) { Nil })
+  batteries.schedule_reset()
+  batteries.schedule_call("t", "* * * * *", "", fn() { Nil })
+  ffi.kv_clear_prefix("schedule:ran:")
+  batteries.schedule_run_due() |> should.equal(["t"])
+  ffi.kv_keys_prefix("schedule:ran:") |> should.equal(["schedule:ran:t"])
+  batteries.schedule_reset()
 }
 
 pub fn tasks_are_listed_test() {
