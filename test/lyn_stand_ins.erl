@@ -1,6 +1,6 @@
 %% Servers for tests, on this computer only: SMTP (with TLS), S3, Redis.
 -module(lyn_stand_ins).
--export([smtp/1, mails/0, s3/0, redis/0, redis_that_goes/0]).
+-export([with_mail/1, smtp/1, mails/0, s3/0, redis/0, redis_that_goes/0]).
 
 listen(Opts) ->
     {ok, L} = gen_tcp:listen(0, [binary, {active, false}, {reuseaddr, true}, {ip, {127, 0, 0, 1}} | Opts]),
@@ -36,6 +36,7 @@ smtp(Mode) ->
     Pem = public_key:pem_encode([{'Certificate', C, not_encrypted} || C <- proplists:get_value(cacerts, Client)]),
     Ca = os:getenv("TMPDIR", "/tmp") ++ "/lyn-gleam-ca-" ++ os:getpid() ++ "-" ++ integer_to_list(erlang:unique_integer([positive])) ++ ".pem",
     ok = file:write_file(Ca, Pem),
+    put(certificates, [Ca | certificates()]),
     Tls = [{K, V} || {K, V} <- Server, K =/= cacerts] ++ [{cacerts, proplists:get_value(cacerts, Server)}, {verify, verify_none}],
     Port = serve([{packet, line}], fun(S) ->
         case Mode of
@@ -48,6 +49,12 @@ smtp(Mode) ->
         end
     end),
     {Port, list_to_binary(Ca)}.
+
+certificates() -> case get(certificates) of undefined -> []; Files -> Files end.
+
+%% Runs a test and removes the certificates that it asked for
+with_mail(Test) ->
+    try Test() after [file:delete(F) || F <- certificates()], erase(certificates) end.
 
 talk(Mod, S, Mode, Tls, Safe, Said) ->
     case Mod:recv(S, 0, 5000) of

@@ -59,7 +59,7 @@ shop.example.com {
 | | Development | Production |
 | --- | --- | --- |
 | Studio, reloading, source maps | on, for this computer | 404 |
-| Errors | The message | "Something went wrong"; details on stderr |
+| Errors | The message and its line, for this computer | "Something went wrong"; details on stderr |
 | `APP_KEY` | made up when missing | needed for tokens, OAuth and signed links |
 | Mail without a server | kept in memory | an error |
 | Admin console | on; offers the administrators as buttons, for this computer | off until the app or `LYN_ADMIN_PASSWORD` turns it on, and asks for a password |

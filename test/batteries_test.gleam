@@ -87,7 +87,8 @@ pub fn sqlite_transactions_migrations_and_orm_h22_test() {
   |> should.equal(["001_create_items"])
 
   db.disconnect()
-  ffi.rm_rf(tmp)
+  // (with its -wal and -shm files)
+  list.each(["", "-wal", "-shm"], fn(end) { ffi.rm_rf(tmp <> end) })
 }
 
 pub fn cache_redis_storage_s3_mailer_test() {
@@ -255,7 +256,8 @@ pub fn queue_cron_live_rbac_uikit_lsp_test() {
   should.be_false(permissions.allowed("billing.delete"))
 
   db.disconnect()
-  ffi.rm_rf(tmp)
+  // (with its -wal and -shm files)
+  list.each(["", "-wal", "-shm"], fn(end) { ffi.rm_rf(tmp <> end) })
 }
 
 pub fn live_beam_tcp_http_server_exchange_test() {

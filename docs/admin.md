@@ -178,9 +178,10 @@ rebinding.
 
 ### When the database can't be read
 
-Whether somebody has to sign in, and who is an administrator, can be written in the database. So while it can't be read, the console answers
-500 with the reason and lets nobody in. With `LYN_ADMIN_PASSWORD`, `guard` or `authenticate`, which don't need it, the console opens; what
-reads the database there answers 500. Errors are shown without passwords.
+Whether somebody has to sign in, and who is an administrator, can be written in the database. So while it can't be read, nobody comes in:
+the console answers 403 with a page that says so, and 503 from its API; the log has the reason. With `LYN_ADMIN_PASSWORD`, `guard`,
+`authenticate` or `require_login: Some(False)`, which don't need the accounts, the console opens. The overview counts no roles then, and
+Access Control answers 500 with the error, without passwords, to a browser on this computer.
 
 Every call to the console's API needs the header `X-Lyn-Admin: 1`, and is refused when the browser says another site sent it. Every answer
 is `no-store` and can't be framed.

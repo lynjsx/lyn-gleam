@@ -117,7 +117,7 @@ fills an empty one; it never writes into a folder that has files in it.
 
 ## Upgrading an existing project
 
-Nothing has to change. To use the standard layout:
+The old layout keeps working; [what an app from 0.3 can notice](#what-an-app-from-03-can-notice) is below. To use the standard layout:
 
 1. Write `"bootstrap": "src/my_app.gleam"` instead of `"boot_module": "my_app"`. The file may keep its name; `src/boot.gleam` is found
    without the key.
@@ -127,8 +127,56 @@ Nothing has to change. To use the standard layout:
 4. Rename `"title"` to `"name"`, set `"sources": ["ui"]`, and add the keys you want: `components`, `database`, `migrations`, `port`.
 5. `"navigation": "ssr"` may become `"mpa"`; both work.
 
-What else is new since 0.3: `LYN_STUDIO_HOSTS` is the name for `LYN_ALLOWED_HOSTS`, which is still read, and the
-[Admin Console](admin.md) checks the host name in development also when it has a password: put a tunnel's name into `LYN_ADMIN_HOSTS`.
+## What an app from 0.3 can notice
+
+**Settings**
+
+- A variable of the process wins over the same one in `.env`. Until 0.3.3 `.env` won, although the guide said otherwise. Look for names
+  that are in both.
+- `NAME=value # why` and `NAME="value" # why` have a comment; it was a part of the value. Put a value with ` #` in it into quotes.
+- An `.env` that is there and can't be read stops the app. It was ignored.
+- `LYN_STUDIO_HOSTS` is the name for `LYN_ALLOWED_HOSTS`, which is still read.
+
+**Pages**
+
+- Two pages at one address (`about.lyngl` and `about/index.lyngl`, `[id].lyngl` and `[slug].lyngl`, a file and an `@Route`), and two
+  layouts or two pages for what isn't found in one folder, are an error of `lyngl check` that names both files, and the app doesn't start.
+  One of them was never shown. `lyngl check` before you update a server.
+- A redirect whose address begins with a blank is refused with a 400. Characters outside ASCII in an address go out percent-encoded.
+- `email`, `url`, `in` and `max` of `validate` look at the value as it is: `"ann@x.example\n"` isn't a valid address any more. Trim what
+  people type before you check and store it.
+
+**Errors**
+
+- While developing, only a browser on the computer that runs `lyngl dev` reads what went wrong. Everybody else (a phone, a tunnel, a
+  colleague) gets a page or JSON that says only that something did; the terminal has the details. An error names the line of the file.
+- A `Forwarded` header that can't be read, or names nobody, counts as a visitor from elsewhere; so do headers whose name ends in
+  `-Real-IP`, `-Connecting-IP` or `-Client-IP`.
+
+**Studio and the Admin Console**
+
+- `lyngl dev` turns the [Admin Console](admin.md) on for every app. It was off without `enable_admin` or `--admin`, and always asked for a
+  sign-in; without a `users` table, `use_accounts` or a rule it is open now, at this computer only.
+- It checks the host name in development also when it has a password: put a tunnel's name into `LYN_ADMIN_HOSTS`.
+- While its accounts can't be read nobody comes in: a page that says so (403), and 503 from its API.
+- Permission keys ignore upper and lower case, `a|b` and `a,b` mean either one, and roles made in the console count in every check.
+
+**Tasks, live values and limits**
+
+- A scheduled task whose time can't be read never runs, and says so; the app and the other tasks go on. The app stopped at the start.
+- When the clocks go back, a task of every few minutes runs in both hours, and one with a fixed hour once. When they go forward, a time
+  that is left out runs right after it.
+- A task whose claim fails counts as failed; it was skipped. `lyngl schedule:run` ends with 1 when a task failed.
+- The numbers of live events begin at the clock's milliseconds, so they don't start over with a new database or server.
+- Limits count an IPv6 visitor by the network (`/64`), not by the single address.
+- `crud_save` leaves a column that isn't among the values as it is; it was emptied.
+
+**Gleam code**
+
+- Gone, without having been in a guide: `http.host_name`, `http.bare_host`, `batteries.uikit_list`, `uikit_source` and `uikit_css`,
+  `admin.is_developer`, `admin.is_local_name`, `dev.render_error_page`, `dev.profiler_*`, `studio.refuse_request` and `refuse_visitor`.
+- `db.QueryLog.duration_ms` is a `Float`. `AdminConfig` and `StudioConfig` have more fields: write
+  `AdminConfig(..admin.default_config(), title: "…")`.
 
 **Text typed before the page has started.** What a visitor typed or chose in an `<input>` (also a checkbox or a radio button) or a
 `<textarea>` before the page's JavaScript ran, or what the browser filled in after a reload, now stays in markup that the browser renders

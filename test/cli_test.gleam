@@ -36,6 +36,13 @@ pub fn generated_projects_and_files_compile_test() {
     fn(args) { cli.run(list.append(args, [dir])) |> should.equal(0) },
   )
   errors(dir) |> should.equal("")
+  // its own test passes, and fails when the page says something else
+  cli.run(["test", dir]) |> should.equal(0)
+  let home = dir <> "/ui/pages/index.lyngl"
+  let assert Ok(text) = ffi.read_file_utf8(home)
+  ffi.write_file_utf8(home, string.replace(text, "Hello from", "Bye from"))
+  |> should.be_ok
+  cli.run(["test", dir]) |> should.equal(1)
   // nothing that exists is overwritten, and a name can't leave the folder
   cli.run(["new", dir]) |> should.equal(1)
   cli.run(["make:page", "Orders", dir]) |> should.equal(1)

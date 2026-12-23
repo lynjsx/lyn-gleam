@@ -57,6 +57,8 @@ pub fn numbers_never_start_over_test() {
     ask(0).0
   }
   let new = fn(old) {
+    // (another millisecond, as after any restart)
+    wait_past(old)
     fresh()
     let id = send(6)
     let #(cursor, events) = ask(old)

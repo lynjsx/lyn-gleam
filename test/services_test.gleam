@@ -17,6 +17,9 @@ import lyn/json.{JInt, JNull, JObj, JStr}
 @external(erlang, "lyn_stand_ins", "smtp")
 fn smtp_server(mode: String) -> #(Int, String)
 
+@external(erlang, "lyn_stand_ins", "with_mail")
+fn with_mail(test_it: fn() -> a) -> a
+
 @external(erlang, "lyn_stand_ins", "mails")
 fn mails() -> List(String)
 
@@ -57,6 +60,7 @@ fn server(port, tls, ca, user, password) {
 }
 
 pub fn mail_goes_out_over_tls_test() {
+  use <- with_mail
   batteries.mail_reset()
   let assert Ok(_) =
     batteries.mail_default_from("shop@example.com", "Tea — shop")
@@ -79,6 +83,7 @@ pub fn mail_goes_out_over_tls_test() {
 }
 
 pub fn mail_never_sends_a_password_in_the_clear_test() {
+  use <- with_mail
   batteries.mail_reset()
   let #(port, ca) = smtp_server("none")
   server(port, "none", ca, "ann", "secret")
@@ -120,6 +125,7 @@ pub fn mail_without_a_server_is_an_error_in_production_test() {
 }
 
 pub fn queued_mail_is_tried_again_test() {
+  use <- with_mail
   use <- with_db
   batteries.mail_reset()
   // nothing listens on port 1
