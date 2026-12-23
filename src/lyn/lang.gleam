@@ -445,22 +445,41 @@ fn path_more(src: String, acc: String) -> #(String, String) {
   }
 }
 
+/// The names between the braces of an import: over one line or several, with
+/// comments between them.
+fn import_names(
+  src: String,
+  name: String,
+  names: List(String),
+) -> Result(#(List(String), String), Nil) {
+  let done = fn() {
+    case name {
+      "" -> names
+      _ -> [name, ..names]
+    }
+  }
+  case ws(src) {
+    "" -> Error(Nil)
+    "}" <> rest -> Ok(#(list.reverse(done()), rest))
+    "," <> rest -> import_names(rest, "", done())
+    more -> {
+      let #(word, rest) = case take_name(more) {
+        #("", _) -> #(exact.slice(more, 0, 1), exact.drop_start(more, 1))
+        found -> found
+      }
+      import_names(rest, string.trim(name <> " " <> word), names)
+    }
+  }
+}
+
 fn import_line(src: String) -> Parsed(Import) {
   let place = at(src)
   use #(module, rest) <- result.try(path_name(src))
   let last = result.unwrap(list.last(exact.split(module, "/")), module)
   use #(names, rest) <- result.try(case rest {
-    ".{" <> inner -> {
-      use #(inside, after) <- result.try(
-        take_until(inner, "}")
-        |> result.replace_error(Problem(at(rest), "This `{` is never closed")),
-      )
-      let names =
-        exact.split(inside, ",")
-        |> list.map(string.trim)
-        |> list.filter(fn(n) { n != "" })
-      Ok(#(names, after))
-    }
+    ".{" <> inner ->
+      import_names(inner, "", [])
+      |> result.replace_error(Problem(at(rest), "This `{` is never closed"))
     _ -> Ok(#([], rest))
   })
   let #(nl, next) = skip(rest)

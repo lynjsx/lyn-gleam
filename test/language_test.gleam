@@ -26,6 +26,7 @@ pub fn mistakes_are_named_test() {
     #("module /", "Expected a name such as `shop/pages`"),
     #("pub type X", "line 1: Expected `pub fn`"),
     #("let x = 1", "Expected `module`, `import` or `pub fn`, found `let`"),
+    #("import a/b.{ C, // }", "This `{` is never closed"),
     #("import a/b as", "Expected a name after `as`"),
     #("pub fn (", "Expected the function's name"),
     #(
@@ -175,6 +176,10 @@ pub fn less_common_forms_test() {
   }
   compiles("module app/p\nimport app/other as o\n\nfn a() { return 1 }")
   compiles("// a comment without an end of line")
+  compiles(
+    "module app/p // it's one\n\nimport app/other.{\n  Child, // it's (one\n  /* \"two} */ Own,\n}\n",
+  )
+  compiles(page("return <p>{/* it's \"one} */}a</p>"))
   compiles(page("return <p title='it is' data-x={'q'}>a<!-- away --> b</p>"))
   compiles(page("let a = { 'b-c': 1, 3: 2, \"d\": 3 }\nreturn <p>{a.d}</p>"))
   compiles(page(
@@ -196,4 +201,15 @@ pub fn names_in_every_place_test() {
   list.each(string.split("a b c d e f g h j k l m n p r s t u", " "), fn(n) {
     #(n, list.contains(names, n)) |> should.equal(#(n, True))
   })
+}
+
+/// Comments between the names of an import are no names.
+pub fn comments_in_an_import_test() {
+  let assert Ok(file) =
+    lang.parse_file(
+      "import a/b.{\n  C, // it's (one\n  /* two} */ D,\n} as x\nimport e.{F}",
+      "p.lyngl",
+    )
+  list.map(file.imports, fn(i) { #(i.module, i.names, i.alias) })
+  |> should.equal([#("e", ["F"], "e"), #("a/b", ["C", "D"], "x")])
 }

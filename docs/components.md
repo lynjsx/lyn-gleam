@@ -54,6 +54,7 @@ pub fn Markup(name: String = "Ann", admin: Bool = False) {
 
 - Lists need a `key`, so that rows keep their place when the list changes.
 - A space between two things on one line is kept. Where a line ends there is none: write `{" "}`.
+- A comment is `{/* … */}`: it is not in the page, and may hold quotes and braces.
 - `null`, `true`, `false` and `undefined` show nothing.
 - `href`, `src` and similar attributes refuse `javascript:` and other addresses that run code. There is no attribute for raw HTML.
 

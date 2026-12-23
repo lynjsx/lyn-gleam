@@ -977,6 +977,7 @@ fn library(of: String, name: String, args: List(Val)) -> Val {
         VList(_) | VJson(JArr(_)) -> True
         _ -> False
       })
+    "JSON", "stringify" if first == VUndef -> VUndef
     "JSON", "stringify" -> VStr(json.encode(to_json(first)))
     _, _ -> stop(of <> "." <> name <> "() can't be called while rendering")
   }
