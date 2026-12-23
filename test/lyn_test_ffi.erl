@@ -1,6 +1,6 @@
 %% Helpers for tests that need more than one process or a raw socket.
 -module(lyn_test_ffi).
--export([failing/1, leave_running/2, kill_me/0, clear_run_files/1, own_vm/0, ended_pid/0, helper_pid/0, make_old/1, folders_in_use_every/1, bytes/2, local/1, local_at/1, chmod/2, parse_local/1, outcome/2, command/4, stop_listening/1,
+-export([hold_for/2, failing/1, leave_running/2, kill_me/0, clear_run_files/1, own_vm/0, ended_pid/0, helper_pid/0, make_old/1, folders_in_use_every/1, bytes/2, local/1, local_at/1, chmod/2, parse_local/1, outcome/2, command/4, stop_listening/1,
          sandbox_environment/1,
          after_all/2, run/3, raw/2, raw_to/3, own_address/0, raw_parts/3, in_parallel/2, crash_in_process/1, silent_connections/2, close_all/1, lsp_in_vm/1,
          fake_stdio/1, stdio_contents/1, log_of/1, asked_during/1]).
@@ -60,6 +60,17 @@ parse_local(<<Y:4/binary, "-", Mo:2/binary, "-", D:2/binary, " ", H:2/binary, ":
 outcome(Root, Task) ->
     #{<<"status">> := Status} = lyn_run_now_ffi:outcome(Root, Task),
     Status.
+
+%% A lock that is given back after so many milliseconds
+hold_for(File, Ms) ->
+    Me = self(),
+    Other = spawn_link(fun() ->
+        {ok, Lock} = lyn_native_ffi:lock(File, 2000),
+        Me ! {self(), held},
+        timer:sleep(Ms),
+        lyn_native_ffi:unlock(Lock)
+    end),
+    receive {Other, held} -> nil end.
 
 %% The environment that lyn_sandbox_ffi gives
 sandbox_environment(Dir) ->

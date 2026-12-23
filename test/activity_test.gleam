@@ -4,6 +4,7 @@
 import bench.{type Bench}
 import gleam/int
 import gleam/list
+import gleam/option.{Some}
 import gleam/result
 import gleam/string
 import gleeunit/should
@@ -964,6 +965,20 @@ pub fn another_servers_run_test() {
   outcome(b.dir, "fails") |> should.equal("failed")
   outcome(b.dir, "nobody") |> should.equal("failed")
 }
+
+/// Another program has the list for a moment, as on a busy computer.
+pub fn the_end_of_a_run_waits_for_the_list_test() {
+  use b <- with_tasks([])
+  outcome(b.dir, "works") |> should.equal("ran")
+  json.get(last_run(b, "works"), "status") |> should.equal(JStr("ran"))
+  let run = activity.run_started("works")
+  hold_for(activity.dir(app.config(b.app)) <> "/schedule.lock", 200)
+  activity.run_ended(run, False, Some(1.0), "it waited", ["works"])
+  json.get(last_run(b, "works"), "error") |> should.equal(JStr("it waited"))
+}
+
+@external(erlang, "lyn_test_ffi", "hold_for")
+fn hold_for(file: String, ms: Int) -> Nil
 
 @external(erlang, "lyn_test_ffi", "outcome")
 fn outcome(root: String, task: String) -> String
