@@ -1,9 +1,17 @@
 %% Helpers for tests that need more than one process or a raw socket.
 -module(lyn_test_ffi).
--export([command/4, stop_listening/1,
+-export([failing/1, command/4, stop_listening/1,
          sandbox_command/2, sandbox_environment/1,
          after_all/2, run/3, raw/2, raw_to/3, own_address/0, raw_parts/3, in_parallel/2, crash_in_process/1, silent_connections/2, close_all/1, lsp_in_vm/1,
          fake_stdio/1, stdio_contents/1]).
+
+%% Fails in one of these ways, with a secret among the arguments of the call
+failing(<<"function_clause">>) -> lists:nth(<<"s3cret-argument">>, [1]);
+failing(<<"undef">>) -> erlang:apply(no_such_module, call, [<<"s3cret-argument">>]);
+failing(<<"badarg">>) -> binary_to_integer(<<"s3cret-argument">>);
+failing(<<"noproc">>) -> gen_server:call(nobody_has_this_name, {password, <<"s3cret-argument">>});
+failing(<<"exit">>) -> exit({{shutdown, 1}, {some, call, [<<"s3cret-argument">>]}});
+failing(<<"throw">>) -> throw({failed, [{m, f, [<<"s3cret-argument">>], []}]}).
 
 %% What lyn_sandbox_ffi puts before a command (nothing: no system sandbox here), and the environment it gives
 sandbox_command(Dir, System) ->

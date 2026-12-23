@@ -92,6 +92,12 @@ pub fn file_keys() -> List(String) {
   |> list.sort(string.compare)
 }
 
+/// The names of the variables that the code set.
+pub fn set_keys() -> List(String) {
+  ffi.kv_keys_prefix(env_prefix)
+  |> list.map(string.drop_start(_, string.length(env_prefix)))
+}
+
 fn strip_quotes(s: String) -> String {
   let quoted = fn(q) {
     string.length(s) >= 2 && string.starts_with(s, q) && string.ends_with(s, q)

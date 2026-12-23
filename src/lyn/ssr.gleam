@@ -1387,8 +1387,8 @@ fn tagged(
           open(without_value())
           <> ">"
           <> html.escape(case shown(v) {
-            // the browser drops a first line end
-            "\n" <> _ as s -> "\n" <> s
+            // the browser drops a first line end, "\r" and "\r\n" too
+            "\n" <> _ as s | "\r" <> _ as s -> "\n" <> s
             s -> s
           })
           <> "</textarea>"

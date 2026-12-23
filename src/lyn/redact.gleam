@@ -7,18 +7,25 @@
 //// the request repeats it: its URL, a header, an SQL statement, an error message.
 
 import gleam/bool
+import gleam/dict.{type Dict}
 import gleam/float
 import gleam/int
 import gleam/list
 import gleam/result
 import gleam/string
-import lyn/db
 import lyn/dev_json
 import lyn/ffi
 import lyn/html
 import lyn/json.{type JVal, JArr, JFloat, JInt, JObj, JStr}
+import lyn/mask
 
-pub const mask = "••••••••"
+const max_statement = 100_000
+
+/// More of a text than this isn't searched.
+const max_searched = 65_536
+
+/// A column that isn't known (see `columns`).
+const unknown = "?"
 
 const secret_headers = [
   "cookie", "set-cookie", "authorization", "x-csrf-token", "x-api-key",
@@ -97,7 +104,7 @@ fn shown(v: JVal, secrets: List(String), depth: Int) -> JVal {
         list.take(pairs, max_entries)
         |> list.map(fn(p) {
           case is_sensitive(p.0) {
-            True -> #(p.0, JStr(mask))
+            True -> #(p.0, JStr(mask.dots))
             False -> #(p.0, shown(p.1, secrets, depth + 1))
           }
         })
@@ -124,7 +131,7 @@ fn shown(v: JVal, secrets: List(String), depth: Int) -> JVal {
     }
     JInt(_) | JFloat(_) ->
       case list.contains(secrets, number(v)) {
-        True -> JStr(mask)
+        True -> JStr(mask.dots)
         False -> dev_json.cell(v)
       }
     _ -> v
@@ -153,7 +160,7 @@ pub fn headers(
     let secret =
       list.contains(secret_headers, string.lowercase(h.0)) || is_sensitive(h.0)
     let shown = case secret {
-      True -> mask
+      True -> mask.dots
       False -> text(h.1, secrets)
     }
     let all = case list.key_find(acc, h.0) {
@@ -172,10 +179,20 @@ pub fn headers(
 /// or broken, a form or a URL's query, the parts of a multipart body, the fields of a
 /// page; and tokens and password hashes anywhere.
 pub fn text(text: String, secrets: List(String)) -> String {
+  let known = forget(text, secrets)
+  let part = ffi.cut(known, max_searched)
+  searched(part)
+  <> case part == known {
+    True -> ""
+    False -> "… (truncated)"
+  }
+}
+
+fn searched(text: String) -> String {
   let done = {
     // "password": "abc, the end may be missing
     use t <- result.try(mask_named(
-      forget(text, secrets),
+      text,
       "(\"((?:[^\"\\\\]|\\\\.)*+)\"\\s*:\\s*)(?:\"(?:[^\"\\\\]|\\\\.)*+\"?|[^\\s,}\\]\"\\[{]+)",
     ))
     use t <- result.try(mask_open_list(t))
@@ -192,13 +209,13 @@ pub fn text(text: String, secrets: List(String)) -> String {
       "(\\bname=\"([^\"]*)\"[^<>]*?\\s(?:value|content)=\")[^\"]+",
     ))
     ffi.regex_replace_with(
-      t,
+      mask.urls(t),
       "\\$(?:2[abxy]|argon2id?)\\$[^\\s\"'<>&]+|pbkdf2_sha256\\$[^\\s\"'<>&]+|\\beyJ[\\w-]+\\.[\\w-]+\\.[\\w-]*",
-      fn(_) { mask },
+      fn(_) { mask.dots },
     )
   }
   // (a pattern that gives up on a text says nothing about it)
-  result.unwrap(done, mask)
+  result.unwrap(done, mask.dots)
 }
 
 /// Group 1 is what comes before the value, group 2 the name.
@@ -207,10 +224,10 @@ fn mask_named(text: String, pattern: String) -> Result(String, Nil) {
   case groups {
     [whole, before, name] ->
       case is_sensitive(html.url_decode(name)) {
-        True -> before <> mask
+        True -> before <> mask.dots
         False -> whole
       }
-    _ -> mask
+    _ -> mask.dots
   }
 }
 
@@ -224,10 +241,10 @@ fn mask_open_list(text: String) -> Result(String, Nil) {
   case groups {
     [_, before, name, rest] ->
       case name == "args" || is_sensitive(name) {
-        True -> before <> mask
-        False -> before <> result.unwrap(mask_open_list(rest), mask)
+        True -> before <> mask.dots
+        False -> before <> result.unwrap(mask_open_list(rest), mask.dots)
       }
-    _ -> mask
+    _ -> mask.dots
   }
 }
 
@@ -248,134 +265,59 @@ pub fn forget(text: String, secrets: List(String)) -> String {
       ]
     })
     |> list.unique
-  ffi.replace_any(text, forms, mask)
+  ffi.replace_any(text, forms, mask.dots)
 }
 
 // --- SQL ---
 
-/// The values of a statement: masked when they go to a sensitive column (`password =
-/// ?`, the column list of an INSERT), repeat a secret of the request, or are a password
-/// hash.
+/// The columns that each placeholder's value is stored in or compared with, by its
+/// number; `?` for one that the statement doesn't tell. `Error` for a statement that can't
+/// be read, or has another number of placeholders than `given`.
+@external(erlang, "lyn_sql_columns_ffi", "columns")
+pub fn columns(sql: String, given: Int) -> Result(Dict(Int, List(String)), Nil)
+
+/// A statement without secrets, at most 100,000 characters of it.
+pub fn statement(sql: String, secrets: List(String)) -> String {
+  // (the secrets go before the cut, which could leave half of one)
+  mask.head(sql, 4 * max_statement + 4096)
+  |> forget(secrets)
+  |> mask.cut_with(max_statement, "… (cut at 100,000 characters)")
+}
+
+/// The values of a statement: masked when one of the columns they are stored in or
+/// compared with is a sensitive one, when they repeat a secret of the request, or are a
+/// password hash; and texts whose column isn't known (`INSERT INTO users VALUES (?)`).
 pub fn bindings(
   sql: String,
   bindings: List(JVal),
   secrets: List(String),
 ) -> JVal {
   let kept = list.take(bindings, max_entries)
+  let given = list.length(bindings)
   let columns = case kept {
-    [] -> []
-    _ -> columns(sql)
+    [] -> dict.new()
+    _ -> columns(sql, given) |> result.unwrap(dict.new())
   }
   let shown =
     list.index_map(kept, fn(v, i) {
-      let named =
-        list.key_find(columns, i + 1)
-        |> result.map(is_sensitive)
-        |> result.unwrap(False)
+      let of = dict.get(columns, i + 1) |> result.unwrap([unknown])
       let secret = case v {
         JStr(s) ->
-          list.contains(secrets, s)
+          list.contains(of, unknown)
+          || list.contains(secrets, s)
           || ffi.regex_match(
             s,
             "\\A(?:pbkdf2_sha256|\\$(?:2[abxy]|argon2id?))\\$",
           )
         _ -> list.contains(secrets, number(v))
       }
-      case named || secret {
-        True -> JStr(mask)
+      case secret || list.any(of, is_sensitive) {
+        True -> JStr(mask.dots)
         False -> shown(v, secrets, 1)
       }
     })
-  case list.length(bindings) - max_entries {
+  case given - max_entries {
     more if more > 0 -> JArr(list.append(shown, [more_of(more)]))
     _ -> JArr(shown)
-  }
-}
-
-/// The number of each placeholder and the column it is compared with or written to.
-fn columns(sql: String) -> List(#(Int, String)) {
-  // Without texts and comments, so that a `?` in one isn't counted
-  let plain =
-    ffi.regex_replace_all(
-      sql,
-      "(?s)'(?:[^']|'')*+'|--[^\\n]*|/\\*.*?\\*/",
-      "''",
-    )
-  let bare = ffi.regex_replace_all(_, "[\\s\"`\\[\\]]+", "")
-  let #(names, values) = case
-    ffi.regex_find_all(
-      plain,
-      "(?is)\\A\\s*(?:INSERT(?:\\s+OR\\s+\\w+)?|REPLACE)\\s+INTO\\s+([^\\s(]+)(?:\\s+AS\\s+\\w+)?\\s*(\\(([^)]*)\\)\\s*)?VALUES(.*)\\z",
-    )
-  {
-    // Without a list of columns the values are the table's, in its order
-    [[table, "", _, values]] -> {
-      let table = bare(table)
-      let table = result.unwrap(list.last(string.split(table, ".")), table)
-      #(
-        db.columns(table)
-          |> result.unwrap([])
-          |> list.map(fn(c) { c.name }),
-        values,
-      )
-    }
-    [[_, _, names, values]] -> #(
-      string.split(names, ",") |> list.map(bare),
-      values,
-    )
-    _ -> #([], "")
-  }
-  let head = string.length(plain) - string.length(values)
-  let #(first, rest) = case string.split(plain, "?") {
-    [first, ..rest] -> #(first, rest)
-    [] -> #("", [])
-  }
-  list.take(rest, max_entries)
-  |> list.fold(#(0, first, []), fn(state, part) {
-    let #(last, before, acc) = state
-    let n = case ffi.regex_find_all(part, "\\A(\\d{1,9})") {
-      [[digits]] -> result.unwrap(int.parse(digits), last + 1)
-      _ -> last + 1
-    }
-    let in_rows = string.drop_start(before, head)
-    let column = case
-      values != ""
-      && string.length(before) >= head
-      && !ffi.regex_match(in_rows, "(?i)\\b(?:ON\\s+CONFLICT|RETURNING)\\b")
-    {
-      True ->
-        list.drop(names, row_position(<<in_rows:utf8>>, 0, 0))
-        |> list.first
-        |> result.unwrap("")
-      False -> compared(before)
-    }
-    #(int.max(n, last), before <> "?" <> part, [#(n, column), ..acc])
-  })
-  |> fn(state) { state.2 }
-}
-
-/// How many values of the row that is open at the end of this text came before:
-/// `(1, lower(?), ?`.
-fn row_position(text: BitArray, depth: Int, n: Int) -> Int {
-  case text {
-    <<"(":utf8, rest:bytes>> if depth == 0 -> row_position(rest, 1, 0)
-    <<"(":utf8, rest:bytes>> -> row_position(rest, depth + 1, n)
-    <<")":utf8, rest:bytes>> -> row_position(rest, int.max(0, depth - 1), n)
-    <<",":utf8, rest:bytes>> if depth == 1 -> row_position(rest, 1, n + 1)
-    <<_, rest:bytes>> -> row_position(rest, depth, n)
-    _ -> n
-  }
-}
-
-fn compared(before: String) -> String {
-  let tail = string.slice(before, int.max(0, string.length(before) - 200), 200)
-  case
-    ffi.regex_find_all(
-      tail,
-      "(?i)([A-Za-z_][A-Za-z0-9_]*)[\"`\\]]?\\s*(?:=|==|<>|!=|<=|>=|<|>|\\bLIKE|\\bGLOB|\\bIS(?:\\s+NOT)?|\\bIN\\s*\\((?:\\s*\\?\\d*\\s*,)*)\\s*(?:\\w+\\s*\\(\\s*)?\\z",
-    )
-  {
-    [[column]] -> column
-    _ -> ""
   }
 }

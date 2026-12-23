@@ -15,6 +15,7 @@ import lyn/env
 import lyn/ffi
 import lyn/http.{type Request, type Response}
 import lyn/json.{type JVal, JArr, JBool, JFloat, JInt, JNull, JObj, JStr}
+import lyn/mask
 import lyn/redact
 import lyn/rpc
 import lyn/runtime
@@ -206,7 +207,7 @@ fn entry(
 fn shown_query(q: QueryLog, secrets: List(String)) -> JVal {
   JObj([
     #("connection", JStr("default")),
-    #("sql", JStr(redact.forget(ffi.cut(q.sql, 16_384), secrets))),
+    #("sql", JStr(redact.statement(q.sql, secrets))),
     #("bindings", redact.bindings(q.sql, q.bindings, secrets)),
     #("durationMs", JFloat(q.duration_ms)),
     #("rows", JInt(q.rows)),
@@ -327,7 +328,7 @@ fn redact_call(call: JVal) -> #(JVal, List(String)) {
             [], Error(_), _ -> ""
           }
           case redact.is_sensitive(named) {
-            True -> #(JStr(redact.mask), redact.secrets(named, arg))
+            True -> #(JStr(mask.dots), redact.secrets(named, arg))
             False -> #(arg, [])
           }
         })

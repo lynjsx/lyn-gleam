@@ -88,7 +88,7 @@ serve(Sock, Handler, MaxBody, HeadMs) ->
             end,
             Answer = try Handler(Raw, Peer)
             catch Class:Reason:Stack ->
-                io:format(standard_error, "[lyn] a request failed: ~p:~tp~n~tp~n", [Class, Reason, Stack]),
+                io:format(standard_error, "[lyn] a request failed: ~ts~n~tp~n", [lyn_mask_ffi:message(lyn_mask_ffi:failure(Class, Reason, Stack)), lyn_mask_ffi:stack(Stack)]),
                 plain(500, <<"Internal Server Error">>)
             end,
             _ = gen_tcp:send(Sock, Answer),

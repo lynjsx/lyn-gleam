@@ -603,7 +603,7 @@ call_dynamic_boot(EbinBin, ModBin, AppId, ProjectDir) ->
         error:#{gleam_error := _, message := M, module := In, line := Line} ->
             {error, <<"The app's boot function stopped: ", M/binary, " (", In/binary, ", line ", (integer_to_binary(Line))/binary, ")">>};
         Class:Err:Stack ->
-            {error, unicode:characters_to_binary(io_lib:format("The app's boot function stopped: ~p:~tp ~tp", [Class, Err, Stack]))}
+            {error, <<"The app's boot function stopped: ", (lyn_mask_ffi:failure(Class, Err, Stack))/binary>>}
     end.
 
 call_dynamic_fn(ModBin, FnBin, ArgsList) ->
@@ -613,8 +613,8 @@ call_dynamic_fn(ModBin, FnBin, ArgsList) ->
         _ = code:ensure_loaded(Mod),
         {ok, apply(Mod, Fn, ArgsList)}
     catch
-        Class:Err ->
-            {error, list_to_binary(io_lib:format("Call ~s:~s failed: ~p:~p", [ModBin, FnBin, Class, Err]))}
+        Class:Err:Stack ->
+            {error, <<"Call ", ModBin/binary, ":", FnBin/binary, " failed: ", (lyn_mask_ffi:failure(Class, Err, Stack))/binary>>}
     end.
 
 regex_match(Str, Pattern) ->
@@ -755,9 +755,7 @@ ip_in_range(Ip, Range) ->
 attempt(Body) ->
     try {ok, Body()}
     catch
-        error:#{gleam_error := _, message := M} -> {error, M};
-        Class:Reason:Stack ->
-            {error, unicode:characters_to_binary(io_lib:format("~p: ~tp at ~tp", [Class, Reason, hd(Stack ++ [none])]))}
+        Class:Reason:Stack -> {error, lyn_mask_ffi:failure(Class, Reason, Stack)}
     end.
 
 %% The framework's own files, wherever it was started from.

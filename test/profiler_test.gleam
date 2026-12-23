@@ -12,12 +12,13 @@ import lyn/env
 import lyn/ffi
 import lyn/http
 import lyn/json.{type JVal, JArr, JBool, JFloat, JInt, JNull, JObj, JStr}
+import lyn/mask
 import lyn/profiler
 import lyn/redact
 import lyn/rpc.{ParamSpec, RpcSpec}
 import lyn/testing
 
-const mask = redact.mask
+const mask = mask.dots
 
 /// A secret with characters that a URL, JSON and a page write in other ways
 const secret = "hünter 2&\"<x>"
@@ -327,26 +328,15 @@ pub fn the_values_of_a_statement_test() {
   list.length(many) |> should.equal(101)
 }
 
-/// Without a list of columns the values go to the table's own, in its order.
+/// Without a list of columns nothing tells which value is the password: no text stays.
 pub fn an_insert_without_its_columns_test() {
-  use b <- with_app
-  db.connect("sqlite::memory:") |> should.be_ok
-  db.execute(
-    "CREATE TABLE \"my users\" (id INTEGER, name TEXT, password TEXT)",
+  redact.bindings(
+    "INSERT INTO u VALUES (?, ?, ?)",
+    [JInt(7), JStr("a"), JStr("b")],
     [],
   )
-  |> should.be_ok
-  let _ = b
-  let shown = fn(sql) {
-    redact.bindings(sql, [JStr("a"), JStr("b")], []) |> json.encode
-  }
-  let second = "[\"a\",\"" <> mask <> "\"]"
-  db.execute("CREATE TABLE u (id INTEGER, name TEXT, password TEXT)", [])
-  |> should.be_ok
-  shown("INSERT INTO u VALUES (1, ?, ?)") |> should.equal(second)
-  shown("insert into main.\"u\" values (1, ?, ?)") |> should.equal(second)
-  // (a table that isn't there)
-  shown("INSERT INTO gone VALUES (1, ?, ?)") |> should.equal("[\"a\",\"b\"]")
+  |> json.encode
+  |> should.equal("[7,\"" <> mask <> "\",\"" <> mask <> "\"]")
 }
 
 pub fn large_and_deep_values_test() {
