@@ -13,6 +13,7 @@ import lyn/compiler.{type CompiledFile}
 import lyn/config
 import lyn/crud_rows
 import lyn/env
+import lyn/exact
 import lyn/ffi
 import lyn/lang.{type CompileError}
 import lyn/middleware
@@ -513,7 +514,7 @@ pub fn is_under_dir(file: String, dir: String) -> Bool {
 pub fn rel_path(file: String, dir: String) -> String {
   let pfx = config.strip_trailing_slash(dir) <> "/"
   case string.starts_with(file, pfx) {
-    True -> string.drop_start(file, string.length(pfx))
+    True -> exact.drop_start(file, exact.length(pfx))
     False -> file
   }
 }
@@ -523,7 +524,7 @@ pub fn basename_no_ext(path: String) -> String {
 }
 
 pub fn parent_dir(rel: String) -> String {
-  case string.split(rel, "/") |> list.reverse {
+  case exact.split(rel, "/") |> list.reverse {
     [_file] -> ""
     [_file, ..rest] -> string.join(list.reverse(rest), "/")
     [] -> ""
@@ -534,7 +535,7 @@ pub fn collect_layouts_for(
   rel: String,
   dir_layouts: List(#(String, String)),
 ) -> List(String) {
-  let parts = case string.split(rel, "/") |> list.reverse {
+  let parts = case exact.split(rel, "/") |> list.reverse {
     [_file, ..rest] -> list.reverse(rest)
     [] -> []
   }

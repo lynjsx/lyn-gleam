@@ -295,6 +295,31 @@ pub fn a_failed_job_waits_and_then_gives_up_test() {
   batteries.queue_work("default", 0) |> should.equal(0)
 }
 
+/// The text of a job's error is for the developer: pages read only that it failed, while
+/// developing too.
+pub fn pages_read_only_that_a_job_failed_test() {
+  use <- with_db
+  env.set_var("APP_ENV", "development")
+  batteries.queue_register("bad", fn(_, _) { Error("no table private_x") })
+  let assert Ok(id) = batteries.queue_dispatch("bad", JNull, "default", 0, "8")
+  let message = fn() {
+    let assert Ok(p) = batteries.queue_job_progress(id)
+    string.contains(json.encode(p), "private_x") |> should.be_false
+    json.get_str(p, "message", "")
+  }
+  batteries.queue_work("default", 0) |> should.equal(1)
+  message() |> should.equal("The job failed, next try in 10 s")
+  list.each([1, 2], fn(_) {
+    let _ = db.execute("UPDATE _lyn_jobs SET available_at = 0", [])
+    batteries.queue_work("default", 0) |> should.equal(1)
+  })
+  message() |> should.equal("The job failed")
+  let assert Ok([job]) = batteries.queue_failed_jobs(5)
+  json.get_str(job, "error_message", "")
+  |> should.equal("no table private_x")
+  env.unset_var("APP_ENV")
+}
+
 pub fn a_worker_that_lost_its_job_changes_nothing_test() {
   use <- with_db
   batteries.queue_register("slow", fn(_, id) {

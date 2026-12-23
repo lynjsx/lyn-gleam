@@ -5,6 +5,7 @@ import gleam/int
 import gleam/list
 import gleam/result
 import gleam/string
+import lyn/exact
 import lyn/ffi
 import lyn/json.{type JVal, JFloat, JInt}
 
@@ -27,7 +28,7 @@ pub fn validate(
       let val = json.get(data, field)
       let whole = json.as_str(val)
       let text = string.trim(whole)
-      let rs = string.split(rule_str, "|") |> list.filter(fn(r) { r != "" })
+      let rs = exact.split(rule_str, "|") |> list.filter(fn(r) { r != "" })
       let counts = case val {
         JInt(_) | JFloat(_) -> True
         _ -> list.any(rs, list.contains(["int", "integer", "numeric"], _))
@@ -53,7 +54,7 @@ fn broken(rule: String, text: String, whole: String, counts: Bool) -> String {
       False -> said
     }
   }
-  case rule, string.split_once(rule, ":") {
+  case rule, exact.split_once(rule, ":") {
     "required", _ ->
       case text {
         "" -> "is required"
@@ -84,7 +85,7 @@ fn broken(rule: String, text: String, whole: String, counts: Bool) -> String {
       )
     _, Ok(#("in", names)) ->
       unless(
-        list.contains(string.split(names, ","), whole),
+        list.contains(exact.split(names, ","), whole),
         "must be one of: " <> names,
       )
     _, _ -> panic as { "There is no validation rule \"" <> rule <> "\"" }
@@ -139,7 +140,7 @@ pub fn csv_escape(cell: String) -> String {
     False -> cell
   }
   case ffi.regex_match(cell, "[,\"\\r\\n]") {
-    True -> "\"" <> string.replace(cell, "\"", "\"\"") <> "\""
+    True -> "\"" <> exact.replace(cell, "\"", "\"\"") <> "\""
     False -> cell
   }
 }
@@ -152,7 +153,7 @@ pub fn csv_row(cells: List(String)) -> String {
 /// commas, quotes and line breaks.
 pub fn csv_parse(raw: String) -> #(List(String), List(List(String))) {
   let rows =
-    string.replace(raw, "\r\n", "\n")
+    exact.replace(raw, "\r\n", "\n")
     |> string.to_graphemes
     |> csv_chars(False, [], [], [])
     |> list.filter(fn(row) { list.any(row, fn(c) { string.trim(c) != "" }) })

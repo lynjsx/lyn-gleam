@@ -9,6 +9,7 @@ import gleam/dynamic.{type Dynamic}
 import gleam/list
 import gleam/result
 import gleam/string
+import lyn/exact
 import lyn/ffi
 
 const env_prefix = "env:"
@@ -17,10 +18,13 @@ const file_prefix = "dotenv:"
 
 const unread_key = "env_file_unread"
 
+const said_key = "env_stage_said"
+
 pub fn reset() -> Nil {
   ffi.kv_clear_prefix(env_prefix)
   ffi.kv_clear_prefix(file_prefix)
   ffi.kv_del(unread_key)
+  ffi.kv_del(said_key)
 }
 
 pub fn set_var(key: String, value: String) -> Nil {
@@ -48,15 +52,72 @@ pub fn get_outside_file(key: String, default: String) -> String {
   }
 }
 
-/// (when `.env` is there and can't be read, nobody knows what it says: then an app counts
-/// as one in production)
+/// Names of an environment where somebody develops or tests.
+const development = ["development", "dev", "local", "test", "testing"]
+
+/// `APP_ENV` says so. A name that isn't known (`staging`, or `prodution`) counts as
+/// production too, and the terminal says so once. Without a name it is development, unless
+/// `.env` is there and can't be read: then nobody knows what it says.
 pub fn is_production() -> Bool {
-  let default = case ffi.kv_get(unread_key) {
-    Ok(_) -> "production"
-    Error(_) -> "development"
+  case stage() {
+    "" -> result.is_ok(ffi.kv_get(unread_key))
+    name ->
+      case list.contains(development, string.lowercase(name)) {
+        True -> False
+        False -> {
+          say_unknown()
+          True
+        }
+      }
   }
-  let e = string.lowercase(string.trim(get("APP_ENV", default)))
-  e == "production" || e == "prod"
+}
+
+fn stage() -> String {
+  string.trim(get("APP_ENV", ""))
+}
+
+/// What to tell a developer when this is production only because the name isn't known.
+pub fn unknown_stage() -> Result(String, Nil) {
+  let name = stage()
+  case
+    name == ""
+    || list.contains(
+      ["production", "prod", ..development],
+      string.lowercase(name),
+    )
+  {
+    True -> Error(Nil)
+    False ->
+      Ok(
+        "APP_ENV="
+        <> ffi.regex_replace_all(
+          exact.slice(name, 0, 60),
+          "[^\\x20-\\x7E]+",
+          "?",
+        )
+        <> " counts as production. Where you develop, write local, development or test",
+      )
+  }
+}
+
+fn say_unknown() -> Nil {
+  case unknown_stage() {
+    Error(_) -> Nil
+    Ok(note) ->
+      case ffi.kv_get(said_key) {
+        Ok(said) ->
+          case ffi.unsafe_coerce(said) == note {
+            True -> Nil
+            False -> say(note)
+          }
+        Error(_) -> say(note)
+      }
+  }
+}
+
+fn say(note: String) -> Nil {
+  ffi.kv_put(said_key, note)
+  ffi.write_stderr("[lyn] " <> note <> "\n")
 }
 
 /// Reads the `.env` of a project, when there is one. One that is there and can't be read is
@@ -105,14 +166,14 @@ pub fn load(path: String) -> Result(Nil, String) {
       "export " <> rest | "export\t" <> rest -> without_blanks(rest)
       line -> line
     }
-    case string.starts_with(line, "#"), string.split_once(line, "=") {
+    case string.starts_with(line, "#"), exact.split_once(line, "=") {
       False, Ok(#(k, v)) -> {
         let key = without_blanks(k)
         let value = plain_value(without_blanks(v))
         // (a variable can't be called "" or "A B", nor hold a NUL)
         case
           ffi.regex_match(key, "\\A[A-Za-z_][A-Za-z0-9_.]*\\z")
-          && !string.contains(value, "\u{0000}")
+          && !exact.contains(value, "\u{0000}")
         {
           True -> ffi.kv_put(file_prefix <> key, value)
           False -> Nil
@@ -126,14 +187,14 @@ pub fn load(path: String) -> Result(Nil, String) {
 /// The names of the variables that `.env` files set, in order.
 pub fn file_keys() -> List(String) {
   ffi.kv_keys_prefix(file_prefix)
-  |> list.map(string.drop_start(_, string.length(file_prefix)))
+  |> list.map(exact.drop_start(_, exact.length(file_prefix)))
   |> list.sort(string.compare)
 }
 
 /// The names of the variables that the code set.
 pub fn set_keys() -> List(String) {
   ffi.kv_keys_prefix(env_prefix)
-  |> list.map(string.drop_start(_, string.length(env_prefix)))
+  |> list.map(exact.drop_start(_, exact.length(env_prefix)))
 }
 
 /// A value without its quotes and without a comment behind it. In quotes, `#` is a
@@ -142,7 +203,7 @@ fn plain_value(text: String) -> String {
   // (no `string.drop_start` and the like: a quote and an accent after it are one
   // character to them)
   let quoted = fn(rest, q) {
-    use #(inner, rest) <- result.try(string.split_once(rest, q))
+    use #(inner, rest) <- result.try(exact.split_once(rest, q))
     if_comment(rest, inner)
   }
   // ("it's" in one pair of quotes, or what isn't closed)
@@ -179,7 +240,7 @@ pub fn is_sensitive_key(key: String) -> Bool {
   let u = string.uppercase(key)
   list.any(
     ["SECRET", "PASSWORD", "PASSWD", "TOKEN", "KEY", "CREDENTIAL", "PRIVATE"],
-    fn(needle) { string.contains(u, needle) },
+    fn(needle) { exact.contains(u, needle) },
   )
 }
 
@@ -212,7 +273,7 @@ pub fn file_value(key: String) -> Result(String, Nil) {
 
 pub fn mask_middle(value: String) -> String {
   let dots = "••••••••"
-  let keep = case string.length(value) {
+  let keep = case exact.length(value) {
     n if n < 8 -> 0
     n if n < 16 -> 2
     _ -> 4
@@ -220,9 +281,9 @@ pub fn mask_middle(value: String) -> String {
   case value {
     "" -> ""
     _ ->
-      string.slice(value, 0, keep)
+      exact.slice(value, 0, keep)
       <> dots
-      <> string.slice(value, string.length(value) - keep, keep)
+      <> exact.slice(value, exact.length(value) - keep, keep)
   }
 }
 
@@ -287,9 +348,9 @@ pub fn check_secret(secret: String, label: String) -> Result(Nil, String) {
   let weak =
     trimmed == ""
     || ffi.bin_size(ffi.bin_from_utf8(trimmed)) < 32
-    || string.contains(lower, "changeme")
-    || string.contains(lower, "secret_here")
-    || string.contains(lower, "your-secret")
+    || exact.contains(lower, "changeme")
+    || exact.contains(lower, "secret_here")
+    || exact.contains(lower, "your-secret")
     || lower == "00000000000000000000000000000000"
   case weak {
     True ->
@@ -312,7 +373,7 @@ pub fn write_private_file(
 /// A comma-separated setting as a list, in lower case.
 pub fn list(name: String) -> List(String) {
   get(name, "")
-  |> string.split(",")
+  |> exact.split(",")
   |> list.map(fn(x) { string.lowercase(string.trim(x)) })
   |> list.filter(fn(x) { x != "" })
 }

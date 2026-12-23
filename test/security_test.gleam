@@ -64,6 +64,47 @@ pub fn h01_h02_production_and_studio_guards_test() {
   env.unset_var("APP_ENV")
 }
 
+/// Only names for development are development: a misspelled one, or `staging`, isn't.
+pub fn a_name_that_is_not_known_is_production_test() {
+  env.reset()
+  env.is_production() |> should.be_false
+  let is = fn(name) {
+    env.set_var("APP_ENV", name)
+    env.is_production()
+  }
+  list.each(
+    ["development", "dev", "local", "test", "testing", " Local ", "DEV", " "],
+    fn(name) {
+      is(name) |> should.be_false
+      env.unknown_stage() |> should.be_error
+    },
+  )
+  list.each(["production", "prod", "PROD "], fn(name) {
+    is(name) |> should.be_true
+    env.unknown_stage() |> should.be_error
+  })
+  list.each(["staging", "prodution", "docker", "é"], fn(name) {
+    is(name) |> should.be_true
+    env.unknown_stage() |> should.be_ok
+  })
+  is("prodution") |> should.be_true
+  env.unknown_stage()
+  |> should.equal(Ok(
+    "APP_ENV=prodution counts as production. Where you develop, write local, development or test",
+  ))
+  let aid = app.create(ffi.temporary_folder() <> "/lyn-gleam-sec-stage")
+  let assert Error(why) = app.enable_studio(aid)
+  string.contains(why, "APP_ENV=prodution counts") |> should.be_true
+  let assert Error(why) = app.hot(aid)
+  string.contains(why, "APP_ENV=prodution counts") |> should.be_true
+  // (no line of its own in the terminal)
+  is("x\n[lyn] y\u{001B}") |> should.be_true
+  let assert Ok(note) = env.unknown_stage()
+  string.contains(note, "\n") |> should.be_false
+  string.contains(note, "\u{001B}") |> should.be_false
+  env.reset()
+}
+
 // H-03: Secret masking, 32-byte secret strength guard, and 0600 private file permissions
 pub fn h03_env_secrets_and_private_file_test() {
   should.be_true(env.is_sensitive_key("APP_SECRET_KEY"))

@@ -12,6 +12,7 @@ import gleam/result
 import gleam/string
 import lyn/db.{type Column}
 import lyn/dev_json
+import lyn/exact
 import lyn/ffi
 import lyn/json.{type JVal, JArr, JBool, JFloat, JInt, JNull, JObj, JStr}
 import lyn/ssr
@@ -75,7 +76,7 @@ pub type Kind {
 
 pub fn kind(column_type: String) -> Kind {
   let t = string.uppercase(column_type)
-  let has = fn(words) { list.any(words, string.contains(t, _)) }
+  let has = fn(words) { list.any(words, exact.contains(t, _)) }
   case
     has(["BOOL"]),
     has(["INT"]),
@@ -281,9 +282,9 @@ fn shown(column: Column, v: JVal) -> JVal {
 
 fn escape_like(text: String) -> String {
   text
-  |> string.replace("\\", "\\\\")
-  |> string.replace("%", "\\%")
-  |> string.replace("_", "\\_")
+  |> exact.replace("\\", "\\\\")
+  |> exact.replace("%", "\\%")
+  |> exact.replace("_", "\\_")
 }
 
 // --- Writing ---
@@ -469,7 +470,7 @@ fn in_range(v: JVal, column: Column) -> Result(JVal, String) {
 fn refusal(why: String) -> String {
   case
     ffi.regex_find_all(why, "UNIQUE constraint failed: [^.]*\\.([^,]+)"),
-    string.contains(why, "constraint failed")
+    exact.contains(why, "constraint failed")
   {
     [[column]], _ -> label(column) <> " is taken: another row has it"
     _, True -> why
@@ -485,9 +486,9 @@ pub fn label(name: String) -> String {
   let words =
     ffi.regex_replace_all(name, "[_\\s-]+", " ")
     |> string.trim
-    |> string.split(" ")
+    |> exact.split(" ")
     |> list.map(fn(w) {
-      string.uppercase(string.slice(w, 0, 1)) <> string.drop_start(w, 1)
+      string.uppercase(exact.slice(w, 0, 1)) <> exact.drop_start(w, 1)
     })
     |> string.join(" ")
   case words {

@@ -18,6 +18,7 @@ import lyn/crypto
 import lyn/db
 import lyn/dev.{type HmrState}
 import lyn/env
+import lyn/exact
 import lyn/ffi
 import lyn/html
 import lyn/http.{type Request, type Response}
@@ -204,10 +205,20 @@ pub fn refresh_pages(
   }
 }
 
+fn why_so() -> String {
+  case env.unknown_stage() {
+    Ok(note) -> ": " <> note
+    Error(_) -> ""
+  }
+}
+
 /// H-01/H-02: Enable hot dev mode (refused in production!).
 pub fn hot(app_id: String) -> Result(Nil, String) {
   case env.is_production() {
-    True -> Error("App.hot() refused in production environment (H-01/H-02)")
+    True ->
+      Error(
+        "App.hot() refused in production environment (H-01/H-02)" <> why_so(),
+      )
     False -> {
       let st = load(app_id)
       save(AppState(..st, hot_mode: True))
@@ -220,7 +231,10 @@ pub fn hot(app_id: String) -> Result(Nil, String) {
 pub fn enable_studio(app_id: String) -> Result(Nil, String) {
   case env.is_production() {
     True ->
-      Error("App.enable_studio() refused in production environment (H-01/H-02)")
+      Error(
+        "App.enable_studio() refused in production environment (H-01/H-02)"
+        <> why_so(),
+      )
     False -> {
       let st = load(app_id)
       let sc =
@@ -587,8 +601,8 @@ fn up_to_date(st: AppState) -> #(AppState, List(CompileError)) {
 fn handle_sourcemap(path: String) -> Response {
   let name =
     path
-    |> string.drop_start(10)
-    |> string.replace(".js.map", "")
+    |> exact.drop_start(10)
+    |> exact.replace(".js.map", "")
   case runtime.component_get(name) {
     Ok(entry) if entry.source_map != "" ->
       http.response_text(entry.source_map, 200)

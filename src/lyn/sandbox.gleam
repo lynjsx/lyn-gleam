@@ -30,6 +30,7 @@ import gleam/list
 import gleam/result
 import gleam/string
 import lyn/compiler
+import lyn/exact
 import lyn/ffi
 import lyn/lang
 import lyn/routing
@@ -216,7 +217,7 @@ pub fn document(
           "",
         )
         // no padding of the browser's in Studio's frame
-        |> string.replace(
+        |> exact.replace(
           "<body>",
           "<body style=\"margin:0;padding:16px;background:#f8fafc;font-family:ui-sans-serif,system-ui,sans-serif\">",
         ),

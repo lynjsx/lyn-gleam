@@ -4,6 +4,7 @@ import gleam/float
 import gleam/int
 import gleam/list
 import gleam/string
+import lyn/exact
 import lyn/ffi
 
 pub const max_depth = 64
@@ -469,7 +470,7 @@ fn parse_number(cs: List(Int)) -> Result(#(JVal, List(Int)), String) {
         Ok(f) -> Ok(#(JFloat(f), rest))
         Error(_) ->
           // Handle scientific notation like 1e5 without decimal point
-          case float.parse(string.replace(string.lowercase(s), "e", ".0e")) {
+          case float.parse(exact.replace(string.lowercase(s), "e", ".0e")) {
             Ok(f) -> Ok(#(JFloat(f), rest))
             Error(_) -> Error("Invalid JSON number: " <> s)
           }

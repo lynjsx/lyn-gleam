@@ -3,6 +3,7 @@
 import gleam/list
 import gleam/string
 import lyn/auth
+import lyn/exact
 import lyn/ffi
 import lyn/json.{type JVal, JNull}
 import lyn/rbac
@@ -128,7 +129,7 @@ pub fn matches_perm(granted: String, required: String) -> Bool {
     || g == r
     || {
       { string.ends_with(g, ".*") || string.ends_with(g, ":*") }
-      && string.starts_with(r, string.drop_end(g, 1))
+      && string.starts_with(r, exact.drop_end(g, 1))
     }
   }
 }

@@ -30,6 +30,7 @@ import lyn/crud
 import lyn/db
 import lyn/dev_json.{type Refused, Refused}
 import lyn/env
+import lyn/exact
 import lyn/ffi
 import lyn/graph
 import lyn/html
@@ -564,9 +565,9 @@ fn line_in_gleam(c: Context, f: rpc.RpcSpec) -> Int {
   let file = config.resolve(c.project.root_dir, f.source_file)
   case string.ends_with(file, ".gleam"), ffi.read_file_utf8(file) {
     True, Ok(text) ->
-      string.split(text, "\n")
+      exact.split(text, "\n")
       |> list.index_map(fn(line, i) { #(line, i + 1) })
-      |> list.find(fn(l) { string.contains(l.0, "\"" <> f.name <> "\"") })
+      |> list.find(fn(l) { exact.contains(l.0, "\"" <> f.name <> "\"") })
       |> result.map(fn(l) { l.1 })
       |> result.unwrap(0)
     _, _ -> 0
@@ -779,7 +780,7 @@ fn known_connection(name: String) -> Result(Nil, Refused) {
     _ ->
       Error(Refused(
         404,
-        "No connection is called \"" <> string.slice(name, 0, 100) <> "\"",
+        "No connection is called \"" <> exact.slice(name, 0, 100) <> "\"",
       ))
   }
 }
@@ -1121,7 +1122,7 @@ fn queue_work(c: Context) -> Result(Response, Refused) {
   use named <- result.try(dev_json.text(body, "queue"))
   use most <- result.try(dev_json.number(body, "maxJobs", 25, 1, 100))
   let named =
-    string.split(named, ",")
+    exact.split(named, ",")
     |> list.map(string.trim)
     |> list.filter(fn(q) { q != "" })
   use queues <- result.try(case named {
@@ -1315,7 +1316,7 @@ fn live_send(c: Context) -> Result(Response, Refused) {
     Error(Refused(
       422,
       "\""
-        <> string.slice(channel, 0, 100)
+        <> exact.slice(channel, 0, 100)
         <> "\" stands for many channels: write the name of one",
     )),
   )
@@ -1687,9 +1688,7 @@ fn export(c: Context) -> Result(Response, Refused) {
   )
   let file = ffi.regex_replace_all(file, "\\A[/\\\\]+", "")
   use <- bool.guard(
-    file == ""
-      || string.contains(file, "..")
-      || string.contains(file, "\u{0000}"),
+    file == "" || exact.contains(file, "..") || exact.contains(file, "\u{0000}"),
     Error(bad("A source file of the project is required")),
   )
   let path = c.project.root_dir <> "/" <> file

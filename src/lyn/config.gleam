@@ -11,6 +11,7 @@ import gleam/list
 import gleam/result
 import gleam/string
 import lyn/env
+import lyn/exact
 import lyn/ffi
 import lyn/json.{type JVal, JArr, JBool, JInt, JNull, JObj, JStr}
 import lyn/source_file
@@ -189,7 +190,7 @@ fn text_key(raw: JVal, key: String, default: String) -> Key(String) {
   case json.get(raw, key) {
     JNull -> Good(default)
     JStr(s) ->
-      case string.trim(s) == "" || string.contains(s, "\u{0000}") {
+      case string.trim(s) == "" || exact.contains(s, "\u{0000}") {
         True -> Wrong(key, "a text that isn't empty", default)
         False -> Good(strip_trailing_slash(s))
       }
@@ -254,7 +255,7 @@ fn bootstrap_key(root: String, raw: JVal) -> Key(String) {
     JNull, JStr("") -> Good("")
     JNull, JStr(module) ->
       case ffi.regex_match(module, "\\A[a-z][a-z0-9_]*(?:[/@][a-z0-9_]+)*\\z") {
-        True -> Good("src/" <> string.replace(module, "@", "/") <> ".gleam")
+        True -> Good("src/" <> exact.replace(module, "@", "/") <> ".gleam")
         False -> Wrong("boot_module", "the name of a Gleam module", "")
       }
     JNull, JNull ->
@@ -300,8 +301,8 @@ fn read_settings(path: String) -> Result(JVal, String) {
 }
 
 pub fn strip_trailing_slash(s: String) -> String {
-  case string.length(s) > 1 && string.ends_with(s, "/") {
-    True -> strip_trailing_slash(string.drop_end(s, 1))
+  case exact.length(s) > 1 && string.ends_with(s, "/") {
+    True -> strip_trailing_slash(exact.drop_end(s, 1))
     False -> s
   }
 }
@@ -318,9 +319,9 @@ pub fn resolve(root: String, path: String) -> String {
 /// The Erlang name of a Gleam file's module: "src/shop/boot.gleam" is `shop@boot`.
 pub fn module_of(file: String) -> String {
   file
-  |> string.drop_start(4)
-  |> string.drop_end(6)
-  |> string.replace("/", "@")
+  |> exact.drop_start(4)
+  |> exact.drop_end(6)
+  |> exact.replace("/", "@")
 }
 
 /// The default title of the Admin Console.

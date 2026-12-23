@@ -6,6 +6,7 @@ import gleam/int
 import gleam/list
 import gleam/result
 import gleam/string
+import lyn/exact
 import lyn/ffi
 import lyn/json.{type JVal, JInt, JNull, JObj, JStr}
 
@@ -130,12 +131,12 @@ fn opened() -> Result(Nil, String) {
 
 /// A name as SQL, whatever is in it: `order-items` is `"order-items"`.
 pub fn quote_ident(name: String) -> String {
-  "\"" <> string.replace(name, "\"", "\"\"") <> "\""
+  "\"" <> exact.replace(name, "\"", "\"\"") <> "\""
 }
 
 /// A text as an SQL literal, where `?` can't be used.
 pub fn quote_text(text: String) -> String {
-  "'" <> string.replace(text, "'", "''") <> "'"
+  "'" <> exact.replace(text, "'", "''") <> "'"
 }
 
 /// Runs one statement that only reads: SQLite refuses it when it writes. Gives the first
@@ -514,7 +515,7 @@ pub fn select_where(
               let ord_res = case string.trim(order_by) {
                 "" -> Ok("")
                 o ->
-                  case string.split(string.trim(o), " ") {
+                  case exact.split(string.trim(o), " ") {
                     [c] ->
                       case safe_ident(c) {
                         Ok(sc) -> Ok(" ORDER BY " <> sc)
@@ -786,9 +787,9 @@ pub fn migration_files(dir: String) -> List(#(String, String, String)) {
   |> list.filter_map(fn(file) {
     use text <- result.map(ffi.read_file_utf8(dir <> "/" <> file))
     let #(up, down) =
-      string.split_once(string.replace(text, "\r\n", "\n"), "\n-- down\n")
+      exact.split_once(exact.replace(text, "\r\n", "\n"), "\n-- down\n")
       |> result.unwrap(#(text, ""))
-    #(string.drop_end(file, 4), up, down)
+    #(exact.drop_end(file, 4), up, down)
   })
 }
 

@@ -131,6 +131,9 @@ The old layout keeps working; [what an app from 0.3 can notice](#what-an-app-fro
 
 **Settings**
 
+- `APP_ENV` with a name that Lyn doesn't know counts as production, and the terminal says so once: `staging`, or a misspelled `prodution`.
+  It counted as development. If you develop with a name of your own, write `local`. Known are `development`, `dev`, `local`, `test`,
+  `testing`, `production` and `prod`.
 - A variable of the process wins over the same one in `.env`. Until 0.3.3 `.env` won, although the guide said otherwise. Look for names
   that are in both.
 - `NAME=value # why` and `NAME="value" # why` have a comment; it was a part of the value. Put a value with ` #` in it into quotes.
@@ -154,6 +157,14 @@ The old layout keeps working; [what an app from 0.3 can notice](#what-an-app-fro
   colleague) gets a page or JSON that says only that something did; the terminal has the details. An error names the line of the file.
 - A `Forwarded` header that can't be read, or names nobody, counts as a visitor from elsewhere; so do headers whose name ends in
   `-Real-IP`, `-Connecting-IP` or `-Client-IP`.
+
+- `queue_job_progress` says `The job failed`, while developing too. The reason is in Studio and in the terminal.
+
+**Text**
+
+- What visitors type is escaped sign by sign. A quote with an accent mark after it (U+0301) went into an attribute as it was. In your own
+  code, use `lyn/exact` where you look for a quote, a slash or a dot in text from outside: `gleam/string` takes a sign and the mark after
+  it for one character, and doesn't find the sign.
 
 **Studio and the Admin Console**
 

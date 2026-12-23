@@ -18,6 +18,7 @@ import gleam/result
 import gleam/string
 import lyn/config.{type ProjectConfig}
 import lyn/dev_json
+import lyn/exact
 import lyn/ffi
 import lyn/graph
 import lyn/html
@@ -105,7 +106,7 @@ pub fn components_dir(cfg: ProjectConfig) -> String {
 /// The module of what is installed: the folder's own name, `ui/components`.
 pub fn components_module(cfg: ProjectConfig) -> String {
   let clean =
-    string.split(cfg.components_dir, "/")
+    exact.split(cfg.components_dir, "/")
     |> list.map(fn(part) {
       ffi.regex_replace_all(string.lowercase(part), "[^a-z0-9_]+", "_")
     })
@@ -211,7 +212,7 @@ pub fn export(
             #("license", JStr("MIT")),
             #(
               "tags",
-              string.split(or("tags", "lyn-ui"), ",")
+              exact.split(or("tags", "lyn-ui"), ",")
                 |> list.map(string.trim)
                 |> list.filter(fn(tag) { tag != "" })
                 |> dev_json.strings,
@@ -237,7 +238,7 @@ fn said(e: lang.CompileError) -> String {
 fn needs(f: lang.File) -> List(String) {
   let #(own, used) = graph.parts_of(f)
   list.map(used, fn(name) {
-    result.unwrap(list.last(string.split(name, ".")), name)
+    result.unwrap(list.last(exact.split(name, ".")), name)
   })
   |> list.filter(fn(name) { !list.contains(own, name) })
   |> list.unique
@@ -362,7 +363,7 @@ fn has_component(cfg: ProjectConfig, name: String) -> Bool {
 
 /// The source with this module: its own `module` line is another project's.
 fn with_module(source: String, module: String) -> String {
-  let source = string.replace(source, "\r\n", "\n")
+  let source = exact.replace(source, "\r\n", "\n")
   let line = "module " <> module
   case ffi.regex_match(source, "(?m)^module[ \\t]+[A-Za-z0-9_/]+[ \\t]*$") {
     True ->
@@ -385,7 +386,7 @@ pub fn file_name(name: String) -> Result(String, String) {
     |> string.lowercase
     |> ffi.regex_replace_all("[^a-z0-9_]+", "_")
     |> ffi.regex_replace_all("^_+|_+\\z", "")
-  let outside = list.any(["/", "\\", ".."], string.contains(name, _))
+  let outside = list.any(["/", "\\", ".."], exact.contains(name, _))
   case
     kit_part(name),
     !outside && ffi.regex_match(clean, "^[a-z][a-z0-9_]{0,99}\\z")
@@ -397,7 +398,7 @@ pub fn file_name(name: String) -> Result(String, String) {
 }
 
 fn last_part(path: String) -> String {
-  result.unwrap(list.last(string.split(path, "/")), path)
+  result.unwrap(list.last(exact.split(path, "/")), path)
 }
 
 // ============================================================================
@@ -793,7 +794,7 @@ fn tree_list(
         })
       let of_files =
         list.map(list.reverse(alone), fn(file) {
-          let category = case list.reverse(string.split(file, "/")) {
+          let category = case list.reverse(exact.split(file, "/")) {
             [_, folder, ..] -> string.capitalise(folder)
             _ -> "General"
           }
@@ -1194,7 +1195,7 @@ fn raw_url(repo: String, ref: String, file: String) -> String {
 }
 
 fn url_path(file: String) -> String {
-  string.split(file, "/") |> list.map(html.url_encode) |> string.join("/")
+  exact.split(file, "/") |> list.map(html.url_encode) |> string.join("/")
 }
 
 pub fn valid_repo(repo: String) -> Result(String, String) {
@@ -1204,7 +1205,7 @@ pub fn valid_repo(repo: String) -> Result(String, String) {
       repo,
       "^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}\\z",
     )
-    && !string.contains(repo, "..")
+    && !exact.contains(repo, "..")
   {
     True -> Ok(repo)
     False -> Error("Invalid repository (owner/name): '" <> repo <> "'")
@@ -1215,7 +1216,7 @@ pub fn valid_branch(branch: String) -> Result(String, String) {
   let branch = string.trim(branch)
   case
     ffi.regex_match(branch, "^[A-Za-z0-9_][A-Za-z0-9._/-]{0,99}\\z")
-    && !string.contains(branch, "..")
+    && !exact.contains(branch, "..")
   {
     True -> Ok(branch)
     False -> Error("Invalid branch: '" <> branch <> "'")
@@ -1227,7 +1228,7 @@ pub fn is_commit(ref: String) -> Bool {
 }
 
 fn owner_of(repo: String) -> String {
-  result.unwrap(string.split_once(repo, "/"), #(repo, "")).0
+  result.unwrap(exact.split_once(repo, "/"), #(repo, "")).0
 }
 
 fn without_slash(path: String) -> String {
@@ -1240,7 +1241,7 @@ fn without_slash(path: String) -> String {
 fn is_safe_path(path: String) -> Bool {
   path != ""
   && !string.starts_with(path, "/")
-  && !list.any(["..", "\\", "\u{0000}", "?", "#"], string.contains(path, _))
+  && !list.any(["..", "\\", "\u{0000}", "?", "#"], exact.contains(path, _))
 }
 
 fn is_component_file(path: String) -> Bool {
@@ -1272,7 +1273,7 @@ fn kind(file: String) -> String {
 fn base_name(file: String) -> String {
   let base = last_part(file)
   case string.ends_with(base, bundle_ext) {
-    True -> string.drop_end(base, string.length(bundle_ext))
+    True -> exact.drop_end(base, exact.length(bundle_ext))
     False -> project.basename_no_ext(base)
   }
 }

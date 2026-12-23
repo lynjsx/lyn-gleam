@@ -14,6 +14,7 @@ import gleam/list
 import gleam/result
 import gleam/string
 import lyn/dev_json
+import lyn/exact
 import lyn/ffi
 import lyn/html
 import lyn/json.{type JVal, JArr, JFloat, JInt, JObj, JStr}
@@ -49,7 +50,7 @@ const min_secret = 4
 
 pub fn is_sensitive(name: String) -> Bool {
   let letters = ffi.regex_replace_all(string.lowercase(name), "[^a-z0-9]+", "")
-  list.any(secret_names, string.contains(letters, _))
+  list.any(secret_names, exact.contains(letters, _))
   // (`user_ssn` and `userSSN`, not `className`)
   || ffi.regex_match(
     name,
@@ -81,7 +82,7 @@ fn collect(v: JVal, secret: Bool, depth: Int) -> List(String) {
     JStr(s) -> inner_secrets(s, 0)
     JInt(_) | JFloat(_) if secret -> {
       let text = number(v)
-      case string.length(text) >= min_secret {
+      case exact.length(text) >= min_secret {
         True -> [text]
         False -> []
       }
@@ -234,7 +235,7 @@ const query_pattern = "([?&;]([^=&;?#\\s\"'<>]{1,200})=)([^&;#\\s\"'<>]+)"
 /// A text without the values of sensitive names in the queries of its addresses, and
 /// without an address in such a value that has a secret itself: `/login?next=/reset?token=`.
 pub fn queries(text: String) -> String {
-  use <- bool.guard(!string.contains(text, "="), text)
+  use <- bool.guard(!exact.contains(text, "="), text)
   ffi.regex_replace_with(text, query_pattern, fn(groups) {
     case groups {
       [whole, before, name, value] ->
@@ -256,7 +257,7 @@ pub fn holds_secret(value: String) -> Bool {
 /// The secrets in the queries of a value's addresses, as they are and encoded.
 fn inner_secrets(value: String, decoded: Int) -> List(String) {
   let value = ffi.cut(value, max_searched)
-  let has_one = string.contains(value, "=") || string.contains(value, "%")
+  let has_one = exact.contains(value, "=") || exact.contains(value, "%")
   use <- bool.guard(!has_one || string.starts_with(value, mask.dots), [])
   let here =
     // (`?next=/x?token=abc` has two: a value ends at the next `?`)
@@ -289,7 +290,7 @@ fn mask_named(text: String, pattern: String) -> Result(String, Nil) {
     [whole, before, name] ->
       case
         is_sensitive(html.url_decode(name))
-        || holds_secret(string.drop_start(whole, string.length(before)))
+        || holds_secret(exact.drop_start(whole, exact.length(before)))
       {
         True -> before <> mask.dots
         False -> whole
@@ -326,8 +327,8 @@ pub fn forget(text: String, secrets: List(String)) -> String {
       [
         s,
         quoted,
-        string.replace(quoted, "%20", "+"),
-        string.slice(in_json, 1, string.length(in_json) - 2),
+        exact.replace(quoted, "%20", "+"),
+        exact.slice(in_json, 1, exact.length(in_json) - 2),
         html.escape(s),
       ]
     })

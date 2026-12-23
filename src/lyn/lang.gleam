@@ -8,6 +8,7 @@ import gleam/int
 import gleam/list
 import gleam/result
 import gleam/string
+import lyn/exact
 import lyn/ffi
 import lyn/json.{type JVal, JBool, JNull, JStr}
 
@@ -208,7 +209,7 @@ fn seen(rest: String) -> String {
     "" -> "the end of the file"
     r ->
       case take_name(r) {
-        #("", _) -> "`" <> string.slice(r, 0, 1) <> "`"
+        #("", _) -> "`" <> exact.slice(r, 0, 1) <> "`"
         #(n, _) -> "`" <> n <> "`"
       }
   }
@@ -217,7 +218,7 @@ fn seen(rest: String) -> String {
 fn expect(src: String, mark: String, what: String) -> Result(String, Problem) {
   let src = ws(src)
   case string.starts_with(src, mark) {
-    True -> Ok(string.drop_start(src, string.length(mark)))
+    True -> Ok(exact.drop_start(src, exact.length(mark)))
     False -> fail(src, "Expected " <> what <> ", found " <> seen(src))
   }
 }
@@ -266,11 +267,11 @@ fn top(
           Error(Problem(at, "This annotation belongs to nothing"))
       }
     "//" <> rest -> {
-      let #(line, after) = case string.split_once(rest, "\n") {
+      let #(line, after) = case exact.split_once(rest, "\n") {
         Ok(pair) -> pair
         Error(_) -> #(rest, "")
       }
-      let text = string.trim(drop_slashes(string.replace(line, "\r", "")))
+      let text = string.trim(drop_slashes(exact.replace(line, "\r", "")))
       case string.starts_with(text, "@") {
         True -> {
           let #(text, after) = whole_note(text, after)
@@ -281,8 +282,7 @@ fn top(
       }
     }
     "/*" <> inside -> {
-      let comment =
-        result.unwrap(string.split_once(inside, "*/"), #(inside, ""))
+      let comment = result.unwrap(exact.split_once(inside, "*/"), #(inside, ""))
       case ffi.regex_find_all(comment.0, "(?m)^[\\s*]*(@[A-Z][A-Za-z]*)") {
         // ignoring it would leave a page open that looks guarded
         [[name, ..], ..] ->
@@ -324,14 +324,14 @@ fn top(
 
 /// Whether a line without anything stands between a comment and what follows it.
 fn has_blank_line(src: String, next: String) -> Bool {
-  string.contains(string.drop_end(src, string.length(next)), "\n")
+  exact.contains(exact.drop_end(src, exact.length(next)), "\n")
 }
 
 /// An annotation goes on in the comment lines below it while a parenthesis is open.
 fn whole_note(text: String, after: String) -> #(String, String) {
   case is_open(text), ffi.regex_find_all(after, "\\A[ \\t]*//+([^\\n]*)\\n?") {
     True, [[line, ..], ..] -> {
-      let rest = case string.split_once(after, "\n") {
+      let rest = case exact.split_once(after, "\n") {
         Ok(#(_, rest)) -> rest
         Error(_) -> ""
       }
@@ -344,7 +344,7 @@ fn whole_note(text: String, after: String) -> #(String, String) {
 /// Whether more parentheses open in it than close, not counting those in texts.
 fn is_open(note: String) -> Bool {
   let bare = ffi.regex_replace_all(note, "\"(?:[^\"\\\\]|\\\\.)*\"?", "")
-  let count = fn(mark) { list.length(string.split(bare, mark)) }
+  let count = fn(mark) { list.length(exact.split(bare, mark)) }
   count("(") > count(")")
 }
 
@@ -373,7 +373,7 @@ fn argument(
     case rest {
       "" | "," <> _ -> {
         use #(values, named) <- result.try(use_it(value))
-        argument(ws(string.drop_start(rest, 1)), values, named)
+        argument(ws(exact.drop_start(rest, 1)), values, named)
       }
       _ -> Error("expected `,`, found " <> seen(rest))
     }
@@ -381,7 +381,7 @@ fn argument(
   case src, is_named {
     "", _ -> Ok(#(list.reverse(values), list.reverse(named)))
     _, True ->
-      next(string.drop_start(after_name, 1), fn(v) {
+      next(exact.drop_start(after_name, 1), fn(v) {
         case list.key_find(named, name) {
           Ok(_) -> Error("`" <> name <> "` is there twice")
           Error(_) -> Ok(#(values, [#(name, v), ..named]))
@@ -448,7 +448,7 @@ fn path_more(src: String, acc: String) -> #(String, String) {
 fn import_line(src: String) -> Parsed(Import) {
   let place = at(src)
   use #(module, rest) <- result.try(path_name(src))
-  let last = result.unwrap(list.last(string.split(module, "/")), module)
+  let last = result.unwrap(list.last(exact.split(module, "/")), module)
   use #(names, rest) <- result.try(case rest {
     ".{" <> inner -> {
       use #(inside, after) <- result.try(
@@ -456,7 +456,7 @@ fn import_line(src: String) -> Parsed(Import) {
         |> result.replace_error(Problem(at(rest), "This `{` is never closed")),
       )
       let names =
-        string.split(inside, ",")
+        exact.split(inside, ",")
         |> list.map(string.trim)
         |> list.filter(fn(n) { n != "" })
       Ok(#(names, after))
@@ -476,7 +476,7 @@ fn import_line(src: String) -> Parsed(Import) {
 
 fn resolver(file: File) -> Names {
   fn(tag) {
-    case string.split_once(tag, ".") {
+    case exact.split_once(tag, ".") {
       Ok(#(alias, name)) ->
         case list.find(file.imports, fn(i) { i.alias == alias }) {
           Ok(i) -> i.module <> "." <> name
@@ -538,8 +538,8 @@ fn def(
 
 /// An annotation between the braces, or behind them, would guard nothing.
 fn no_notes_inside(start: String, rest: String) -> Result(Nil, Problem) {
-  let inside = string.drop_end(start, string.length(rest))
-  let after = result.unwrap(string.split_once(rest, "\n"), #(rest, "")).0
+  let inside = exact.drop_end(start, exact.length(rest))
+  let after = result.unwrap(exact.split_once(rest, "\n"), #(rest, "")).0
   case
     ffi.regex_find_all(
       inside <> after,
@@ -825,7 +825,7 @@ fn expr(src: String, names: Names) -> Parsed(Expr) {
     "", _ -> Ok(#(left, rest))
     _, Name(_, _) | _, Member(_, _, _, _) | _, Index(_, _, _) -> {
       use #(value, after) <- result.try(expr(
-        string.drop_start(next, string.length(op)),
+        exact.drop_start(next, exact.length(op)),
         names,
       ))
       Ok(#(Assign(op, left, value, at(src)), after))
@@ -923,7 +923,7 @@ fn unary(src: String, names: Names) -> Parsed(Expr) {
     "!" <> rest -> on("!", rest)
     "++" <> rest | "--" <> rest -> {
       use #(e, after) <- result.try(unary(rest, names))
-      Ok(#(Step(string.slice(src, 0, 2), True, e, place), after))
+      Ok(#(Step(exact.slice(src, 0, 2), True, e, place), after))
     }
     "-" <> rest -> on("-", rest)
     "+" <> rest -> on("+", rest)
@@ -999,7 +999,7 @@ fn items(
 ) -> Parsed(List(Expr)) {
   let src = ws(src)
   case string.starts_with(src, end), src {
-    True, _ -> Ok(#(list.reverse(acc), string.drop_start(src, 1)))
+    True, _ -> Ok(#(list.reverse(acc), exact.drop_start(src, 1)))
     _, "..." <> rest | _, ".." <> rest -> {
       use #(e, rest) <- result.try(expr(rest, names))
       items_more(rest, names, end, [Spread(e), ..acc])
@@ -1270,14 +1270,14 @@ pub const void_tags = [
 ]
 
 fn is_part(tag: String) -> Bool {
-  let last = result.unwrap(list.last(string.split(tag, ".")), "")
-  let first = string.slice(last, 0, 1)
+  let last = result.unwrap(list.last(exact.split(tag, ".")), "")
+  let first = exact.slice(last, 0, 1)
   string.uppercase(first) == first && string.lowercase(first) != first
 }
 
 fn element(src: String, names: Names) -> Parsed(Node) {
   let place = at(src)
-  let rest = string.drop_start(src, 1)
+  let rest = exact.drop_start(src, 1)
   case rest {
     ">" <> inner -> {
       use #(kids, rest) <- result.try(children(inner, names, "", place, []))
@@ -1365,7 +1365,7 @@ fn plain(src: String, rest: String, quote: String) -> Parsed(AttrValue) {
 pub fn is_event(name: String) -> Bool {
   case name {
     "on" <> rest -> {
-      let first = string.slice(rest, 0, 1)
+      let first = exact.slice(rest, 0, 1)
       string.uppercase(first) == first && string.lowercase(first) != first
     }
     _ -> False
@@ -1418,7 +1418,7 @@ fn attr_allowed(
 fn safe_scheme(url: String) -> Bool {
   let bare =
     string.lowercase(url)
-    |> string.to_graphemes
+    |> exact.signs
     |> list.filter(fn(c) { !list.contains([" ", "\t", "\n", "\r"], c) })
     |> string.concat
   !list.any(["javascript:", "vbscript:", "data:text"], fn(s) {
@@ -1482,7 +1482,7 @@ fn children(
 /// it is within a line, `{first} {last}`, and is nothing where a line ends.
 fn squeeze(text: String) -> String {
   let words =
-    string.to_graphemes(text)
+    exact.signs(text)
     |> list.map(fn(c) {
       case c {
         "\n" | "\r\n" | "\t" | "\r" -> " "
@@ -1508,7 +1508,7 @@ fn one_space(
 }
 
 pub fn decode(s: String) -> String {
-  case string.contains(s, "&") {
+  case exact.contains(s, "&") {
     False -> s
     True ->
       [
@@ -1528,7 +1528,7 @@ pub fn decode(s: String) -> String {
         #("&copy;", "©"),
         #("&amp;", "&"),
       ]
-      |> list.fold(s, fn(s, pair) { string.replace(s, pair.0, pair.1) })
+      |> list.fold(s, fn(s, pair) { exact.replace(s, pair.0, pair.1) })
   }
 }
 

@@ -10,6 +10,7 @@ import gleam/order
 import gleam/result
 import gleam/string
 import lyn/auth
+import lyn/exact
 import lyn/ffi
 import lyn/html
 import lyn/json.{type JVal, JArr, JBool, JFloat, JInt, JNull, JObj, JStr}
@@ -747,7 +748,7 @@ fn text_method(s: String, name: String, args: List(Val)) -> Val {
       case first {
         VUndef -> VList([VStr(s)])
         VStr("") -> VList(items(VStr(s)))
-        sep -> VList(list.map(string.split(s, text(sep)), VStr))
+        sep -> VList(list.map(exact.split(s, text(sep)), VStr))
       }
     "trim" -> VStr(string.trim(s))
     "trimStart" -> VStr(string.trim_start(s))
@@ -782,18 +783,18 @@ fn text_method(s: String, name: String, args: List(Val)) -> Val {
     }
     "startsWith" -> VBool(string.starts_with(s, text(first)))
     "endsWith" -> VBool(string.ends_with(s, text(first)))
-    "includes" -> VBool(string.contains(s, text(first)))
+    "includes" -> VBool(exact.contains(s, text(first)))
     "indexOf" ->
-      case string.split_once(s, text(first)) {
+      case exact.split_once(s, text(first)) {
         Ok(#(before, _)) -> VInt(string.length(before))
         Error(_) -> VInt(-1)
       }
     "replace" ->
-      case string.split_once(s, text(first)) {
+      case exact.split_once(s, text(first)) {
         Ok(#(a, b)) -> VStr(a <> text(arg(args, 1)) <> b)
         Error(_) -> VStr(s)
       }
-    "replaceAll" -> VStr(string.replace(s, text(first), text(arg(args, 1))))
+    "replaceAll" -> VStr(exact.replace(s, text(first), text(arg(args, 1))))
     "repeat" -> VStr(string.repeat(s, int.max(0, whole(first, 0))))
     "slice" ->
       part(bound(first, length, 0), bound(arg(args, 1), length, length))
@@ -898,7 +899,7 @@ fn leading_number(v: Val, pattern: String) -> Val {
 fn money(v: Val, decimals: Int) -> String {
   let n = result.unwrap(to_number(v), 0.0)
   let digits = lang.fixed(float.absolute_value(n), decimals)
-  let #(whole, part) = case string.split_once(digits, ".") {
+  let #(whole, part) = case exact.split_once(digits, ".") {
     Ok(#(a, b)) -> #(a, "." <> b)
     Error(_) -> #(digits, "")
   }

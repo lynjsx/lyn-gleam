@@ -175,6 +175,82 @@ pub fn a_page_for_a_table_that_is_there_test() {
   json.get(list_all([]), "total") |> should.equal(JInt(2))
 }
 
+/// Secrets, and columns that decide who may do what, are neither shown nor sent nor written.
+pub fn secrets_and_rights_stay_out_of_a_page_test() {
+  use b <- with_app([])
+  sql(
+    "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT, password_hash TEXT NOT NULL, remember_token TEXT, otp_code TEXT, role TEXT NOT NULL DEFAULT 'member', is_admin BOOLEAN NOT NULL DEFAULT 0, permissions TEXT)",
+  )
+  sql(
+    "INSERT INTO users VALUES (1, 'Ann', 'ann@x.example', 'HASH-1', 'TOKEN-1', 'OTP-1', 'owner', 1, 'all.of.it')",
+  )
+  made(b, [#("model", JStr("User"))])
+  let assert Ok(source) = ffi.read_file_utf8(b.dir <> "/ui/pages/users.lyngl")
+  bench.contains(source, "return [\"name\", \"email\"]")
+  bench.contains(
+    source,
+    "// Left out, as they hold secrets or rights: password_hash (can't be empty), remember_token, otp_code, role, is_admin, permissions.\n// A new row needs",
+  )
+  reload(b)
+  be(["users.manage"])
+  let clean = fn(res) {
+    bench.is(res, 200)
+    let text = testing.body_str(res)
+    bench.contains(text, "Ann")
+    list.each(["HASH-1", "TOKEN-1", "OTP-1", "owner", "all.of.it"], fn(hidden) {
+      string.contains(text, hidden) |> should.be_false
+    })
+  }
+  clean(testing.get(b.tc, "/users"))
+  clean(testing.rpc(b.tc, "list_users", [JObj([])]))
+  clean(
+    testing.rpc(b.tc, "list_users", [
+      JObj([#("sort", JStr("password_hash")), #("page", JInt(0))]),
+    ]),
+  )
+  json.get(call(b, "list_users", [JObj([#("search", JStr("HASH"))])]), "total")
+  |> should.equal(JInt(0))
+  call(b, "save_users", [
+    JInt(1),
+    JObj([
+      #("name", JStr("Ann B")),
+      #("role", JStr("admin")),
+      #("is_admin", JBool(False)),
+      #("password_hash", JStr("mine")),
+    ]),
+  ])
+  let assert Ok(row) = db.first("SELECT * FROM users WHERE id = 1", [])
+  json.get(row, "role") |> should.equal(JStr("owner"))
+  json.get(row, "is_admin") |> should.equal(JInt(1))
+  json.get(row, "password_hash") |> should.equal(JStr("HASH-1"))
+
+  // What the developer names is shown
+  made(b, [
+    #("model", JStr("User")),
+    #("fields", JStr("name:string,role:string")),
+    #("force", JBool(True)),
+  ])
+  let assert Ok(source) = ffi.read_file_utf8(b.dir <> "/ui/pages/users.lyngl")
+  bench.contains(source, "return [\"name\", \"role\"]")
+  string.contains(source, "Left out") |> should.be_false
+}
+
+/// A table of nothing else, or with a secret as its key, needs somebody who names the fields.
+pub fn a_table_of_secrets_is_refused_test() {
+  use b <- with_app([])
+  sql("CREATE TABLE vaults (id INTEGER PRIMARY KEY, secret TEXT, salt TEXT)")
+  sql("CREATE TABLE sessions (token TEXT PRIMARY KEY, name TEXT)")
+  let answer = make(b, [#("model", JStr("Vault"))])
+  bench.contains(bench.error_of(answer), "(secret, salt)")
+  let answer = make(b, [#("model", JStr("sessions"))])
+  bench.contains(bench.error_of(answer), "token, looks like a secret")
+  made(b, [
+    #("model", JStr("sessions")),
+    #("fields", JStr("token:string,name:string")),
+  ])
+  Nil
+}
+
 /// The page in a browser: the script that was made of it runs, and shows its form.
 pub fn the_page_works_in_a_browser_test() {
   use b <- with_app([])

@@ -7,6 +7,7 @@ import gleam/bool
 import gleam/list
 import gleam/result
 import gleam/string
+import lyn/exact
 import lyn/ffi
 
 const starts = [
@@ -94,9 +95,7 @@ fn check_words(tokens: List(Token), first: String) -> Result(Nil, String) {
           })
         }
         Name(n) -> #(
-          string.uppercase(
-            string.trim(string.slice(n, 1, string.length(n) - 2)),
-          ),
+          string.uppercase(string.trim(exact.slice(n, 1, exact.length(n) - 2))),
           Error(Nil),
         )
         _ -> #("", Error(Nil))
@@ -120,7 +119,7 @@ fn denied_word(upper: String) -> Result(String, Nil) {
   case
     list.contains(words, upper),
     ffi.regex_match(upper, "\\A[0-9]"),
-    string.pop_grapheme(upper)
+    exact.pop(upper)
   {
     True, _, _ -> Ok(upper)
     False, True, Ok(#(_, rest)) -> denied_inside(rest)
@@ -129,7 +128,7 @@ fn denied_word(upper: String) -> Result(String, Nil) {
 }
 
 fn denied_inside(upper: String) -> Result(String, Nil) {
-  case list.contains(words, upper), string.pop_grapheme(upper) {
+  case list.contains(words, upper), exact.pop(upper) {
     True, _ -> Ok(upper)
     False, Ok(#(_, rest)) -> denied_inside(rest)
     False, Error(_) -> Error(Nil)
@@ -168,7 +167,7 @@ const pattern =
 
 fn tokens(sql: String) -> Result(List(Token), String) {
   use <- bool.guard(
-    string.contains(sql, "\u{0000}"),
+    exact.contains(sql, "\u{0000}"),
     Error("it contains a NUL byte"),
   )
   let parts = list.flatten(ffi.regex_find_all(sql, pattern))

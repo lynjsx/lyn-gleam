@@ -13,6 +13,7 @@ import gleam/order
 import gleam/result
 import gleam/string
 import lyn/compiler
+import lyn/exact
 import lyn/ffi
 import lyn/json.{type JVal, JArr, JBool, JInt, JNull, JObj, JStr}
 import lyn/lang.{
@@ -313,7 +314,7 @@ fn access(write: Bool) -> String {
 }
 
 fn is_component(name: String) -> Bool {
-  let first = string.slice(name, 0, 1)
+  let first = exact.slice(name, 0, 1)
   string.lowercase(first) != first
 }
 
@@ -331,16 +332,16 @@ fn routes_of(d: lang.Def) -> List(String) {
 /// The parameters as the parser reads them, with their type and default as written.
 fn props_of(c: Comp) -> List(JVal) {
   let written =
-    case string.split_once(from(c.source, c.def.at), "(") {
+    case exact.split_once(from(c.source, c.def.at), "(") {
       Ok(#(_, after)) -> arg_texts(after)
       Error(_) -> []
     }
     |> list.map(fn(text) {
-      let #(head, default) = case string.split_once(text, "=") {
+      let #(head, default) = case exact.split_once(text, "=") {
         Ok(#(h, d)) -> #(h, Ok(string.trim(d)))
         Error(_) -> #(text, Error(Nil))
       }
-      let #(name, kind) = case string.split_once(head, ":") {
+      let #(name, kind) = case exact.split_once(head, ":") {
         Ok(#(n, t)) -> #(string.trim(n), string.trim(t))
         Error(_) -> #(string.trim(head), "")
       }
@@ -381,7 +382,7 @@ fn renders_of(c: Comp, s: Seen, ids: List(String)) -> List(JVal) {
     }
     let tag = case
       ffi.regex_find_all(
-        string.slice(from(c.source, at), 0, 200),
+        exact.slice(from(c.source, at), 0, 200),
         "^<([A-Za-z_][A-Za-z0-9_.]*)",
       )
     {
@@ -407,7 +408,7 @@ fn context_uses(c: Comp, s: Seen) -> List(Use) {
     list.reverse(s.contexts)
     |> list.map(fn(d) {
       let #(variable, key, at) = d
-      let default = case string.split_once(from(c.source, at), "(") {
+      let default = case exact.split_once(from(c.source, at), "(") {
         Ok(#(_, after)) ->
           case arg_texts(after) {
             [_, first, ..] -> Ok(first)
@@ -649,7 +650,7 @@ fn scan(
   cur: String,
   acc: List(String),
 ) -> List(String) {
-  case string.pop_grapheme(src) {
+  case exact.pop(src) {
     Error(_) -> list.reverse(push(cur, acc))
     Ok(#(c, rest)) ->
       case quote {
@@ -663,7 +664,7 @@ fn scan(
             "/" ->
               case rest {
                 "/" <> comment -> {
-                  let after = case string.split_once(comment, "\n") {
+                  let after = case exact.split_once(comment, "\n") {
                     Ok(#(_, after)) -> after
                     Error(_) -> ""
                   }
@@ -674,7 +675,7 @@ fn scan(
             _ -> scan(rest, depth, "", cur <> c, acc)
           }
         q ->
-          case c, string.pop_grapheme(rest) {
+          case c, exact.pop(rest) {
             "\\", Ok(#(next, after)) ->
               scan(after, depth, q, cur <> c <> next, acc)
             _, _ if c == q -> scan(rest, depth, "", cur <> c, acc)

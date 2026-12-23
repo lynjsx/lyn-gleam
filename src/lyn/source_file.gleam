@@ -5,6 +5,7 @@
 import gleam/list
 import gleam/result
 import gleam/string
+import lyn/exact
 import lyn/ffi
 
 /// The extensions that a source file may have, the default first.
@@ -27,7 +28,7 @@ pub fn name(path: String) -> String {
 pub fn without_extension(path: String) -> String {
   let file = base(path)
   case split(file) {
-    Ok(name) -> string.drop_end(path, string.length(file) - string.length(name))
+    Ok(name) -> exact.drop_end(path, exact.length(file) - exact.length(name))
     Error(_) -> path
   }
 }
@@ -47,14 +48,14 @@ pub fn existing(folder: String, name: String) -> Result(String, Nil) {
 }
 
 fn base(path: String) -> String {
-  result.unwrap(list.last(string.split(path, "/")), path)
+  result.unwrap(list.last(exact.split(path, "/")), path)
 }
 
 /// (a file that is called `.lyngl` has no name)
 fn split(file: String) -> Result(String, Nil) {
   list.find_map(extensions, fn(e) {
     case string.ends_with(file, "." <> e) && file != "." <> e {
-      True -> Ok(string.drop_end(file, string.length(e) + 1))
+      True -> Ok(exact.drop_end(file, exact.length(e) + 1))
       False -> Error(Nil)
     }
   })

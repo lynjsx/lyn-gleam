@@ -4,6 +4,7 @@ import gleam/int
 import gleam/list
 import gleam/result
 import gleam/string
+import lyn/exact
 import lyn/ffi
 import lyn/guard
 import lyn/http.{type Request, type Response}
@@ -123,7 +124,7 @@ pub fn is_exposed(name: String) -> Bool {
 
 pub fn all_names() -> List(String) {
   ffi.kv_keys_prefix(rpc_prefix)
-  |> list.map(fn(k) { string.drop_start(k, string.length(rpc_prefix)) })
+  |> list.map(fn(k) { exact.drop_start(k, exact.length(rpc_prefix)) })
   |> list.sort(string.compare)
 }
 
@@ -154,7 +155,7 @@ pub fn handle(req: Request) -> Response {
         False -> {
           let ct = string.lowercase(http.header(req, "content-type", ""))
           let has_hdr = http.header(req, "x-lyn-rpc", "") == "1"
-          case !string.contains(ct, "application/json") || !has_hdr {
+          case !exact.contains(ct, "application/json") || !has_hdr {
             True ->
               http.response_json(
                 JObj([

@@ -15,9 +15,11 @@ import gleam/string
 import lyn/config
 import lyn/crud_rows
 import lyn/db.{type Column}
+import lyn/exact
 import lyn/ffi
 import lyn/json.{JStr}
 import lyn/project.{type ProjectConfig}
+import lyn/redact
 import lyn/source_file
 
 pub type Options {
@@ -67,7 +69,7 @@ pub fn generate(
     Error("Give the name of a table, or of what the table holds"),
   )
   use <- bool.guard(
-    string.contains(model, "\u{0000}"),
+    exact.contains(model, "\u{0000}"),
     Error("A table's name can't have a NUL in it"),
   )
   use <- bool.guard(
@@ -77,11 +79,11 @@ pub fn generate(
   use given <- result.try(parse_fields(options.fields))
   use _ <- result.try(
     list.try_each([model, ..list.map(given, fn(f) { f.name })], fn(name) {
-      case string.length(name) > max_name {
+      case exact.length(name) > max_name {
         True ->
           Error(
             "A name is "
-            <> int.to_string(string.length(name))
+            <> int.to_string(exact.length(name))
             <> " characters long: "
             <> int.to_string(max_name)
             <> " is the most",
@@ -108,7 +110,7 @@ pub fn generate(
     False -> Ok([])
   })
   use #(table, exists) <- result.try(table_for(model, there))
-  use #(fields, key) <- result.try(case exists {
+  use #(fields, key, kept) <- result.try(case exists {
     True -> existing(table, given)
     False ->
       case given {
@@ -118,7 +120,7 @@ pub fn generate(
             <> table
             <> ": give its fields, like title:string,price:float,done:bool",
           )
-        _ -> Ok(#(given, ""))
+        _ -> Ok(#(given, "", []))
       }
   })
   let slug = slug_of(table)
@@ -133,7 +135,7 @@ pub fn generate(
     ffi.file_exists(file) && !options.overwrite,
     Error(is_there(shown)),
   )
-  let source = page(table, slug, fields, key, options)
+  let source = page(table, slug, fields, key, kept, options)
   use _ <- result.try(
     project.check_new(cfg, file, source)
     |> result.map_error(fn(errors) {
@@ -250,7 +252,7 @@ fn plural(word: String) -> String {
     "", _, _, _ -> ""
     _, True, _, _ -> word
     _, _, True, _ -> word <> "es"
-    _, _, _, True -> string.drop_end(word, 1) <> "ies"
+    _, _, _, True -> exact.drop_end(word, 1) <> "ies"
     _, _, _, _ -> word <> "s"
   }
 }
@@ -274,7 +276,7 @@ fn slug_of(table: String) -> String {
 }
 
 fn component_of(slug: String) -> String {
-  string.split(slug, "_")
+  exact.split(slug, "_")
   |> list.map(string.capitalise)
   |> string.concat
   |> string.append("Page")
@@ -297,11 +299,11 @@ const field_kinds = [
 /// `title:string,price:float,notes:text:nullable`. Nothing is guessed: a type that isn't
 /// known, or a name that no column can have, is an error.
 pub fn parse_fields(spec: String) -> Result(List(Field), String) {
-  string.split(spec, ",")
+  exact.split(spec, ",")
   |> list.map(string.trim)
   |> list.filter(fn(part) { part != "" && part != "id" })
   |> list.try_map(fn(part) {
-    let bits = string.split(part, ":") |> list.map(string.trim)
+    let bits = exact.split(part, ":") |> list.map(string.trim)
     let #(name, kind, rest) = case bits {
       [name, kind, ..rest] -> #(name, string.lowercase(kind), rest)
       [name] -> #(name, "string", [])
@@ -342,11 +344,23 @@ pub fn parse_fields(spec: String) -> Result(List(Field), String) {
   })
 }
 
-/// The fields of a table that is there, and the name of its key when a form fills it in.
+/// Whether a page made from a table leaves this column out: by its name it holds a secret (a
+/// password's hash, a token), or it decides who may do what, which a form mustn't change.
+/// `--fields` can name it.
+fn kept_off(name: String) -> Bool {
+  redact.is_sensitive(name)
+  || ffi.regex_match(
+    string.lowercase(name),
+    "(?:^|_)(?:salt|otp)(?:_|\\z)|^roles?\\z|^is_(?:admin|staff|superuser)\\z|^admin\\z|permissions?\\z",
+  )
+}
+
+/// The fields of a table that is there, the name of its key when a form fills it in, and the
+/// columns that are left out (True: a new row needs a value for it).
 fn existing(
   table: String,
   given: List(Field),
-) -> Result(#(List(Field), String), String) {
+) -> Result(#(List(Field), String, List(#(String, Bool))), String) {
   use columns <- result.try(db.columns(table))
   use key <- result.try(crud_rows.key_of(table, columns))
   let #(counted, typed) = case key {
@@ -354,34 +368,57 @@ fn existing(
     crud_rows.KeyColumn(c, False) -> #("", c.name)
     crud_rows.RowNumber(_) -> #("", "")
   }
-  use fields <- result.try(case given {
+  use <- bool.guard(
+    given == [] && typed != "" && kept_off(typed),
+    Error(
+      "The key of "
+      <> table
+      <> ", "
+      <> typed
+      <> ", looks like a secret: name it with --fields if the page may show it",
+    ),
+  )
+  let needed = fn(c: Column) { !c.nullable && c.default == Error(Nil) }
+  let #(kept, open) = case given {
     [] ->
       columns
-      |> list.filter(fn(c) { c.name != counted && !fills_itself(c) })
-      |> list.map(fn(c) {
-        Field(c.name, kind_name(c), !c.nullable && c.default == Error(Nil))
-      })
+      |> list.filter(fn(c) { c.name != counted })
+      |> list.partition(fn(c) { kept_off(c.name) })
+    _ -> #([], [])
+  }
+  use fields <- result.try(case given {
+    [] ->
+      open
+      |> list.filter(fn(c) { !fills_itself(c) })
+      |> list.map(fn(c) { Field(c.name, kind_name(c), needed(c)) })
       |> Ok
     _ ->
       list.try_map(given, fn(f) {
         list.find(columns, fn(c) { c.name == f.name })
-        |> result.map(fn(c) {
-          Field(..f, required: !c.nullable && c.default == Error(Nil))
-        })
+        |> result.map(fn(c) { Field(..f, required: needed(c)) })
         |> result.replace_error(
           "The table " <> table <> " has no column " <> f.name,
         )
       })
   })
   // (a row can't be added without a key that nobody counts)
+  let kept = list.map(kept, fn(c) { #(c.name, needed(c)) })
   let fields = case typed == "" || list.any(fields, fn(f) { f.name == typed }) {
     True -> fields
     False -> [Field(typed, "string", True), ..fields]
   }
-  case fields {
-    [] ->
+  case fields, kept {
+    [], [_, ..] ->
+      Error(
+        "The columns of "
+        <> table
+        <> " hold secrets or rights by their names ("
+        <> string.join(list.map(kept, fn(k) { k.0 }), ", ")
+        <> "): name the ones that the page shows with --fields",
+      )
+    [], [] ->
       Error("The table " <> table <> " has no column that a form can fill in")
-    _ -> Ok(#(list.take(fields, max_fields), typed))
+    _, _ -> Ok(#(list.take(fields, max_fields), typed, kept))
   }
 }
 
@@ -461,6 +498,31 @@ pub fn migration_name(what: String) -> String {
 
 // --- The page ---
 
+/// A comment that names the columns which the page leaves out.
+fn left_out(kept: List(#(String, Bool))) -> String {
+  let names =
+    list.map(kept, fn(k) {
+      // (a name can hold anything, so only what is safe in a comment is written)
+      ffi.regex_replace_all(k.0, "[^A-Za-z0-9_ ]+", "_")
+      <> case k.1 {
+        True -> " (can't be empty)"
+        False -> ""
+      }
+    })
+  case names, list.any(kept, fn(k) { k.1 }) {
+    [], _ -> ""
+    _, needed ->
+      "// Left out, as they hold secrets or rights: "
+      <> string.join(names, ", ")
+      <> ".\n"
+      <> case needed {
+        True ->
+          "// A new row needs a value for what can't be empty: write a server function that sets it.\n"
+        False -> ""
+      }
+  }
+}
+
 /// A text of the page: any name can be in it.
 fn text(s: String) -> String {
   json.encode(JStr(s))
@@ -487,6 +549,7 @@ fn page(
   slug: String,
   fields: List(Field),
   key: String,
+  kept: List(#(String, Bool)),
   options: Options,
 ) -> String {
   let permission = slug <> ".manage"
@@ -554,7 +617,7 @@ fn page(
 //   permissions.define_role(\"editor\", [\"" <> permission <> "\"])
 
 /// The columns that this page shows and may write.
-fn " <> slug <> "_columns() {
+" <> left_out(kept) <> "fn " <> slug <> "_columns() {
   return [" <> columns <> "]
 }
 

@@ -5,6 +5,7 @@ import gleam/int
 import gleam/list
 import gleam/string
 import lyn/env
+import lyn/exact
 import lyn/ffi
 import lyn/html
 import lyn/json.{type JVal}
@@ -54,7 +55,7 @@ pub fn new_request(
   body: BitArray,
   remote_addr: String,
 ) -> Request {
-  let #(raw_path, qs) = case string.split_once(target, "?") {
+  let #(raw_path, qs) = case exact.split_once(target, "?") {
     Ok(#(p, q)) -> #(p, q)
     Error(_) -> #(target, "")
   }
@@ -139,8 +140,8 @@ pub fn body_text(req: Request) -> String {
 pub fn expects_json(req: Request) -> Bool {
   let accept = string.lowercase(header(req, "accept", ""))
   let ct = string.lowercase(header(req, "content-type", ""))
-  string.contains(accept, "application/json")
-  || string.contains(ct, "application/json")
+  exact.contains(accept, "application/json")
+  || exact.contains(ct, "application/json")
   || header(req, "x-lyn-rpc", "") == "1"
 }
 
@@ -159,7 +160,7 @@ fn client_of(
       let hops =
         headers
         |> list.filter(fn(h) { h.0 == "x-forwarded-for" })
-        |> list.flat_map(fn(h) { string.split(h.1, ",") })
+        |> list.flat_map(fn(h) { exact.split(h.1, ",") })
         |> list.map(string.trim)
         |> list.reverse
       let ip = case list.find(hops, fn(h) { !trusted(h) }) {
@@ -206,9 +207,9 @@ pub fn is_cross_site(req: Request) -> Bool {
 }
 
 fn origin_of(url: String) -> String {
-  case string.split_once(url, "://") {
+  case exact.split_once(url, "://") {
     Ok(#(scheme, rest)) -> {
-      let host = case string.split_once(rest, "/") {
+      let host = case exact.split_once(rest, "/") {
         Ok(#(h, _)) -> h
         Error(_) -> rest
       }
@@ -223,9 +224,9 @@ pub fn parse_cookies(raw: String) -> List(#(String, String)) {
     "" -> []
     s ->
       s
-      |> string.split(";")
+      |> exact.split(";")
       |> list.filter_map(fn(part) {
-        case string.split_once(string.trim(part), "=") {
+        case exact.split_once(string.trim(part), "=") {
           Ok(#(k, v)) -> Ok(#(string.trim(k), string.trim(v)))
           Error(_) -> Error(Nil)
         }
@@ -334,16 +335,16 @@ pub fn parse_multipart(
 }
 
 fn extract_boundary(ct: String) -> Result(String, String) {
-  case string.split_once(ct, "boundary=") {
+  case exact.split_once(ct, "boundary=") {
     Ok(#(_, rest)) -> {
-      let b = case string.split_once(rest, ";") {
+      let b = case exact.split_once(rest, ";") {
         Ok(#(p, _)) -> p
         Error(_) -> rest
       }
       let clean =
         b
         |> string.trim
-        |> string.replace("\"", "")
+        |> exact.replace("\"", "")
       case clean == "" {
         True -> Error("Empty multipart boundary")
         False -> Ok(clean)
@@ -355,10 +356,10 @@ fn extract_boundary(ct: String) -> Result(String, String) {
 
 fn parse_header_lines(raw: String) -> List(#(String, String)) {
   raw
-  |> string.replace("\r\n", "\n")
-  |> string.split("\n")
+  |> exact.replace("\r\n", "\n")
+  |> exact.split("\n")
   |> list.filter_map(fn(line) {
-    case string.split_once(line, ":") {
+    case exact.split_once(line, ":") {
       Ok(#(k, v)) -> Ok(#(string.lowercase(string.trim(k)), string.trim(v)))
       Error(_) -> Error(Nil)
     }
@@ -366,9 +367,9 @@ fn parse_header_lines(raw: String) -> List(#(String, String)) {
 }
 
 fn extract_quoted_param(hdr: String, key: String) -> String {
-  case string.split_once(hdr, key <> "=\"") {
+  case exact.split_once(hdr, key <> "=\"") {
     Ok(#(_, rest)) ->
-      case string.split_once(rest, "\"") {
+      case exact.split_once(rest, "\"") {
         Ok(#(v, _)) -> v
         Error(_) -> ""
       }
@@ -492,9 +493,9 @@ pub fn parse_raw_http(
   case parts {
     Error(e) -> Error(e)
     Ok(#(head, body)) ->
-      case string.split(head, "\r\n") {
+      case exact.split(head, "\r\n") {
         [line, ..header_lines] ->
-          case string.split(line, " "), parse_headers(header_lines) {
+          case exact.split(line, " "), parse_headers(header_lines) {
             [method, target, "HTTP/1." <> _], Ok(headers) ->
               case
                 ffi.regex_match(method, "\\A[A-Z]{1,20}\\z")
@@ -515,7 +516,7 @@ pub fn parse_raw_http(
 
 fn parse_headers(lines: List(String)) -> Result(List(#(String, String)), Nil) {
   list.try_map(lines, fn(l) {
-    case string.split_once(l, ":") {
+    case exact.split_once(l, ":") {
       Ok(#(k, v)) ->
         case k == "" || string.trim(k) != k {
           True -> Error(Nil)
@@ -612,14 +613,14 @@ pub fn serve_static_file(
       // Reject NUL, backslash, raw traversal attempts, and dotfile segments
       case
         html.has_crlf_nul(decoded)
-        || string.contains(decoded, "\\")
-        || string.contains(decoded, "..")
+        || exact.contains(decoded, "\\")
+        || exact.contains(decoded, "..")
       {
         True -> Error(Nil)
         False -> {
           let segs =
             decoded
-            |> string.split("/")
+            |> exact.split("/")
             |> list.filter(fn(s) { s != "" })
           let has_dotfile = list.any(segs, fn(s) { string.starts_with(s, ".") })
           case segs == [] || has_dotfile {

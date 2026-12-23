@@ -21,6 +21,7 @@ import gleam/result
 import gleam/string
 import lyn/db
 import lyn/env
+import lyn/exact
 import lyn/ffi
 import lyn/json.{type JVal, JArr, JBool, JInt, JNull, JObj, JStr}
 import lyn/mask
@@ -80,7 +81,7 @@ fn keys(texts: List(String)) -> List(String) {
 
 /// `"tasks.edit, tasks.delete"` and `"tasks.edit|tasks.delete"` are two keys.
 pub fn split_keys(text: String) -> List(String) {
-  string.split(string.replace(text, "|", ","), ",") |> keys
+  exact.split(exact.replace(text, "|", ","), ",") |> keys
 }
 
 fn rows(sql: String, params: List(JVal)) -> Result(List(JVal), Problem) {
@@ -299,7 +300,7 @@ fn label_of(k: String) -> String {
   case k {
     "*" -> "Full Access (All Permissions)"
     _ ->
-      string.split(string.replace(k, ":", "."), ".")
+      exact.split(exact.replace(k, ":", "."), ".")
       |> list.filter(fn(part) { part != "" })
       |> list.map(humanize)
       |> string.join(" — ")
@@ -308,7 +309,7 @@ fn label_of(k: String) -> String {
 
 fn humanize(word: String) -> String {
   ffi.regex_replace_all(word, "[_-]+", " ")
-  |> string.split(" ")
+  |> exact.split(" ")
   |> list.filter(fn(w) { w != "" })
   |> list.map(string.capitalise)
   |> string.join(" ")
@@ -325,7 +326,7 @@ pub fn save_permission(
     !ffi.regex_match(k, "\\A[a-z0-9*][a-z0-9._:*-]{0,188}\\z"),
     Error(NotAllowed(
       "Invalid permission key '"
-      <> string.slice(raw_key, 0, 200)
+      <> exact.slice(raw_key, 0, 200)
       <> "'. Use lowercase letters, numbers, dots, colons, underscores, or hyphens (e.g. 'tasks.delete').",
     )),
   )

@@ -14,6 +14,7 @@ import gleam/bool
 import gleam/list
 import gleam/string
 import lyn/env
+import lyn/exact
 import lyn/ffi
 import lyn/http.{type Request}
 
@@ -48,13 +49,13 @@ pub fn remote_header(req: Request) -> Result(String, Nil) {
       "forwarded" -> is_forwarded_elsewhere(h.1, req)
       // a tunnel that asks for localhost here says in this one which name the visitor used
       "x-forwarded-host" ->
-        list.any(string.split(h.1, ","), is_other_host(_, req))
+        list.any(exact.split(h.1, ","), is_other_host(_, req))
       _ ->
         list.any(address_headers, string.ends_with(name, _))
-        && list.any(string.split(h.1, ","), is_remote_hop)
+        && list.any(exact.split(h.1, ","), is_remote_hop)
     }
     case remote {
-      True -> Ok(name <> ": " <> string.slice(h.1, 0, 100))
+      True -> Ok(name <> ": " <> exact.slice(h.1, 0, 100))
       False -> Error(Nil)
     }
   })
@@ -101,7 +102,7 @@ fn is_forwarded_elsewhere(value: String, req: Request) -> Bool {
   case pair.0 {
     // (an empty one hides an address just as "unknown" does)
     "for" ->
-      string.trim(string.replace(pair.1, "\"", "")) == ""
+      string.trim(exact.replace(pair.1, "\"", "")) == ""
       || is_remote_hop(pair.1)
     "host" -> is_other_host(pair.1, req)
     _ -> False
@@ -126,7 +127,7 @@ fn is_remote_hop(raw: String) -> Bool {
 }
 
 fn is_other_host(raw: String, req: Request) -> Bool {
-  let name = string.trim(string.replace(raw, "\"", ""))
+  let name = string.trim(exact.replace(raw, "\"", ""))
   name != "" && !is_local_host(name) && !same_name(name, req.host)
 }
 
@@ -221,7 +222,7 @@ pub fn check_host(
 fn fetch_sites(req: Request) -> List(String) {
   req.headers
   |> list.filter(fn(h) { h.0 == "sec-fetch-site" })
-  |> list.flat_map(fn(h) { string.split(string.lowercase(h.1), ",") })
+  |> list.flat_map(fn(h) { exact.split(string.lowercase(h.1), ",") })
   |> list.map(trim_blanks)
 }
 

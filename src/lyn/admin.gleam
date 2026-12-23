@@ -34,6 +34,7 @@ import lyn/db
 import lyn/dev
 import lyn/dev_json.{type Refused, Refused}
 import lyn/env
+import lyn/exact
 import lyn/ffi
 import lyn/graph
 import lyn/html
@@ -258,7 +259,7 @@ fn settings() -> Settings {
   {
     "", "" -> NoAccount
     "", password ->
-      case string.length(password) >= 10 {
+      case exact.length(password) >= 10 {
         True -> WithPassword(name, password)
         False -> TooShort
       }
@@ -423,7 +424,7 @@ pub fn handle(
   req: Request,
 ) -> Response {
   let path = html.canonical_path(req.path)
-  let sub = string.drop_start(path, string.length(cfg.prefix))
+  let sub = exact.drop_start(path, exact.length(cfg.prefix))
   case dev.is_developer(req) {
     True -> ffi.pdict_put(tells_key, True)
     False -> ffi.pdict_del(tells_key)
@@ -687,9 +688,9 @@ fn session_account(v: Visit) -> Result(JVal, Nil) {
   let mark = auth.session_get_str(mark_key, "")
   let id = json.get_str(user, "id", "")
   use <- bool.guard(user == JNull, Error(Nil))
-  case string.split_once(mark, ":") {
+  case exact.split_once(mark, ":") {
     Ok(#("env", rest)) -> {
-      let salt = result.unwrap(string.split_once(rest, ":"), #(rest, "")).0
+      let salt = result.unwrap(exact.split_once(rest, ":"), #(rest, "")).0
       let holds =
         v.cfg.authenticate == None
         && has_env_account()
@@ -756,8 +757,7 @@ fn password_mark(id: String) -> String {
   }
   case row {
     JNull -> "none"
-    _ ->
-      string.slice(crypto.sha256_hex("lyn-admin|" <> password_of(row)), 0, 32)
+    _ -> exact.slice(crypto.sha256_hex("lyn-admin|" <> password_of(row)), 0, 32)
   }
 }
 
@@ -1438,7 +1438,7 @@ fn humanize(text: String) -> String {
   ffi.regex_replace_all(text, "([a-z])([A-Z])", "\\1 \\2")
   |> ffi.regex_replace_all("[_\\-.\\s]+", " ")
   |> string.lowercase
-  |> string.split(" ")
+  |> exact.split(" ")
   |> list.filter(fn(w) { w != "" })
   |> list.map(string.capitalise)
   |> string.join(" ")
@@ -1532,7 +1532,7 @@ fn is_admin_function(f: admin_item.Function) -> Bool {
     source_file.is(f.spec.source_file)
     && ffi.regex_match(file, "\\A(admin|admin_.*|.*_admin)\\z")
   }
-  || list.any(guards, fn(g) { string.contains(string.lowercase(g), "admin") })
+  || list.any(guards, fn(g) { exact.contains(string.lowercase(g), "admin") })
 }
 
 fn endpoint_item(v: Visit, ep: EndpointRoute) -> Result(Item, Nil) {
@@ -1541,7 +1541,7 @@ fn endpoint_item(v: Visit, ep: EndpointRoute) -> Result(Item, Nil) {
     path == "/admin"
     || string.starts_with(path, "/admin/")
     || path == "/api/admin"
-    || string.contains(path, "/admin/")
+    || exact.contains(path, "/admin/")
   use #(options, discovery) <- result.map(
     case described(ep.method <> " " <> ep.pattern) {
       Some(o) -> if_true(!o.hidden, #(o, "attribute"))
@@ -1591,7 +1591,7 @@ fn endpoint_item(v: Visit, ep: EndpointRoute) -> Result(Item, Nil) {
       a, _ -> a
     },
     method: ep.method,
-    path: string.replace(ep.pattern, "{...", "{"),
+    path: exact.replace(ep.pattern, "{...", "{"),
     placeholders: list.map(from_path, fn(p) { p.0 }),
     attributes: rpc.describe(ep.attrs),
     source: ep.source_file,
@@ -1786,10 +1786,10 @@ fn inferred(
   path: String,
   has_params: Bool,
 ) -> Options {
-  let lower = string.replace(string.lowercase(name), ".", "_")
+  let lower = exact.replace(string.lowercase(name), ".", "_")
   let like = ffi.regex_match(lower, _)
   let group =
-    string.split(path, "/")
+    exact.split(path, "/")
     |> list.filter(fn(s) {
       s != ""
       && !string.starts_with(s, "{")
@@ -1951,7 +1951,7 @@ fn invoke(v: Visit) -> Answer {
     list.find(items, fn(i) { i.id == id || i.id == "registered:" <> id })
     |> result.replace_error(Refused(
       404,
-      "Unknown admin action '" <> string.slice(id, 0, 200) <> "'",
+      "Unknown admin action '" <> exact.slice(id, 0, 200) <> "'",
     )),
   )
   use <- bool.guard(!may_use(v, item), Error(Refused(403, "Forbidden")))
@@ -2127,7 +2127,7 @@ fn run_endpoint(
   }
   let path =
     list.fold(path_values, item.path, fn(path, p) {
-      string.replace(path, "{" <> p.0 <> "}", html.url_encode(json.as_str(p.1)))
+      exact.replace(path, "{" <> p.0 <> "}", html.url_encode(json.as_str(p.1)))
     })
   let own =
     list.filter(v.req.headers, fn(h) {
@@ -2454,7 +2454,7 @@ fn inspect(v: Visit) -> Answer {
     || { !has_accounts() && { groups != [] || roles != [] } }
   use <- bool.guard(
     !is_somebody,
-    Error(Refused(404, "No user has the id " <> string.slice(id, 0, 200))),
+    Error(Refused(404, "No user has the id " <> exact.slice(id, 0, 200))),
   )
   let check = case string.trim(http.query_param(v.req, "check", "")) {
     "" -> []

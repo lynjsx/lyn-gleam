@@ -4,6 +4,7 @@
 import gleam/int
 import gleam/list
 import gleam/string
+import lyn/exact
 import lyn/ffi
 import lyn/http.{type Request, type Response}
 import lyn/json
@@ -49,7 +50,7 @@ pub fn register_named(name: String, mw: Middleware) -> Nil {
 
 pub fn names() -> List(String) {
   ffi.kv_keys_prefix(mw_prefix)
-  |> list.map(fn(k) { string.drop_start(k, string.length(mw_prefix)) })
+  |> list.map(fn(k) { exact.drop_start(k, exact.length(mw_prefix)) })
 }
 
 pub fn get_named(name: String) -> Result(Middleware, Nil) {

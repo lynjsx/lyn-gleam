@@ -9,6 +9,7 @@ import lyn/batteries
 import lyn/config
 import lyn/crypto
 import lyn/env
+import lyn/exact
 import lyn/ffi
 import lyn/json.{JStr}
 
@@ -66,10 +67,10 @@ pub fn new_project(
 pub fn app_name(folder: String) -> String {
   let words =
     ffi.regex_replace_all(last_part(folder), "[-_.\\s\\x00-\\x1f\\x7f]+", " ")
-    |> string.split(" ")
+    |> exact.split(" ")
     |> list.filter(fn(w) { w != "" })
     |> list.map(fn(w) {
-      string.uppercase(string.slice(w, 0, 1)) <> string.drop_start(w, 1)
+      string.uppercase(exact.slice(w, 0, 1)) <> exact.drop_start(w, 1)
     })
   case words {
     [] -> "My App"
@@ -91,7 +92,7 @@ pub fn package_name(folder: String) -> String {
 
 fn last_part(folder: String) -> String {
   config.strip_trailing_slash(folder)
-  |> string.split("/")
+  |> exact.split("/")
   |> list.last
   |> result.unwrap("")
 }
@@ -109,7 +110,7 @@ fn env_file(name: String) -> String {
   "# Settings of this computer: this file stays out of git. The environment comes before it.
 APP_ENV=development
 APP_NAME=\""
-  <> string.replace(name, "\"", "'")
+  <> exact.replace(name, "\"", "'")
   <> "\"
 # Signs tokens and links. Another one for each server
 APP_KEY="
@@ -143,7 +144,7 @@ fn manifest(framework: String) -> Result(String, Nil) {
     |> result.replace_error(Nil),
   )
   use stdlib <- result.map(
-    string.split(text, "\n")
+    exact.split(text, "\n")
     |> list.find(string.starts_with(_, "  { name = \"gleam_stdlib\"")),
   )
   "# Do not manually edit this file, it is managed by Gleam.

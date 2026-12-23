@@ -20,6 +20,7 @@ import lyn/crud
 import lyn/crypto
 import lyn/db
 import lyn/env
+import lyn/exact
 import lyn/ffi
 import lyn/json.{JObj, JStr}
 import lyn/project
@@ -49,7 +50,7 @@ fn read_args(args: List(String), read: Args) -> Args {
     [a, ..rest] ->
       case
         string.starts_with(a, "-"),
-        string.split_once(a, "="),
+        exact.split_once(a, "="),
         list.contains(valued, a),
         rest
       {
@@ -474,7 +475,7 @@ fn cmd_queue_work(args: Args, dir: String) -> Int {
   // (Studio shows the mails that are sent here)
   activity.keep_in(app.config(app_id))
   let queues =
-    string.split(flag(args, "--queue", "default,mail"), ",")
+    exact.split(flag(args, "--queue", "default,mail"), ",")
     |> list.map(string.trim)
   case has(args, "--once") {
     True -> {
@@ -563,7 +564,7 @@ fn cmd_make_page(name: String, dir: String) -> Int {
 }
 
 fn capital(name: String) -> String {
-  string.uppercase(string.slice(name, 0, 1)) <> string.drop_start(name, 1)
+  string.uppercase(exact.slice(name, 0, 1)) <> exact.drop_start(name, 1)
 }
 
 fn cmd_make_component(name: String, dir: String) -> Int {
@@ -609,9 +610,9 @@ fn cmd_make_crud(name: String, args: Args, dir: String) -> Int {
       }
       io.println(
         "It asks for the permission "
-        <> string.drop_start(page.route, 1)
+        <> exact.drop_start(page.route, 1)
         <> ".manage: permissions.define_role(\"editor\", [\""
-        <> string.drop_start(page.route, 1)
+        <> exact.drop_start(page.route, 1)
         <> ".manage\"])",
       )
       0
@@ -838,7 +839,7 @@ fn read_message(length: Int) -> Result(json.JVal, Nil) {
   case ffi.read_stdin_line() {
     Error(_) -> Error(Nil)
     Ok(line) ->
-      case string.trim(line), string.split_once(string.lowercase(line), ":") {
+      case string.trim(line), exact.split_once(string.lowercase(line), ":") {
         "", _ if length == 0 -> read_message(0)
         "", _ -> {
           use text <- result.try(ffi.lsp_read(length))

@@ -1,7 +1,7 @@
 //// Native BEAM Cryptography (CSPRNG, SHA-256, HMAC-SHA256, PBKDF2-SHA256, Ed25519, Base64URL, Constant-Time Compare).
 
 import gleam/int
-import gleam/string
+import lyn/exact
 import lyn/ffi
 
 pub const default_pbkdf2_iterations = 600_000
@@ -87,7 +87,7 @@ pub fn hash_password_iters(password: String, iterations: Int) -> String {
 
 /// Constant-time PBKDF2-HMAC-SHA256 verification (H-14).
 pub fn verify_password(password: String, encoded: String) -> Bool {
-  case string.split(encoded, "$") {
+  case exact.split(encoded, "$") {
     ["pbkdf2_sha256", iter_s, salt, expected_dk] ->
       case int.parse(iter_s) {
         Ok(iters) if iters >= 1 -> {

@@ -10,6 +10,7 @@ import gleam/result
 import gleam/string
 import lyn/admin_item.{type Options}
 import lyn/dev
+import lyn/exact
 import lyn/ffi
 import lyn/http.{type Request}
 import lyn/json.{type JVal, JArr, JInt, JNull, JObj, JStr}
@@ -254,7 +255,7 @@ fn misplaced(d: Def, notes: Notes) -> Nil {
 }
 
 fn is_component(name: String) -> Bool {
-  let first = string.slice(name, 0, 1)
+  let first = exact.slice(name, 0, 1)
   string.lowercase(first) != first
 }
 
@@ -366,11 +367,11 @@ fn link(files: List(CompiledFile)) -> List(CompileError) {
 }
 
 fn short(name: String) -> String {
-  result.unwrap(list.last(string.split(name, ".")), name)
+  result.unwrap(list.last(exact.split(name, ".")), name)
 }
 
 fn module_of(name: String) -> String {
-  string.drop_end(name, string.length(short(name)) + 1)
+  exact.drop_end(name, exact.length(short(name)) + 1)
 }
 
 fn use_problem(
@@ -475,7 +476,7 @@ pub fn annotation(text: String, acc: Notes) -> Result(Notes, String) {
     [[n, ..], ..] -> n
     _ -> ""
   }
-  let rest = string.trim(string.drop_start(text, string.length(name) + 1))
+  let rest = string.trim(exact.drop_start(text, exact.length(name) + 1))
   let inner = case rest == "" {
     True -> Ok("")
     False ->
@@ -487,7 +488,7 @@ pub fn annotation(text: String, acc: Notes) -> Result(Notes, String) {
   let args = case rest == "" {
     True -> Ok([])
     False ->
-      result.map(inner, fn(i) { list.map(string.split(i, ","), string.trim) })
+      result.map(inner, fn(i) { list.map(exact.split(i, ","), string.trim) })
   }
   let words = case args {
     Ok(items) -> list.try_map(items, quoted)
@@ -1091,7 +1092,7 @@ fn waited(code: String) -> String {
 
 fn case_js(subject: Expr, branches: List(lang.Branch), sc: Scope) -> String {
   let s = js(subject, sc)
-  let v = "_c" <> int.to_string(string.length(s) % 97) <> "_"
+  let v = "_c" <> int.to_string(exact.length(s) % 97) <> "_"
   let #(code, inner) =
     recording(fn() {
       list.fold_right(branches, "null", fn(rest, b) {
@@ -2365,7 +2366,7 @@ fn island_js(
           <> "}"
         })
       let paths =
-        string.contains(string.concat(body), "window.location.pathname")
+        exact.contains(string.concat(body), "window.location.pathname")
       [
         context_js(p),
         case p.is_live {
@@ -2711,7 +2712,7 @@ fn element_marks(
                 Marks(..m, events: [
                   el
                     <> ",event:"
-                    <> text_js(string.lowercase(string.drop_start(a.name, 2)))
+                    <> text_js(string.lowercase(exact.drop_start(a.name, 2)))
                     <> ",fn:"
                     <> code
                     <> "}",
@@ -2783,8 +2784,8 @@ fn do_encode_vlq(v: Int, acc: String) -> String {
   let digit = int.bitwise_and(v, 31)
   let next = int.bitwise_shift_right(v, 5)
   case next == 0 {
-    True -> acc <> string.slice(vlq_chars, digit, 1)
-    False -> do_encode_vlq(next, acc <> string.slice(vlq_chars, digit + 32, 1))
+    True -> acc <> exact.slice(vlq_chars, digit, 1)
+    False -> do_encode_vlq(next, acc <> exact.slice(vlq_chars, digit + 32, 1))
   }
 }
 
@@ -2801,7 +2802,7 @@ fn mapped(
     code -> {
       let start = lang.line_of(f.source, d.at)
       let lines =
-        list.map(string.split(code, "\n"), fn(line) {
+        list.map(exact.split(code, "\n"), fn(line) {
           list.find_map(p.fns, fn(g) {
             let head = "function " <> own(g.0) <> "("
             case
@@ -2825,7 +2826,7 @@ fn mapped(
           #(
             "sources",
             JArr([
-              JStr(result.unwrap(list.last(string.split(f.path, "/")), f.path)),
+              JStr(result.unwrap(list.last(exact.split(f.path, "/")), f.path)),
             ]),
           ),
           #("sourcesContent", JArr([JStr(f.source)])),

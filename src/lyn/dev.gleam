@@ -8,6 +8,7 @@ import gleam/string
 import lyn/crypto
 import lyn/db.{type QueryLog}
 import lyn/env
+import lyn/exact
 import lyn/ffi
 import lyn/html
 import lyn/http.{type Request, type Response}
@@ -89,9 +90,9 @@ pub fn hmr_fingerprint(hmr: HmrState) -> JVal {
     scan_fingerprint(hmr.root_dir, ["gleam", ..source_file.extensions])
   let css_entries = scan_fingerprint(hmr.public_dir, ["css"])
   let code_hash =
-    string.slice(crypto.sha256_hex(string.join(code_entries, "\n")), 0, 16)
+    exact.slice(crypto.sha256_hex(string.join(code_entries, "\n")), 0, 16)
   let css_hash =
-    string.slice(crypto.sha256_hex(string.join(css_entries, "\n")), 0, 16)
+    exact.slice(crypto.sha256_hex(string.join(css_entries, "\n")), 0, 16)
   JObj([#("code", JStr(code_hash)), #("css", JStr(css_hash))])
 }
 
@@ -131,8 +132,8 @@ pub fn failed(
     string.starts_with(req.path, "/_lyn/")
     || string.starts_with(req.path, "/api/")
     || {
-      string.contains(accepts, "application/json")
-      && !string.contains(accepts, "text/html")
+      exact.contains(accepts, "application/json")
+      && !exact.contains(accepts, "text/html")
     }
   case wants_json, is_developer(req) {
     True, developer ->
