@@ -591,9 +591,9 @@ pub fn a_write_in_the_sql_runner_leaves_no_transaction_open_test() {
     sql("INSERT INTO typed VALUES (1)")
   })
   [
-    #("BEGIN", 422, "it was rolled back"),
-    #("BEGIN IMMEDIATE", 422, "it was rolled back"),
-    #("SAVEPOINT s", 422, "it was rolled back"),
+    #("BEGIN", 422, "what it did since then was rolled back"),
+    #("BEGIN IMMEDIATE", 422, "what it did since then was rolled back"),
+    #("SAVEPOINT s", 422, "what it did since then was rolled back"),
     #("INSERT INTO typed VALUES (1)", 500, "UNIQUE"),
     #("COMMIT", 500, "no transaction"),
   ]
