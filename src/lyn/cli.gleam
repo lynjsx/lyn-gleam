@@ -16,6 +16,7 @@ import lyn/compiler
 import lyn/crypto
 import lyn/db
 import lyn/env
+import lyn/exact
 import lyn/ffi
 import lyn/json.{JObj, JStr}
 import lyn/project
@@ -84,7 +85,7 @@ fn parse_flag(args: List(String), flag: String, default: String) -> String {
     }
     [a, ..rest] ->
       case string.starts_with(a, flag <> "=") {
-        True -> string.drop_start(a, string.length(flag) + 1)
+        True -> exact.drop_start(a, exact.length(flag) + 1)
         False -> parse_flag(rest, flag, default)
       }
   }
@@ -481,7 +482,7 @@ fn cmd_queue_status(dir: String) -> Int {
 fn cmd_queue_work(args: List(String)) -> Int {
   use _ <- with_db(first_positional(args, ffi.cwd()))
   let queues =
-    string.split(parse_flag(args, "--queue", "default,mail"), ",")
+    exact.split(parse_flag(args, "--queue", "default,mail"), ",")
     |> list.map(string.trim)
   case has_flag(args, "--once") {
     True -> {
@@ -545,7 +546,7 @@ fn cmd_make_page(name: String, dir: String) -> Int {
 }
 
 fn capital(name: String) -> String {
-  string.uppercase(string.slice(name, 0, 1)) <> string.drop_start(name, 1)
+  string.uppercase(exact.slice(name, 0, 1)) <> exact.drop_start(name, 1)
 }
 
 fn cmd_make_component(name: String, dir: String) -> Int {
@@ -579,13 +580,13 @@ fn cmd_make_crud(name: String, dir: String) -> Int {
     )
     + create(
       dir <> "/src/" <> table <> ".gleam",
-      string.replace(crud_gleam, "TABLE", table),
+      exact.replace(crud_gleam, "TABLE", table),
     )
     + create(
       dir <> "/ui/pages/" <> table <> ".lyngl",
       crud_page
-        |> string.replace("TABLE", table)
-        |> string.replace("NAME", capital(name)),
+        |> exact.replace("TABLE", table)
+        |> exact.replace("NAME", capital(name)),
     )
   case code {
     0 -> {
@@ -891,7 +892,7 @@ fn read_message(length: Int) -> Result(json.JVal, Nil) {
   case ffi.read_stdin_line() {
     Error(_) -> Error(Nil)
     Ok(line) ->
-      case string.trim(line), string.split_once(string.lowercase(line), ":") {
+      case string.trim(line), exact.split_once(string.lowercase(line), ":") {
         "", _ if length == 0 -> read_message(0)
         "", _ -> {
           use text <- result.try(ffi.lsp_read(length))

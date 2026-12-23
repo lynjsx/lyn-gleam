@@ -7,6 +7,7 @@ import gleam/string
 import lyn/auth
 import lyn/batteries
 import lyn/crypto
+import lyn/exact
 import lyn/ffi
 import lyn/html
 import lyn/http.{type Request, type Response}
@@ -78,7 +79,7 @@ fn ensure_runtime_loaded() -> Nil {
           ffi.kv_put(rt_file_prefix <> n, src)
           src
         })
-      let ver = string.slice(crypto.sha256_hex(string.concat(all_src)), 0, 12)
+      let ver = exact.slice(crypto.sha256_hex(string.concat(all_src)), 0, 12)
       ffi.kv_put(rt_version_key, ver)
       let stdlib = case ffi.read_file_utf8(dist <> "/gleam.json") {
         Ok(raw) ->
@@ -256,43 +257,43 @@ pub fn inline_prelude(component_js: String, force_live: Bool) -> String {
   ensure_runtime_loaded()
   let pieces = []
   let pieces = case
-    string.contains(component_js, "__pe.h(")
-    || string.contains(component_js, "__pe.frag(")
-    || string.contains(component_js, "blocks:")
+    exact.contains(component_js, "__pe.h(")
+    || exact.contains(component_js, "__pe.frag(")
+    || exact.contains(component_js, "blocks:")
   {
     True -> list.append(pieces, [runtime_source("blocks")])
     False -> pieces
   }
-  let pieces = case string.contains(component_js, "__pe.c(") {
+  let pieces = case exact.contains(component_js, "__pe.c(") {
     True -> list.append(pieces, [runtime_source("components")])
     False -> pieces
   }
   let pieces = case
-    string.contains(component_js, "context:")
-    || string.contains(component_js, "\"context\"")
+    exact.contains(component_js, "context:")
+    || exact.contains(component_js, "\"context\"")
   {
     True -> list.append(pieces, [runtime_source("context")])
     False -> pieces
   }
   let pieces = case
     force_live
-    || string.contains(component_js, "live:true")
-    || string.contains(component_js, "live: true")
+    || exact.contains(component_js, "live:true")
+    || exact.contains(component_js, "live: true")
   {
     True -> list.append(pieces, [runtime_source("live")])
     False -> pieces
   }
   let pieces = case
-    string.contains(component_js, "calls:")
-    || string.contains(component_js, "s.__call(")
+    exact.contains(component_js, "calls:")
+    || exact.contains(component_js, "s.__call(")
   {
     True -> list.append(pieces, [runtime_source("call")])
     False -> pieces
   }
   let pieces = case
     force_live
-    || string.contains(component_js, "callServer(")
-    || string.contains(component_js, "serverValue(")
+    || exact.contains(component_js, "callServer(")
+    || exact.contains(component_js, "serverValue(")
   {
     True -> list.append(pieces, [runtime_source("server")])
     False -> pieces
@@ -417,7 +418,7 @@ pub fn component_get(name: String) -> Result(ComponentEntry, Nil) {
 
 pub fn component_all_names() -> List(String) {
   ffi.kv_keys_prefix(comp_reg_prefix)
-  |> list.map(fn(k) { string.drop_start(k, string.length(comp_reg_prefix)) })
+  |> list.map(fn(k) { exact.drop_start(k, exact.length(comp_reg_prefix)) })
   |> list.sort(string.compare)
 }
 
@@ -643,9 +644,7 @@ fn mark_root(raw_html: String, attrs: String) -> String {
     True ->
       case ffi.regex_find_all(trimmed, "^(<[A-Za-z][A-Za-z0-9\\-]*)") {
         [[tag_open, ..], ..] ->
-          tag_open
-          <> attrs
-          <> string.drop_start(trimmed, string.length(tag_open))
+          tag_open <> attrs <> exact.drop_start(trimmed, exact.length(tag_open))
         _ ->
           "<div style=\"display:contents\""
           <> attrs
@@ -673,15 +672,15 @@ fn is_single_root_element(s: String) -> Bool {
 
 /// Is the first element the only one? `rest` is what is left of the markup, so each character is looked at once.
 fn walk_root_depth(rest: String, depth: Int) -> Bool {
-  case string.split_once(rest, "<") {
+  case exact.split_once(rest, "<") {
     Error(_) -> False
     Ok(#(_, "!--" <> comment)) ->
-      case string.split_once(comment, "-->") {
+      case exact.split_once(comment, "-->") {
         Ok(#(_, after)) -> walk_root_depth(after, depth)
         Error(_) -> False
       }
     Ok(#(_, tag_on)) ->
-      case string.split_once(tag_on, ">") {
+      case exact.split_once(tag_on, ">") {
         Error(_) -> False
         Ok(#(inner, after)) -> {
           let depth = case inner {
@@ -705,11 +704,11 @@ fn walk_root_depth(rest: String, depth: Int) -> Bool {
 fn is_void_open_tag(inner: String) -> Bool {
   let name =
     inner
-    |> string.split(" ")
+    |> exact.split(" ")
     |> list.first
     |> fn(r) {
       case r {
-        Ok(n) -> string.replace(string.replace(n, ">", ""), "/", "")
+        Ok(n) -> exact.replace(exact.replace(n, ">", ""), "/", "")
         Error(_) -> ""
       }
     }
@@ -844,8 +843,8 @@ pub fn document(
       }
       let safe =
         full
-        |> string.replace("</script", "<\\/script")
-        |> string.replace("</SCRIPT", "<\\/SCRIPT")
+        |> exact.replace("</script", "<\\/script")
+        |> exact.replace("</SCRIPT", "<\\/SCRIPT")
       "\n<script data-lyn-components"
       <> nonce_attr
       <> ">\n"

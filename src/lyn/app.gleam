@@ -15,6 +15,7 @@ import lyn/crypto
 import lyn/db
 import lyn/dev.{type HmrState}
 import lyn/env
+import lyn/exact
 import lyn/ffi
 import lyn/html
 import lyn/http.{type Request, type Response}
@@ -469,8 +470,8 @@ fn dispatch_app_core(
 fn handle_sourcemap(path: String) -> Response {
   let name =
     path
-    |> string.drop_start(10)
-    |> string.replace(".js.map", "")
+    |> exact.drop_start(10)
+    |> exact.replace(".js.map", "")
   case runtime.component_get(name) {
     Ok(entry) if entry.source_map != "" ->
       http.response_text(entry.source_map, 200)

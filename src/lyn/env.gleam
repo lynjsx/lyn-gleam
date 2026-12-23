@@ -2,6 +2,7 @@
 
 import gleam/list
 import gleam/string
+import lyn/exact
 import lyn/ffi
 
 const env_prefix = "env:"
@@ -39,13 +40,13 @@ pub fn load(path: String) -> Result(Nil, String) {
     Error(e) -> Error(e)
     Ok(content) -> {
       content
-      |> string.split("\n")
+      |> exact.split("\n")
       |> list.each(fn(raw) {
         let line = string.trim(raw)
         case line == "" || string.starts_with(line, "#") {
           True -> Nil
           False ->
-            case string.split_once(line, "=") {
+            case exact.split_once(line, "=") {
               Ok(#(k, v)) -> {
                 let key = string.trim(k)
                 let val = strip_quotes(string.trim(v))
@@ -68,7 +69,7 @@ fn strip_quotes(s: String) -> String {
     { string.starts_with(s, "\"") && string.ends_with(s, "\"") }
     || { string.starts_with(s, "'") && string.ends_with(s, "'") }
   {
-    True -> string.slice(s, 1, string.length(s) - 2)
+    True -> exact.slice(s, 1, exact.length(s) - 2)
     False -> s
   }
 }
@@ -77,7 +78,7 @@ pub fn is_sensitive_key(key: String) -> Bool {
   let u = string.uppercase(key)
   list.any(
     ["SECRET", "PASSWORD", "PASSWD", "TOKEN", "KEY", "CREDENTIAL", "PRIVATE"],
-    fn(needle) { string.contains(u, needle) },
+    fn(needle) { exact.contains(u, needle) },
   )
 }
 
@@ -96,7 +97,7 @@ pub fn masked_all() -> List(#(String, String)) {
   let overrides =
     ffi.kv_keys_prefix(env_prefix)
     |> list.map(fn(k) {
-      let name = string.drop_start(k, string.length(env_prefix))
+      let name = exact.drop_start(k, exact.length(env_prefix))
       #(name, get(name, ""))
     })
   overrides
@@ -118,9 +119,9 @@ pub fn check_secret(secret: String, label: String) -> Result(Nil, String) {
   let weak =
     trimmed == ""
     || ffi.bin_size(ffi.bin_from_utf8(trimmed)) < 32
-    || string.contains(lower, "changeme")
-    || string.contains(lower, "secret_here")
-    || string.contains(lower, "your-secret")
+    || exact.contains(lower, "changeme")
+    || exact.contains(lower, "secret_here")
+    || exact.contains(lower, "your-secret")
     || lower == "00000000000000000000000000000000"
   case weak {
     True ->
@@ -143,7 +144,7 @@ pub fn write_private_file(
 /// A comma-separated setting as a list, in lower case.
 pub fn list(name: String) -> List(String) {
   get(name, "")
-  |> string.split(",")
+  |> exact.split(",")
   |> list.map(fn(x) { string.lowercase(string.trim(x)) })
   |> list.filter(fn(x) { x != "" })
 }

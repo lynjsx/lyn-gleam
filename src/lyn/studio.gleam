@@ -2,13 +2,13 @@
 
 import gleam/list
 import gleam/result
-import gleam/string
 import lyn/admin
 import lyn/auth
 import lyn/batteries
 import lyn/db
 import lyn/dev
 import lyn/env
+import lyn/exact
 import lyn/ffi
 import lyn/graph
 import lyn/html
@@ -79,7 +79,7 @@ pub fn handle(
       let path = html.canonical_path(req.path)
       let sub = case path == "/_lyn/studio" {
         True -> "/"
-        False -> string.drop_start(path, 12)
+        False -> exact.drop_start(path, 12)
       }
       case sub {
         "/" | "" -> render_studio_html(cfg)
@@ -158,9 +158,9 @@ fn render_studio_html(cfg: StudioConfig) -> Response {
   let body = case ffi.read_file_utf8(path) {
     Ok(s) ->
       s
-      |> string.replace("{{ADMIN_URL}}", html.escape(cfg.admin_prefix))
-      |> string.replace("{{CSRF_TOKEN}}", html.escape(auth.csrf_token()))
-      |> string.replace(
+      |> exact.replace("{{ADMIN_URL}}", html.escape(cfg.admin_prefix))
+      |> exact.replace("{{CSRF_TOKEN}}", html.escape(auth.csrf_token()))
+      |> exact.replace(
         "</body>",
         "<script>\n" <> graph_js <> "</script>\n</body>",
       )

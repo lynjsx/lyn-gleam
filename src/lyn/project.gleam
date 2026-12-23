@@ -9,6 +9,7 @@ import gleam/string
 import lyn/auth
 import lyn/compiler.{type CompiledFile}
 import lyn/env
+import lyn/exact
 import lyn/ffi
 import lyn/json.{JArr, JObj}
 import lyn/lang.{type CompileError}
@@ -66,8 +67,8 @@ pub fn load_config(root_dir: String) -> ProjectConfig {
 }
 
 fn strip_trailing_slash(s: String) -> String {
-  case string.length(s) > 1 && string.ends_with(s, "/") {
-    True -> strip_trailing_slash(string.drop_end(s, 1))
+  case exact.length(s) > 1 && string.ends_with(s, "/") {
+    True -> strip_trailing_slash(exact.drop_end(s, 1))
     False -> s
   }
 }
@@ -416,24 +417,24 @@ pub fn is_under_dir(file: String, dir: String) -> Bool {
 pub fn rel_path(file: String, dir: String) -> String {
   let pfx = strip_trailing_slash(dir) <> "/"
   case string.starts_with(file, pfx) {
-    True -> string.drop_start(file, string.length(pfx))
+    True -> exact.drop_start(file, exact.length(pfx))
     False -> file
   }
 }
 
 pub fn basename_no_ext(path: String) -> String {
-  let name = case string.split(path, "/") |> list.reverse {
+  let name = case exact.split(path, "/") |> list.reverse {
     [last, ..] -> last
     [] -> path
   }
   case string.ends_with(name, ".lyngl") {
-    True -> string.drop_end(name, 6)
+    True -> exact.drop_end(name, 6)
     False -> name
   }
 }
 
 pub fn parent_dir(rel: String) -> String {
-  case string.split(rel, "/") |> list.reverse {
+  case exact.split(rel, "/") |> list.reverse {
     [_file] -> ""
     [_file, ..rest] -> string.join(list.reverse(rest), "/")
     [] -> ""
@@ -444,7 +445,7 @@ pub fn collect_layouts_for(
   rel: String,
   dir_layouts: List(#(String, String)),
 ) -> List(String) {
-  let parts = case string.split(rel, "/") |> list.reverse {
+  let parts = case exact.split(rel, "/") |> list.reverse {
     [_file, ..rest] -> list.reverse(rest)
     [] -> []
   }

@@ -1,5 +1,5 @@
 name = "lyn_gleam"
-version = "0.3.3"
+version = "0.3.4"
 description = "Pages, the parts that react in the browser, and server functions together in .lyngl files"
 licences = ["MIT"]
 repository = { type = "github", user = "lynjsx", repo = "lyn-gleam" }

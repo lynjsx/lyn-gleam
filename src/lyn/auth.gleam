@@ -6,6 +6,7 @@ import gleam/result
 import gleam/string
 import lyn/crypto
 import lyn/env
+import lyn/exact
 import lyn/ffi
 import lyn/html
 import lyn/http.{type Request, type Response}
@@ -308,7 +309,7 @@ pub fn define_gate(
 
 pub fn gate_names() -> List(String) {
   ffi.kv_keys_prefix(gate_prefix)
-  |> list.map(fn(k) { string.drop_start(k, string.length(gate_prefix)) })
+  |> list.map(fn(k) { exact.drop_start(k, exact.length(gate_prefix)) })
 }
 
 pub fn can(ability: String, args: List(JVal)) -> Bool {
@@ -354,7 +355,7 @@ pub fn oauth_begin(
   )
   let url =
     auth_url
-    <> case string.contains(auth_url, "?") {
+    <> case exact.contains(auth_url, "?") {
       True -> "&"
       False -> "?"
     }
@@ -439,7 +440,7 @@ pub fn jwt_verify_for(
   secret: String,
 ) -> Result(JVal, String) {
   use _ <- result.try(env.check_secret(secret, "JWT secret"))
-  use #(header, payload) <- result.try(case string.split(token, ".") {
+  use #(header, payload) <- result.try(case exact.split(token, ".") {
     [h, p, sig] ->
       case
         crypto.constant_time_eq(
