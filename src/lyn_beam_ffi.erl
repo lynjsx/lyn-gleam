@@ -48,7 +48,7 @@
 ensure_ets() ->
     case ets:whereis(lyn_global_store) of
         undefined ->
-            try ets:new(lyn_global_store, [named_table, public, set, {read_concurrency, true}])
+            try ets:new(lyn_global_store, [named_table, public, ordered_set, {read_concurrency, true}])
             catch error:badarg -> ok
             end;
         _ -> ok
@@ -73,13 +73,19 @@ kv_del(Key) ->
 
 kv_keys_prefix(Prefix) ->
     ensure_ets(),
-    PLen = byte_size(Prefix),
-    ets:foldl(fun({K, _}, Acc) ->
-        case is_binary(K) andalso byte_size(K) >= PLen andalso binary:part(K, 0, PLen) =:= Prefix of
-            true -> [K | Acc];
-            false -> Acc
-        end
-    end, [], lyn_global_store).
+    First = case ets:member(lyn_global_store, Prefix) of
+        true -> [Prefix];
+        false -> []
+    end,
+    First ++ keys_after(Prefix, Prefix, byte_size(Prefix)).
+
+%% (the keys are in order, so those with the prefix are side by side: the others, and
+%% every value, stay where they are)
+keys_after(Key, Prefix, Len) ->
+    case ets:next(lyn_global_store, Key) of
+        <<Prefix:Len/binary, _/binary>> = Next -> [Next | keys_after(Next, Prefix, Len)];
+        _ -> []
+    end.
 
 kv_clear_prefix(Prefix) ->
     Keys = kv_keys_prefix(Prefix),
@@ -262,7 +268,11 @@ file_exists(Path) ->
     end.
 
 is_dir(Path) -> filelib:is_dir(to_list(Path)).
-is_file(Path) -> filelib:is_regular(to_list(Path)).
+is_file(Path) ->
+    case file:read_file_info(to_list(Path), [raw]) of
+        {ok, #file_info{type = regular}} -> true;
+        _ -> false
+    end.
 
 is_symlink(Path) ->
     case file:read_link_info(to_list(Path)) of

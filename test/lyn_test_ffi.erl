@@ -3,7 +3,7 @@
 -export([failing/1, leave_running/2, kill_me/0, clear_run_files/1, own_vm/0, ended_pid/0, helper_pid/0, make_old/1, folders_in_use_every/1, bytes/2, local/1, local_at/1, chmod/2, parse_local/1, outcome/2, command/4, stop_listening/1,
          sandbox_environment/1,
          after_all/2, run/3, raw/2, raw_to/3, own_address/0, raw_parts/3, in_parallel/2, crash_in_process/1, silent_connections/2, close_all/1, lsp_in_vm/1,
-         fake_stdio/1, stdio_contents/1, log_of/1]).
+         fake_stdio/1, stdio_contents/1, log_of/1, asked_during/1]).
 
 %% Fails in one of these ways, with a secret among the arguments of the call
 failing(<<"function_clause">>) -> lists:nth(<<"s3cret-argument">>, [1]);
@@ -295,3 +295,28 @@ stop_listening(Port) ->
      end || P <- erlang:ports(), erlang:port_info(P, name) =:= {name, "tcp_inet"},
             {ok, Port} =:= inet:port(P), {error, enotconn} =:= inet:peername(P)],
     nil.
+
+%% What this process asks of the disk, the database and the framework's store as a whole while it does something:
+%% <<"file:read_file_info">>, <<"lyn_sqlite_ffi:run">>. (Each whole walk through the store copies all that is in it.)
+asked_during(Work) ->
+    Watched = [{file, '_', '_'}, {prim_file, '_', '_'}, {filelib, '_', '_'}, {lyn_sqlite_ffi, '_', '_'},
+               {ets, foldl, 3}, {ets, tab2list, 1}, {ets, match, '_'}, {ets, match_object, '_'}, {ets, select, '_'}],
+    [{module, _} = code:ensure_loaded(M) || M <- [file, prim_file, filelib, lyn_sqlite_ffi, ets]],
+    [erlang:trace_pattern(P, true, [global]) || P <- Watched],
+    Notes = spawn_link(fun() -> notes([]) end),
+    erlang:trace(self(), true, [call, {tracer, Notes}]),
+    Result = try Work() after
+        erlang:trace(self(), false, [call]),
+        [erlang:trace_pattern(P, false, [global]) || P <- Watched]
+    end,
+    Delivered = erlang:trace_delivered(self()),
+    receive {trace_delivered, _, Delivered} -> ok end,
+    Notes ! {told, self()},
+    receive {notes, Asked} -> {Result, Asked} end.
+
+notes(Asked) ->
+    receive
+        {trace, _, call, {_, native_name_encoding, _}} -> notes(Asked);
+        {trace, _, call, {M, F, _}} -> notes([iolist_to_binary(io_lib:format("~s:~s", [M, F])) | Asked]);
+        {told, Who} -> Who ! {notes, lists:reverse(Asked)}
+    end.

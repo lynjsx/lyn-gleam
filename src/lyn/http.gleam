@@ -606,7 +606,7 @@ pub fn serve_static_file(
   public_dir: String,
   is_head: Bool,
 ) -> Result(Response, Nil) {
-  case public_dir == "" || !ffi.is_dir(public_dir) {
+  case public_dir == "" {
     True -> Error(Nil)
     False -> {
       let decoded = html.url_decode(req_path)
@@ -623,7 +623,11 @@ pub fn serve_static_file(
             |> exact.split("/")
             |> list.filter(fn(s) { s != "" })
           let has_dotfile = list.any(segs, fn(s) { string.starts_with(s, ".") })
-          case segs == [] || has_dotfile {
+          // (every page and endpoint comes by here: one look is enough for those)
+          let named = fn() {
+            ffi.is_file(public_dir <> "/" <> string.join(segs, "/"))
+          }
+          case segs == [] || has_dotfile || !named() {
             True -> Error(Nil)
             False -> {
               let real_root = ffi.realpath(public_dir)

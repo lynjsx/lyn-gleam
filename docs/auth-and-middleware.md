@@ -43,7 +43,7 @@ import lyn/json.{type JVal, JBool, JNull, JStr}
 import lyn/rpc
 
 pub fn register() -> Nil {
-  // who is signed in, read again for each request
+  // who is signed in: asked in each request that wants to know, once
   auth.configure_resolver(fn() {
     case auth.session_get("user_id") {
       JNull -> JNull

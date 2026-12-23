@@ -264,6 +264,13 @@ pub fn login_redirect() -> String {
   }
 }
 
+/// Called when a request begins: who asks isn't known yet. `user` finds out, once, when
+/// something wants to know: that can take the database, which many pages don't need.
+pub fn begin_request() -> Nil {
+  ffi.pdict_del(cur_user_key)
+  ffi.pdict_del(switched_key)
+}
+
 pub fn authenticate_from_request(_req: Request) -> JVal {
   authenticate()
 }

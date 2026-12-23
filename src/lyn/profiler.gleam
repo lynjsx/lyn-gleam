@@ -224,7 +224,7 @@ fn error_of(body: BitArray) -> String {
 
 fn who(secrets: List(String)) -> JVal {
   let known =
-    json.get_pairs(auth.user())
+    json.get_pairs(ffi.attempt(auth.user) |> result.unwrap(JNull))
     |> list.filter(fn(p) {
       list.contains(["id", "name", "fullName", "email", "role", "status"], p.0)
     })

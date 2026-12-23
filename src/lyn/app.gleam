@@ -378,7 +378,12 @@ pub fn handle(app_id: String, req: Request) -> Response {
   runtime.page_begin_request(req.path, req.host)
   trace.start()
   permissions.begin_request()
-  db.start_query_capture()
+  auth.begin_request()
+  // (for Studio's profiler and the error page, which production doesn't have)
+  case env.is_production() {
+    True -> Nil
+    False -> db.start_query_capture()
+  }
 
   let st = load(app_id)
   let path = html.canonical_path(req.path)
@@ -388,10 +393,9 @@ pub fn handle(app_id: String, req: Request) -> Response {
   }
 
   let answer = fn() {
-    // Session + Auth user resolution
+    // The session. Who the visitor is, is asked for by what wants to know (`auth.user`)
     let _ = auth.session_start(req)
     admin.end_quick_session(st.admin_cfg, req)
-    let _ = auth.authenticate_from_request(req)
     // Attach pending session cookie (H-11) & security headers (H-05)
     let res = dispatch_inner(st, req, path, nonce) |> auth.apply_pending_cookie
     case st.security_headers {
