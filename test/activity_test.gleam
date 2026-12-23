@@ -877,9 +877,9 @@ pub fn the_folder_of_a_long_run_stays_test() {
   wait_until(fn() { ffi.is_file(b.dir <> "/waits.txt") })
   let assert Ok([folder]) = ffi.list_dir(base)
   let dir = base <> "/" <> folder
+  let now = ffi.now_sec()
   make_old(dir)
-  let old = ffi.file_mtime(dir)
-  wait_until(fn() { ffi.file_mtime(dir) >= old + 3500 })
+  wait_until(fn() { ffi.file_mtime(dir) >= now - 5 })
   // (not because the task has ended)
   ffi.read_file_utf8(b.dir <> "/waits.txt") |> should.equal(Ok("began\n"))
   bench.write(b.dir, [#("go", "")])
