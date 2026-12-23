@@ -6,6 +6,7 @@ import gleam/int
 import gleam/list
 import gleam/string
 import gleeunit/should
+import lyn/app
 import lyn/batteries
 import lyn/crypto
 import lyn/db.{ModelSpec}
@@ -14,7 +15,10 @@ import lyn/html
 import lyn/http.{type Request, type Response, Request}
 import lyn/json.{JArr, JBool, JFloat, JInt, JNull, JObj, JStr}
 import lyn/middleware.{CorsConfig}
+import lyn/routing
+import lyn/rpc
 import lyn/runtime
+import lyn/testing
 
 fn same(cases: List(#(a, b, b))) -> Nil {
   list.each(cases, fn(c) { #(c.0, c.1) |> should.equal(#(c.0, c.2)) })
@@ -790,4 +794,64 @@ pub fn the_runtime_as_a_file_test() {
   get("?part=server").status |> should.equal(404)
   crypto.sha256_hex(runtime.runtime_source("nobody"))
   |> should.equal(crypto.sha256_hex(""))
+}
+
+/// Values in an address have a type: another value isn't this address.
+pub fn addresses_with_values_of_a_type_test() {
+  use b <- bench.with("typed-addresses", [], fn(b) {
+    let add = fn(path, of) {
+      app.add_endpoint(
+        b.app,
+        "GET",
+        path,
+        "typed",
+        rpc.empty_attrs(),
+        [#("v", of)],
+        fn(_, params) { http.response_json(JObj(params), 200) },
+      )
+    }
+    add("/api/price/{v}", "Float")
+    add("/api/shown/{v}", "Bool")
+    add("/api/files/{...v}", "String")
+  })
+  let ask = fn(path) {
+    let res = testing.get(b.tc, path)
+    #(res.status, case res.status {
+      200 -> http.response_body_text(res)
+      _ -> ""
+    })
+  }
+  same([
+    #("float", ask("/api/price/2.5"), #(200, "{\"v\":2.5}")),
+    #("whole", ask("/api/price/2"), #(200, "{\"v\":2.0}")),
+    #("no float", ask("/api/price/two"), #(404, "")),
+    #("true", ask("/api/shown/TRUE"), #(200, "{\"v\":true}")),
+    #("0", ask("/api/shown/0"), #(200, "{\"v\":false}")),
+    #("no bool", ask("/api/shown/maybe"), #(404, "")),
+    #("rest", ask("/api/files/a/b.txt"), #(200, "{\"v\":\"a/b.txt\"}")),
+  ])
+  let res = testing.post_json(b.tc, "/api/price/2.5", JObj([]))
+  res.status |> should.equal(405)
+  http.header_from(res.headers, "Allow", "") |> should.equal("GET")
+  // two patterns are one address only when the type is the same
+  let shape = fn(path, of) { routing.shape(path, [#("a", of), #("b", of)]) }
+  shape("/x/{a}", "Float") |> should.equal(shape("/x/[b]/", "double"))
+  shape("/x/{a}", "Bool") |> should.equal(shape("/x/{b}", "boolean"))
+  shape("/x/{a}", "Float") |> should.not_equal(shape("/x/{b}", "Bool"))
+  shape("/x/{a}", "Float") |> should.not_equal(shape("/x/{b}", "String"))
+}
+
+/// What nobody asks for any more leaves the memory by itself.
+pub fn old_values_leave_the_cache_test() {
+  batteries.cache_reset()
+  batteries.cache_put("old", JInt(1), 1, ["t"])
+  ffi.sleep_ms(1100)
+  let kept = fn() { ffi.kv_keys_prefix("cache:") |> list.sort(string.compare) }
+  let tags = fn() { ffi.kv_keys_prefix("cache_tag:") |> list.length }
+  #(kept(), tags()) |> should.equal(#(["cache:old"], 1))
+  // (every 500th value that is put looks at all of them)
+  ffi.kv_put("cache_puts", 499)
+  batteries.cache_put("kept", JInt(2), 0, ["t"])
+  #(kept(), tags()) |> should.equal(#(["cache:kept"], 1))
+  batteries.cache_reset()
 }

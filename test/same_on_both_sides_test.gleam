@@ -52,6 +52,9 @@ const expressions = [
   "initials(\"Ana Maria Cruz\")", "Number(\"12.50\")", "Number(\"\")",
   "Number(\"x\") || 0", "parseInt(\"42px\")", "String(null)", "String([1, 2])",
   "encodeURIComponent(\"a b&é/\")", "shared(n)",
+  // characters and numbers by their code
+  "\"\\u{1F600}!\"", "\"\\u00e9\\uD83D\\uDE00\"", "\"a\\tb\\n\".length",
+  "0xFF + 1", "1_000 + 1", "1.5e3",
   // kinds, and what is the same as what
   "typeof n", "typeof s", "typeof xs", "typeof null", "typeof o.nothing",
   "typeof true", "typeof (x => x)", "null == o.nothing", "null === o.nothing",

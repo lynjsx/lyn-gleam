@@ -59,6 +59,11 @@ pub fn an_address_in_an_address_test() {
     |> should.equal(#(text, of(masked)))
   }
   everywhere("/a?reset%5Ftoken=ab&b=2", "/a?reset%5Ftoken=" <> dots <> "&b=2")
+  // Encoded more often than it is read: nobody knows what it says
+  everywhere(
+    "/login?next=%25252525252Fx%25252525253Ftoken%25252525253Dabc123&b=2",
+    "/login?next=" <> dots <> "&b=2",
+  )
   list.each(
     [
       "/x?token=abc123", "%2Fx%3Ftoken%3Dabc123",
