@@ -863,6 +863,29 @@ pub fn folders_of_a_killed_server_go_test() {
   count() |> should.equal(before - 1)
 }
 
+/// A server in another container may have the same folder for temporary files, and this
+/// one's process number: the folder of a run stays young until the run is over.
+pub fn the_folder_of_a_long_run_stays_test() {
+  use b <- with_tasks([])
+  let base = b.dir <> "/temporary"
+  ffi.mkdir_p(base) |> should.be_ok
+  use <- in_tmpdir(base)
+  folders_in_use_every(50)
+  use <- bench.after_all(fn() { folders_in_use_every(20_000) })
+  let #(status, _, _) = run_for(b.dir, "waits", 0)
+  status |> should.equal("running")
+  wait_until(fn() { ffi.is_file(b.dir <> "/waits.txt") })
+  let assert Ok([folder]) = ffi.list_dir(base)
+  let dir = base <> "/" <> folder
+  make_old(dir)
+  let old = ffi.file_mtime(dir)
+  wait_until(fn() { ffi.file_mtime(dir) >= old + 3500 })
+  // (not because the task has ended)
+  ffi.read_file_utf8(b.dir <> "/waits.txt") |> should.equal(Ok("began\n"))
+  bench.write(b.dir, [#("go", "")])
+  wait_until(fn() { ffi.list_dir(base) == Ok([]) })
+}
+
 /// Without a folder for temporary files a run fails with the reason, and the task isn't
 /// taken for running afterwards.
 pub fn a_run_without_a_temporary_folder_test() {
@@ -889,6 +912,9 @@ fn wait_until(done: fn() -> Bool) -> Nil {
     }
   }
 }
+
+@external(erlang, "lyn_test_ffi", "folders_in_use_every")
+fn folders_in_use_every(milliseconds: Int) -> Nil
 
 @external(erlang, "lyn_run_now_ffi", "run")
 fn run_for(root: String, task: String, wait_ms: Int) -> #(String, a, String)

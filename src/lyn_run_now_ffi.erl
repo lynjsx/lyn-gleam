@@ -60,7 +60,9 @@ start(Root, Name, File) ->
         {env, [{?FILE_VAR, File}, {"ERL_CRASH_DUMP_BYTES", "0"}, {"APP_ENV", app_env()} | lyn_erl_ffi:environment()]},
         binary, exit_status, stderr_to_stdout, in, use_stdio, hide
     ]),
-    Code = follow(Port, <<>>),
+    Dir = filename:dirname(File),
+    lyn_temp_ffi:in_use(Dir),
+    Code = follow(Port, <<>>, Dir),
     case file:read_file(File) of
         {ok, Json} ->
             case try {ok, json:decode(Json)} catch error:_ -> error end of
@@ -80,21 +82,24 @@ ended(Code) -> result(failed, null, iolist_to_binary(["The task ended its proces
 app_env() -> case 'lyn@env':get(<<"APP_ENV">>, <<>>) of <<>> -> false; Name -> unicode:characters_to_list(Name) end.
 
 %% What the task prints is for the server's log, in whole lines
-follow(Port, Rest) ->
+follow(Port, Rest, Dir) ->
     receive
         {Port, {data, Data}} ->
             Text = <<Rest/binary, Data/binary>>,
             case binary:matches(Text, <<"\n">>) of
-                [] when byte_size(Text) < 65536 -> follow(Port, Text);
-                [] -> log(Text), follow(Port, <<>>);
+                [] when byte_size(Text) < 65536 -> follow(Port, Text, Dir);
+                [] -> log(Text), follow(Port, <<>>, Dir);
                 Ends ->
                     {At, 1} = lists:last(Ends),
                     log(binary:part(Text, 0, At)),
-                    follow(Port, binary:copy(binary:part(Text, At + 1, byte_size(Text) - At - 1)))
+                    follow(Port, binary:copy(binary:part(Text, At + 1, byte_size(Text) - At - 1)), Dir)
             end;
         {Port, {exit_status, Code}} ->
             Rest =:= <<>> orelse log(Rest),
-            Code
+            Code;
+        in_use ->
+            lyn_temp_ffi:in_use(Dir),
+            follow(Port, Rest, Dir)
     end.
 
 log(Text) ->

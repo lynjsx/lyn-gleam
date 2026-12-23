@@ -6,10 +6,12 @@
 
 -include_lib("kernel/include/file.hrl").
 
--export([folder/1, place/0, sweep/0, sweep/1]).
+-export([folder/1, in_use/1, place/0, sweep/0, sweep/1]).
 
 %% A program that was just started may still have to read its folder, although its server is gone
 -define(YOUNG_SECONDS, 60).
+%% How often the folder of a long run is made young again
+-define(USE_MS, 20000).
 
 %% {ok, Dir}, or {error, Why}
 folder(Kind) ->
@@ -22,6 +24,13 @@ folder(Kind) ->
             {error, unicode:characters_to_binary(["The folder for temporary files can't be written: ", file:format_error(Why)])}
     end.
 
+%% A run that takes long says so now and then. The process number isn't enough: a server in another container that has the
+%% same folder for temporary files can't see this one, or has its number. (Sends `in_use` to the caller for the next time)
+in_use(Dir) ->
+    _ = file:write_file_info(Dir, #file_info{mtime = erlang:system_time(second)}, [{time, posix}]),
+    _ = erlang:send_after(persistent_term:get({?MODULE, use_ms}, ?USE_MS), self(), in_use),
+    ok.
+
 %% The folder for temporary files, as text
 place() -> unicode:characters_to_binary(base()).
 
@@ -30,7 +39,10 @@ base() -> filename:absname(case os:getenv("TMPDIR") of T when is_list(T), T =/= 
 %% Tells this server from an earlier one that had the same process number, as in a container
 server() ->
     case persistent_term:get(?MODULE, undefined) of
-        undefined -> persistent_term:put(?MODULE, hex(4)), persistent_term:get(?MODULE);
+        undefined ->
+            %% (of two that ask at once, one gives the mark)
+            _ = try persistent_term:put_new(?MODULE, hex(4)) catch error:badarg -> ok end,
+            persistent_term:get(?MODULE);
         Mark -> Mark
     end.
 
