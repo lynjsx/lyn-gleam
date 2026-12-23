@@ -1,6 +1,6 @@
 %% Servers for tests, on this computer only: SMTP (with TLS), S3, Redis.
 -module(lyn_stand_ins).
--export([smtp/1, mails/0, s3/0, redis/0]).
+-export([smtp/1, mails/0, s3/0, redis/0, redis_that_goes/0]).
 
 listen(Opts) ->
     {ok, L} = gen_tcp:listen(0, [binary, {active, false}, {reuseaddr, true}, {ip, {127, 0, 0, 1}} | Opts]),
@@ -144,6 +144,18 @@ redis() ->
     Port = serve([{packet, line}], fun(S) -> redis_talk(S, T, false) end),
     ets:give_away(T, whereis(init), nil),
     Port.
+
+%% Answers the first connection, and is gone
+redis_that_goes() ->
+    Me = self(),
+    spawn(fun() ->
+        {L, Port} = listen([{packet, line}]),
+        Me ! {port, self(), Port},
+        {ok, S} = gen_tcp:accept(L),
+        gen_tcp:close(L),
+        redis_talk(S, none, false)
+    end),
+    receive {port, _, Port} -> Port after 5000 -> error(no_server) end.
 
 redis_talk(S, T, In) ->
     case gen_tcp:recv(S, 0, 5000) of

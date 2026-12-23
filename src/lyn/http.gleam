@@ -533,7 +533,12 @@ pub fn serialize_http(res: Response) -> BitArray {
       && l != "connection"
       && validate_header(h.0, h.1) == Ok(Nil)
     })
-    |> list.map(fn(h) { h.0 <> ": " <> h.1 <> "\r\n" })
+    |> list.map(fn(h) {
+      case string.lowercase(h.0) {
+        "location" -> h.0 <> ": " <> in_ascii(h.1) <> "\r\n"
+        _ -> h.0 <> ": " <> h.1 <> "\r\n"
+      }
+    })
     |> string.concat
   let head =
     "HTTP/1.1 "
@@ -546,6 +551,19 @@ pub fn serialize_http(res: Response) -> BitArray {
     <> int.to_string(body_len)
     <> "\r\nConnection: close\r\n\r\n"
   ffi.bin_concat([ffi.bin_from_utf8(head), res.body])
+}
+
+/// An address as a header can hold it: every character outside ASCII is percent-encoded,
+/// and what is encoded already stays as it is.
+fn in_ascii(address: String) -> String {
+  ffi.bin_byte_list(ffi.bin_from_utf8(address))
+  |> list.map(fn(b) {
+    case b < 128 {
+      True -> ffi.codepoint_to_utf8(b)
+      False -> "%" <> ffi.int_to_hex_byte(b)
+    }
+  })
+  |> string.concat
 }
 
 pub fn status_reason(code: Int) -> String {

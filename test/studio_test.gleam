@@ -718,21 +718,49 @@ pub fn the_cache_shows_keys_only_test() {
   json.get(read(b, "cache"), "entries") |> should.equal(JArr([]))
 }
 
-/// A Redis server that isn't there: the page says so instead of showing nothing.
+@external(erlang, "lyn_stand_ins", "redis_that_goes")
+fn redis_that_goes() -> Int
+
+/// A Redis server that goes away: the page says so instead of showing nothing, and
+/// nothing that wasn't done counts as done.
 pub fn a_cache_that_cannot_be_reached_test() {
   use b <- with([], fn(_) { Nil })
-  case batteries.cache_use_redis("redis://127.0.0.1:1") {
-    Ok(_) -> {
-      let all = read(b, "cache")
-      json.get(all, "listed") |> should.equal(JBool(False))
-      { json.get_str(all, "error", "") != "" } |> should.be_true
-      json.get(post(b, "cache/flush", []).1, "ok") |> should.equal(JBool(False))
-      json.get(post(b, "cache/forget", [#("key", JStr("a"))]).1, "ok")
-      |> should.equal(JBool(False))
-    }
-    Error(_) -> Nil
+  use <- bench.after_all(batteries.cache_use_memory)
+  batteries.cache_use_redis(
+    "redis://:pw@127.0.0.1:" <> int.to_string(redis_that_goes()),
+  )
+  |> should.be_ok
+  let all = read(b, "cache")
+  json.get(all, "listed") |> should.equal(JBool(False))
+  let why = json.get_str(all, "error", "")
+  { why != "" } |> should.be_true
+  string.contains(why, "pw@") |> should.be_false
+  refused(post(b, "cache/flush", []), 500, why)
+  refused(post(b, "cache/forget", [#("key", JStr("a"))]), 500, why)
+}
+
+/// A database that can't be read isn't one without accounts.
+pub fn accounts_that_cannot_be_read_test() {
+  use b <- with([], fn(b) {
+    ffi.write_file_utf8(b.dir <> "/app.db", string.repeat("no database ", 100))
+    |> should.be_ok
+    db.set_default("sqlite:" <> b.dir <> "/app.db")
+  })
+  let says = "file is not a database"
+  refused(bench.studio(b, "impersonation", JNull), 500, says)
+  let start = fn(field, value) {
+    post(b, "impersonation/start", [#(field, JStr(value))])
   }
-  batteries.cache_use_memory()
+  refused(start("id", "1"), 500, says)
+  refused(start("email", "ada@example.com"), 500, says)
+  auth.accounts(5) |> should.equal([])
+  auth.find_account("1", "") |> should.equal(Error(Nil))
+  // The app's own list needs no table
+  auth.use_accounts(fn(_) { [JObj([#("id", JInt(1))])] })
+  let people = json.get_arr(read(b, "impersonation"), "accounts")
+  list.length(people) |> should.equal(1)
+  start("id", "1").0 |> should.equal(200)
+  start("id", "2").0 |> should.equal(404)
 }
 
 // --- Schedule, diagnostics ---

@@ -1,7 +1,9 @@
 //// Session Store + Fixation Rotation (H-11), CSRF Tokens, Auth & Fail-Closed Gates (H-13),
 //// PBKDF2 Password Hashing (H-14), OAuth2 PKCE S256 (H-15), and JWT HS256 + Revocation (H-16).
 
+import gleam/bool
 import gleam/list
+import gleam/option.{type Option, Some}
 import gleam/result
 import gleam/string
 import lyn/crypto
@@ -326,31 +328,50 @@ fn accounts_of(key: String, limit: Int) -> Result(List(JVal), Nil) {
   list_them(limit)
 }
 
-fn has_users_table() -> Bool {
-  db.is_connected()
-  && list.any(result.unwrap(db.columns("users"), []), fn(c) { c.name == "id" })
+/// Whether there is a `users` table; an error when that can't be told.
+fn has_users_table() -> Result(Bool, String) {
+  use <- bool.guard(!db.is_configured(), Ok(False))
+  db.columns("users")
+  |> result.map(list.any(_, fn(c) { c.name == "id" }))
 }
 
-/// The app's accounts, without their passwords.
+/// The app's accounts, without their passwords. None while they can't be read:
+/// `read_accounts` tells why.
 pub fn accounts(limit: Int) -> List(JVal) {
-  let from_table = fn() {
-    case has_users_table() {
-      True ->
-        db.query("SELECT * FROM users ORDER BY id LIMIT ?", [JInt(limit)])
-        |> result.replace_error(Nil)
-      False -> Error(Nil)
+  read_accounts(limit) |> result.unwrap([])
+}
+
+/// As `accounts`, or why they can't be read.
+pub fn read_accounts(limit: Int) -> Result(List(JVal), String) {
+  case accounts_of(accounts_key, limit) {
+    Ok(own) -> Ok(own)
+    Error(_) -> {
+      use there <- result.try(has_users_table())
+      case there {
+        True ->
+          db.query("SELECT * FROM users ORDER BY id LIMIT ?", [JInt(limit)])
+        False ->
+          accounts_of(accounts_key <> ":suggested", limit)
+          |> result.unwrap([])
+          |> Ok
+      }
     }
   }
-  accounts_of(accounts_key, limit)
-  |> result.lazy_or(from_table)
-  |> result.lazy_or(fn() { accounts_of(accounts_key <> ":suggested", limit) })
-  |> result.unwrap([])
-  |> list.take(limit)
-  |> list.map(without_secrets)
+  |> result.map(fn(all) { list.take(all, limit) |> list.map(without_secrets) })
 }
 
 /// The account with this id (as text), or this email address when the id is "".
 pub fn find_account(id: String, email: String) -> Result(JVal, Nil) {
+  look_up_account(id, email)
+  |> result.replace_error(Nil)
+  |> result.try(option.to_result(_, Nil))
+}
+
+/// As `find_account`, or why the accounts can't be read.
+pub fn look_up_account(
+  id: String,
+  email: String,
+) -> Result(Option(JVal), String) {
   let is_it = fn(u) {
     case id {
       "" ->
@@ -359,30 +380,34 @@ pub fn find_account(id: String, email: String) -> Result(JVal, Nil) {
       _ -> json.get(u, "id") != JNull && json.get_str(u, "id", "") == id
     }
   }
-  let from_table = fn() {
-    case has_users_table(), id {
-      False, _ -> Error(Nil)
-      True, "" ->
-        db.first("SELECT * FROM users WHERE lower(email) = lower(?)", [
-          JStr(email),
-        ])
-        |> result.replace_error(Nil)
-      True, _ ->
-        // (7 and "7" are the same row's id, "7x" isn't 7)
-        db.first("SELECT * FROM users WHERE CAST(id AS TEXT) = ?", [JStr(id)])
-        |> result.replace_error(Nil)
-    }
-  }
   let from_list = fn(key) {
-    accounts_of(key, 10_000) |> result.try(list.find(_, is_it))
+    accounts_of(key, 10_000)
+    |> result.try(list.find(_, is_it))
+    |> option.from_result
   }
   case ffi.kv_get(accounts_key) {
-    Ok(_) -> from_list(accounts_key)
-    Error(_) ->
-      from_table()
-      |> result.lazy_or(fn() { from_list(accounts_key <> ":suggested") })
+    Ok(_) -> Ok(from_list(accounts_key))
+    Error(_) -> {
+      use there <- result.try(has_users_table())
+      use rows <- result.map(case there, id {
+        False, _ -> Ok([])
+        True, "" ->
+          db.query("SELECT * FROM users WHERE lower(email) = lower(?) LIMIT 1", [
+            JStr(email),
+          ])
+        // (7 and "7" are the same row's id, "7x" isn't 7)
+        True, _ ->
+          db.query("SELECT * FROM users WHERE CAST(id AS TEXT) = ? LIMIT 1", [
+            JStr(id),
+          ])
+      })
+      case rows {
+        [row, ..] -> Some(row)
+        [] -> from_list(accounts_key <> ":suggested")
+      }
+    }
   }
-  |> result.map(without_secrets)
+  |> result.map(option.map(_, without_secrets))
 }
 
 /// An account as a page may show it: no password, token or secret in it.

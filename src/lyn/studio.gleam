@@ -248,7 +248,8 @@ fn action_of(name: String) -> Result(Action, Nil) {
     "cache/flush" ->
       Ok(
         Mutation(fn(_) {
-          ok(JObj([#("ok", JBool(result.is_ok(batteries.cache_flush())))]))
+          use _ <- result.try(from_app(batteries.cache_flush()))
+          ok(JObj([#("ok", JBool(True))]))
         }),
       )
     "profiler" ->
@@ -366,6 +367,11 @@ fn bad(message: String) -> Refused {
 
 fn failed(message: String) -> Refused {
   Refused(500, message)
+}
+
+/// What the app's database or cache answered, or why it didn't.
+fn from_app(answer: Result(a, String)) -> Result(a, Refused) {
+  result.map_error(answer, failed)
 }
 
 /// A field of the query.
@@ -700,8 +706,9 @@ fn who_is_it() -> List(#(String, JVal)) {
 }
 
 fn impersonation(_: Context) -> Result(Response, Refused) {
+  use found <- result.try(from_app(auth.read_accounts(50)))
   let accounts =
-    auth.accounts(50)
+    found
     |> list.filter(fn(a) { result.is_ok(dev_json.id_text(json.get(a, "id"))) })
     |> list.map(dev_json.cell)
   ok(JObj(list.append(who_is_it(), [#("accounts", JArr(accounts))])))
@@ -723,8 +730,9 @@ fn impersonate(c: Context) -> Result(Response, Refused) {
     Error(Refused(409, "Impersonation is only for development")),
   )
   // Nothing about the session changes before there is an account to change to
-  case auth.find_account(id, email) {
-    Error(_) ->
+  use found <- result.try(from_app(auth.look_up_account(id, email)))
+  case found {
+    None ->
       Error(Refused(
         404,
         "No account with "
@@ -733,7 +741,7 @@ fn impersonate(c: Context) -> Result(Response, Refused) {
           _ -> "the id '" <> id <> "'"
         },
       ))
-    Ok(account) -> {
+    Some(account) -> {
       auth.impersonate(account)
       ok(JObj([#("ok", JBool(True)), ..who_is_it()]))
     }
@@ -1220,12 +1228,10 @@ fn cache_forget(c: Context) -> Result(Response, Refused) {
   use key <- result.try(dev_json.text(body, "key"))
   case key {
     "" -> Error(Refused(422, "Missing key"))
-    _ ->
-      ok(
-        JObj([
-          #("ok", JBool(result.is_ok(batteries.cache_try_forget(key)))),
-        ]),
-      )
+    _ -> {
+      use _ <- result.try(from_app(batteries.cache_try_forget(key)))
+      ok(JObj([#("ok", JBool(True))]))
+    }
   }
 }
 
