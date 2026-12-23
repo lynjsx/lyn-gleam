@@ -57,9 +57,9 @@ jobs:
       - name: All tests (compiler, server, services, command line, the example apps, the code in the guides)
         run: gleam test
       # The same tests again, with the line coverage of src/ (test/lyn_cover.erl): under the floor, the job fails
-      - name: Line coverage of src/ (at least 92%)
+      - name: Line coverage of src/ (at least 93%)
         if: matrix.otp == '29' && matrix.on == 'ubuntu-24.04'
-        run: erl -noshell -pa build/dev/erlang/*/ebin -eval 'lyn_cover:main(["92"])'
+        run: erl -noshell -pa build/dev/erlang/*/ebin -eval 'lyn_cover:main(["93"])'
 
   # What macOS does in its own way: the sandbox of Studio's demos, file locks, and programs of their own for tasks
   macos:
