@@ -166,4 +166,6 @@ pub fn sign_up(form: JVal) -> Result(JVal, String) {
 ## Good to know
 
 - A transaction has a connection of its own. Others can read meanwhile (WAL mode), and a second writer waits up to 5 seconds.
+- Another file in the database's place while the server runs (a backup that was put back with `mv`) is read from the next statement on,
+  without a restart. A transaction that is open then ends on the old file first. The same after a damaged file is good again.
 - `PRAGMA foreign_keys` is on, if you declare `REFERENCES`.

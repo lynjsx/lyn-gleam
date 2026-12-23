@@ -7,6 +7,8 @@
 -module(lyn_sqlite_ffi).
 -export([open/1, open_once/1, close/0, is_open/0, run/2, read/3, script/1, pin/0, unpin/0, build_driver/0]).
 
+-include_lib("kernel/include/file.hrl").
+
 -define(POOL, lyn_sqlite_pool).
 -define(MAX_CONNECTIONS, 8).
 -define(BORROW_MS, 15000).
@@ -166,16 +168,19 @@ encode_params([V | Rest], Acc) ->
 
 %% ---------------------------------------------------------------------------
 %% The pool
+%%
+%% `of_file` says which file each connection is to. When another one has the database's name (a backup that was put back,
+%% while the server runs), the connections to the old one are closed first: what they'd write would be in no file.
 %% ---------------------------------------------------------------------------
 
 pool_init(Parent, Exe, Path) ->
     process_flag(trap_exit, true),
     case connect(Exe, Path) of
-        {ok, Conn} ->
+        {ok, Conn, File} ->
             true = register(?POOL, self()),
             Parent ! {self(), ready},
             Max = case in_memory(Path) of true -> 1; false -> ?MAX_CONNECTIONS end,
-            pool(#{exe => Exe, path => Path, max => Max, idle => [Conn], busy => #{}, queue => queue:new()});
+            pool(#{exe => Exe, path => Path, max => Max, idle => [Conn], busy => #{}, of_file => #{Conn => File}, queue => queue:new()});
         {error, Why} ->
             Parent ! {self(), {error, Why}}
     end.
@@ -188,9 +193,7 @@ pool(S = #{idle := Idle, busy := Busy, queue := Q}) ->
             pool(S#{queue := queue:delete({Pid, Ref}, Q)});
         {give_back, Pid, Conn} ->
             case Busy of
-                #{Conn := {Pid, Mon}} ->
-                    erlang:demonitor(Mon, [flush]),
-                    pool(serve(S#{idle := [Conn | Idle], busy := maps:remove(Conn, Busy)}));
+                #{Conn := {Pid, _}} -> pool(serve(returned(Conn, S)));
                 _ -> pool(S)
             end;
         {'DOWN', Mon, process, Pid, _} ->
@@ -204,23 +207,69 @@ pool(S = #{idle := Idle, busy := Busy, queue := Q}) ->
             end;
         {Conn, reset} ->
             case Busy of
-                #{Conn := {reset, _}} -> pool(serve(S#{idle := [Conn | Idle], busy := maps:remove(Conn, Busy)}));
+                #{Conn := {reset, _}} -> pool(serve(returned(Conn, S)));
                 _ -> pool(S)
             end;
-        {'EXIT', Conn, _} ->
-            case maps:take(Conn, Busy) of
-                {{_, Mon}, Rest} ->
-                    erlang:demonitor(Mon, [flush]),
-                    pool(serve(S#{busy := Rest}));
-                error -> pool(serve(S#{idle := lists:delete(Conn, Idle)}))
-            end;
+        {Conn, damaged} ->
+            %% (what the others have read may be of before or after the damage: they end too, those at work when they are given back)
+            lists:foreach(fun(C) -> C ! stop end, Idle),
+            S1 = lists:foldl(fun without/2, S, [Conn | Idle]),
+            pool(serve(S1#{of_file := maps:map(fun(_, _) -> last_use end, maps:get(of_file, S1))}));
+        {'EXIT', Conn, _} -> pool(serve(without(Conn, S)));
         stop ->
             All = Idle ++ maps:keys(Busy),
             lists:foreach(fun(C) -> C ! stop end, All),
             lists:foreach(fun(C) -> receive {'EXIT', C, _} -> ok after 2000 -> exit(C, kill) end end, All)
     end.
 
-serve(S = #{idle := Idle, busy := Busy, queue := Q, max := Max, exe := Exe, path := Path}) ->
+returned(Conn, S = #{idle := Idle, busy := Busy, of_file := Files}) ->
+    case Files of
+        #{Conn := last_use} -> Conn ! stop, without(Conn, S);
+        _ ->
+            {{_, Mon}, Rest} = maps:take(Conn, Busy),
+            erlang:demonitor(Mon, [flush]),
+            S#{idle := [Conn | Idle], busy := Rest}
+    end.
+
+%% A connection that is gone, or is about to be
+without(Conn, S = #{idle := Idle, busy := Busy, of_file := Files}) ->
+    case Busy of
+        #{Conn := {_, Mon}} -> erlang:demonitor(Mon, [flush]);
+        _ -> ok
+    end,
+    S#{idle := lists:delete(Conn, Idle), busy := maps:remove(Conn, Busy), of_file := maps:remove(Conn, Files)}.
+
+serve(S = #{queue := Q, path := Path, of_file := Files}) ->
+    case queue:is_empty(Q) of
+        true -> S;
+        false ->
+            %% (as long as no other file is there, the open one goes on, also when it was deleted)
+            Now = file_id(Path),
+            case Now =/= none andalso [C || {C, File} <- maps:to_list(Files), File =/= Now, File =/= last_use] of
+                [_ | _] = Old -> to_new_file(Old, S);
+                _ -> hand_out(S)
+            end
+    end.
+
+%% A transaction on the old file goes on to its end, and the others wait for that: the log of both has the same name
+to_new_file(Old, S = #{idle := Idle, of_file := Files}) ->
+    case Old -- Idle of
+        [_ | _] -> S;
+        [] ->
+            lists:foreach(fun(C) ->
+                C ! retire,
+                receive {'EXIT', C, _} -> ok after 5000 -> exit(C, kill), receive {'EXIT', C, _} -> ok end end
+            end, Old),
+            hand_out(S#{idle := Idle -- Old, of_file := maps:without(Old, Files)})
+    end.
+
+file_id(Path) ->
+    case not in_memory(Path) andalso file:read_file_info(unicode:characters_to_list(Path), [raw]) of
+        {ok, #file_info{major_device = Device, inode = Inode}} -> {Device, Inode};
+        _ -> none
+    end.
+
+hand_out(S = #{idle := Idle, busy := Busy, queue := Q, max := Max, exe := Exe, path := Path, of_file := Files}) ->
     case queue:out(Q) of
         {empty, _} -> S;
         {{value, {Pid, Ref}}, Rest} ->
@@ -228,11 +277,11 @@ serve(S = #{idle := Idle, busy := Busy, queue := Q, max := Max, exe := Exe, path
                 [Conn | More] ->
                     Pid ! {Ref, {ok, Conn}},
                     Mon = erlang:monitor(process, Pid),
-                    serve(S#{idle := More, busy := Busy#{Conn => {Pid, Mon}}, queue := Rest});
+                    hand_out(S#{idle := More, busy := Busy#{Conn => {Pid, Mon}}, queue := Rest});
                 [] when map_size(Busy) < Max ->
                     case connect(Exe, Path) of
-                        {ok, Conn} -> serve(S#{idle := [Conn]});
-                        {error, _} = E -> Pid ! {Ref, E}, serve(S#{queue := Rest})
+                        {ok, Conn, File} -> hand_out(S#{idle := [Conn], of_file := Files#{Conn => File}});
+                        {error, _} = E -> Pid ! {Ref, E}, hand_out(S#{queue := Rest})
                     end;
                 [] -> S
             end
@@ -244,35 +293,48 @@ serve(S = #{idle := Idle, busy := Busy, queue := Q, max := Max, exe := Exe, path
 
 connect(Exe, Path) ->
     Me = self(),
+    Before = file_id(Path),
     Pid = spawn_link(fun() -> conn_init(Me, Exe, Path) end),
     receive
-        {Pid, ready} -> {ok, Pid};
+        %% (a new database has its file only now)
+        {Pid, ready} -> {ok, Pid, case Before of none -> file_id(Path); _ -> Before end};
         {Pid, {error, Why}} -> receive {'EXIT', Pid, _} -> ok end, {error, Why};
         {'EXIT', Pid, Why} -> {error, text("SQLite could not start: ~p", [Why])}
     end.
 
 conn_init(Pool, Exe, Path) ->
     Port = open_port({spawn_executable, Exe}, [binary, {packet, 4}, exit_status, use_stdio]),
+    put(in_memory, in_memory(Path)),
     Wal = case in_memory(Path) of true -> 0; false -> 1 end,
     true = port_command(Port, [<<1, (byte_size(Path)):32>>, Path, <<Wal>>]),
     case answer(Port, fun shown/1) of
-        {ok, _} -> Pool ! {self(), ready}, conn(Port);
+        {ok, _} -> Pool ! {self(), ready}, conn(Port, Pool);
         {error, Why} -> Pool ! {self(), {error, Why}}
     end.
 
-conn(Port) ->
+conn(Port, Pool) ->
     receive
         {ask, From, Ref, Frame, Blob} ->
             true = port_command(Port, Frame),
-            From ! {Ref, answer(Port, Blob)},
-            conn(Port);
-        {reset, Pool} ->
+            Answer = answer(Port, Blob),
+            case erase(damaged) =:= true andalso get(in_memory) =:= false of
+                false -> From ! {Ref, Answer}, conn(Port, Pool);
+                %% It would go on saying so when the file is good again. (The pool hears it before the borrower gives it back)
+                true -> Pool ! {self(), damaged}, From ! {Ref, Answer}, port_close(Port)
+            end;
+        {reset, _} ->
             %% Fails when no transaction is open, which is fine.
             true = port_command(Port, query_frame(<<"ROLLBACK">>, 0, [])),
             _ = answer(Port, fun shown/1),
             Pool ! {self(), reset},
-            conn(Port);
+            conn(Port, Pool);
         {Port, {exit_status, _}} -> ok;
+        retire ->
+            %% The log on the disk (app.sqlite-wal) is empty after this: the new file must not take it for its own
+            true = port_command(Port, query_frame(<<"PRAGMA wal_checkpoint(TRUNCATE)">>, 0, [])),
+            _ = answer(Port, fun shown/1),
+            true = port_command(Port, <<4>>),
+            receive {Port, {exit_status, _}} -> ok after 2000 -> ok end;
         stop -> try port_close(Port) catch error:_ -> ok end
     end.
 
@@ -282,7 +344,10 @@ answer(Port, Blob) ->
             {Names, <<Count:32, R2/binary>>} = names(Cols, Rest, []),
             {Rows, <<Changes:64/signed, Last:64/signed>>} = rows(Count, Names, R2, Blob, []),
             {ok, {Rows, Changes, Last}};
-        {Port, {data, <<1, _:32, Len:32, Msg:Len/binary, _/binary>>}} -> {error, Msg};
+        {Port, {data, <<1, Code:32, Len:32, Msg:Len/binary, _/binary>>}} ->
+            %% (SQLITE_CORRUPT and SQLITE_NOTADB)
+            _ = (Code band 255 =:= 11 orelse Code band 255 =:= 26) andalso put(damaged, true),
+            {error, Msg};
         {Port, {exit_status, Code}} -> exit({sqlite_stopped, Code})
     end.
 
