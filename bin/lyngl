@@ -3,8 +3,14 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 export LYN_FRAMEWORK_ROOT="$ROOT"
 
+STAMP="$ROOT/build/.lyngl-built"
 if [ ! -f "$ROOT/build/dev/erlang/lyn_gleam/ebin/lyn_gleam.beam" ]; then
   (cd "$ROOT" && gleam build >/dev/null)
+  touch "$STAMP"
+elif [ "${LYN_PREBUILT:-}" != "1" ] && [ -w "$ROOT/build" ] && command -v gleam >/dev/null &&
+  { [ ! -f "$STAMP" ] || [ -n "$(find "$ROOT/src" "$ROOT/gleam.toml" -newer "$STAMP" -print -quit)" ]; }; then
+  # Lyn itself was updated (git pull): without this the version from before would go on running
+  if (cd "$ROOT" && gleam build >/dev/null); then touch "$STAMP"; else echo "lyngl: couldn't compile the changes in $ROOT" >&2; fi
 fi
 
 PA_ARGS=()

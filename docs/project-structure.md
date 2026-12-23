@@ -97,8 +97,8 @@ component's file is named after it in snake case (`ui/components/data_grid.lyngl
 Projects made before this layout keep working unchanged:
 
 - `"boot_module": "my_app"` still names the bootstrap, and `"title"` the app.
-- `migrations/` is still read when there is no `database/migrations/`, and `data/` when there is no `database/` (what `env.data_dir`
-  gives).
+- `migrations/` is still read when there is no `database/migrations/`, and `data/` when there is no `database/`, or no database in it
+  (what `env.data_dir` gives).
 - Source files in `src/` are still found when `sources` isn't set.
 - Each older name prints one line that says the new one, once per start: `lyn.json: "title" is now "name"`,
   `lyn.json: "boot_module": "my_app" is now "bootstrap": "src/my_app.gleam"`,

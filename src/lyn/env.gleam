@@ -257,19 +257,27 @@ pub fn notice_again(about: String, seconds: Int, text: String) -> Nil {
 /// project (`data` in projects from before that was the place).
 pub fn data_dir(project_dir: String) -> String {
   case string.trim(get("LYN_DATA_DIR", "")) {
-    "" ->
-      case
-        ffi.is_dir(project_dir <> "/data")
-        && !ffi.is_dir(project_dir <> "/database")
-      {
-        False -> project_dir <> "/database"
-        True -> {
-          notice("The data folder is now database/ (data/ is still read)")
-          project_dir <> "/data"
-        }
-      }
+    "" -> {
+      let old = project_dir <> "/data"
+      let new = project_dir <> "/database"
+      // (`lyngl make:migration` makes database/ in an app whose data is in data/)
+      let still_old =
+        ffi.is_dir(old)
+        && { !ffi.is_dir(new) || { has_database(old) && !has_database(new) } }
+      use <- bool.guard(!still_old, new)
+      notice("The data folder is now database/ (data/ is still read)")
+      old
+    }
     dir -> dir
   }
+}
+
+fn has_database(dir: String) -> Bool {
+  ffi.list_dir(dir)
+  |> result.unwrap([])
+  |> list.any(fn(file) {
+    list.any([".sqlite", ".sqlite3", ".db", ".db3"], string.ends_with(file, _))
+  })
 }
 
 /// H-03: Enforce >= 32 bytes & reject placeholder secrets.

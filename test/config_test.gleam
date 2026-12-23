@@ -369,7 +369,12 @@ pub fn where_the_data_is_test() {
   at(dir <> "/database")
   ffi.mkdir_p(dir <> "/data") |> should.be_ok
   at(dir <> "/data")
-  ffi.mkdir_p(dir <> "/database") |> should.be_ok
+  ffi.mkdir_p(dir <> "/database/migrations") |> should.be_ok
+  at(dir <> "/database")
+  // the app's database counts, not the folder that a new migration made
+  ffi.write_file_utf8(dir <> "/data/app.sqlite", "") |> should.be_ok
+  at(dir <> "/data")
+  ffi.write_file_utf8(dir <> "/database/app.sqlite", "") |> should.be_ok
   at(dir <> "/database")
   env.set_var("LYN_DATA_DIR", " /elsewhere ")
   at("/elsewhere")
