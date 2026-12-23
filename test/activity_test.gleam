@@ -224,6 +224,17 @@ pub fn events_at_once_test() {
   json.get_arr(read(b, "live"), "channels") |> list.length |> should.equal(8)
 }
 
+/// In memory that takes many of them: two at once are rare.
+pub fn many_events_in_memory_test() {
+  use _ <- with([], fn(_) { Nil })
+  let ids =
+    in_parallel(8, fn(_) {
+      list.map(list.repeat(JNull, 100), batteries.live_publish("c", "e", _))
+    })
+    |> list.flatten
+  list.length(list.unique(ids)) |> should.equal(800)
+}
+
 /// A database that is there and can't be read, in a folder whose name has a password: no
 /// answer has a part of it.
 pub fn a_broken_store_test() {
