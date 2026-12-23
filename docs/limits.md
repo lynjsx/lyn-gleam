@@ -19,12 +19,19 @@ What version 0.3.2 doesn't do, or does differently than you may expect.
 - Live updates ask the server from time to time; there are no WebSockets.
 - No HTTP/2, compression or range requests. A web server in front can add the first two.
 - Mail is plain text without attachments.
+- There is no online library of UI components for Gleam yet: Studio's Online Explorer shows other GitHub repositories.
 - Uploads are held in memory while they arrive.
 - OAuth: Lyn makes and checks the request. Your code asks the provider for the token.
 
 ## One server
 
 Sessions, rate limits, revoked tokens and the memory cache are in one server's memory. Sessions are kept over a restart.
+
+## Studio
+
+- One database, so no list of connections, and no Workflows or Traces: Lyn Gleam doesn't have those.
+- Live demos of components from GitHub run only where the system has a sandbox for them, and Linux needs a C compiler once:
+  [Lyn Studio](studio.md#live-demos-of-components-from-github).
 
 ## Not tested
 

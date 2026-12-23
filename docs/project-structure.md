@@ -61,7 +61,7 @@ Keys Lyn doesn't know are ignored. lyn.json may be saved with Windows line endin
 | `pages` | The pages folder; `false` for none | `ui/pages` |
 | `components` | The components folder: where `lyngl ui:add`, Studio's UI kit and the generators put components | `ui/components` |
 | `public` | Static files, served as they are (never dotfiles) | `public` |
-| `cache` | Compiled files and sign-ins | `.lyn-cache` |
+| `cache` | Compiled files, sign-ins, and what [Studio](studio.md#what-is-kept-for-these-pages) keeps while developing | `.lyn-cache` |
 | `navigation` | `"spa"`: links load the next page in the background and keep shared layouts alive; `"mpa"`: every link loads a whole page | `"spa"` |
 | `bootstrap` | The Gleam file every entry point runs first (`pub fn boot(app_id: String, project_dir: String) -> Nil`): sign-in, jobs, endpoints, another database | `src/boot.gleam` when that file exists |
 | `database` | The default SQLite database: used when the bootstrap connects no database. Opened on the first query | none |

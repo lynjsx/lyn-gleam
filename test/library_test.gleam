@@ -6,12 +6,15 @@ import gleam/int
 import gleam/list
 import gleam/string
 import gleeunit/should
+import lyn/batteries
+import lyn/crypto
 import lyn/db.{ModelSpec}
 import lyn/ffi
 import lyn/html
 import lyn/http.{type Request, type Response, Request}
 import lyn/json.{JArr, JBool, JFloat, JInt, JNull, JObj, JStr}
 import lyn/middleware.{CorsConfig}
+import lyn/runtime
 
 fn same(cases: List(#(a, b, b))) -> Nil {
   list.each(cases, fn(c) { #(c.0, c.1) |> should.equal(#(c.0, c.2)) })
@@ -620,4 +623,171 @@ fn noted(key: String) -> String {
     Ok(v) -> ffi.unsafe_coerce(v)
     Error(_) -> ""
   }
+}
+
+// --- lyn/batteries ---
+
+/// What a visitor uploaded is shown under the type of its bytes, or not at all.
+pub fn an_upload_as_a_download_test() {
+  let says = fn(bytes, name) {
+    let res = batteries.download(bytes, name)
+    let of = http.response_header(res, _)
+    of("content-security-policy")
+    |> should.equal("default-src 'none'; sandbox")
+    of("content-type") <> ", " <> of("content-disposition")
+  }
+  same([
+    #(
+      "png",
+      says(<<0x89, "PNG\r\n":utf8>>, "a.html"),
+      "image/png, inline; filename=\"a.html\"",
+    ),
+    #(
+      "jpeg",
+      says(<<0xff, 0xd8, 0xff, 0xe0>>, "a.jpg"),
+      "image/jpeg, inline; filename=\"a.jpg\"",
+    ),
+    #(
+      "gif",
+      says(<<"GIF89a":utf8>>, "a.gif"),
+      "image/gif, inline; filename=\"a.gif\"",
+    ),
+    #(
+      "webp",
+      says(<<"RIFF":utf8, 0:32, "WEBPVP8 ":utf8>>, "a.webp"),
+      "image/webp, inline; filename=\"a.webp\"",
+    ),
+    #(
+      "pdf",
+      says(<<"%PDF-1.7":utf8>>, "../b c.pdf"),
+      "application/pdf, attachment; filename=\"b_c.pdf\"",
+    ),
+    #(
+      "a page",
+      says(<<"<script>":utf8>>, "x\"\r\ny.png"),
+      "application/octet-stream, attachment; filename=\"x_y.png\"",
+    ),
+  ])
+}
+
+pub fn times_by_name_test() {
+  // 2026-12-20 is a Sunday
+  let at = fn(name, h, mi, d, mo, dow) {
+    batteries.cron_matches(name, mi, h, d, mo, dow)
+  }
+  same([
+    #("weekly", at("@weekly", 0, 0, 20, 12, 0), True),
+    #("weekly, on Monday", at("@weekly", 0, 0, 21, 12, 1), False),
+    #("daily", at("@daily", 0, 0, 21, 12, 1), True),
+    #("midnight", at("@midnight", 0, 1, 21, 12, 1), False),
+    #("hourly", at("@hourly", 7, 0, 21, 12, 1), True),
+    #("monthly", at("@Monthly", 0, 0, 1, 12, 2), True),
+    #("yearly", at("@yearly", 0, 0, 1, 12, 2), False),
+    #("7 is Sunday", at("0 0 * * 7", 0, 0, 20, 12, 0), True),
+    #("no time", at("@never", 0, 0, 20, 12, 0), False),
+  ])
+}
+
+/// Old events go; the waiting jobs of several queues are run up to a number.
+pub fn events_and_jobs_in_the_database_test() {
+  db.connect("sqlite::memory:") |> should.be_ok
+  let count = fn(sql) { db.scalar_int(sql, [], -1) }
+  let _ = batteries.live_publish("news", "old", JNull)
+  let _ = db.execute("UPDATE _lyn_live_events SET created_at = 1000", [])
+  let new = batteries.live_publish("news", "new", JNull)
+  batteries.live_prune(3600) |> should.equal(1)
+  count("SELECT id FROM _lyn_live_events") |> should.equal(new)
+  batteries.live_prune(3600) |> should.equal(0)
+
+  batteries.queue_register("count", fn(_, _) { Ok(JNull) })
+  list.each(["a", "a", "b", "b"], fn(queue) {
+    batteries.queue_dispatch("count", JNull, queue, 0, "") |> should.be_ok
+  })
+  batteries.queue_work_some(["a", "b"], 3) |> should.equal(3)
+  batteries.queue_work_some(["a", "b"], 3) |> should.equal(1)
+  batteries.queue_work_some(["a", "b"], 3) |> should.equal(0)
+  batteries.queue_reset()
+  db.disconnect()
+  // without a database there is nothing to take away
+  batteries.live_prune(0) |> should.equal(0)
+}
+
+/// Requests between services: what isn't signed as it should be is refused, each for its reason.
+pub fn a_service_that_may_not_ask_test() {
+  batteries.mesh_reset()
+  batteries.mesh_signs() |> should.equal(Error(Nil))
+  let sign = fn(alg, hop) {
+    batteries.mesh_sign_request("shop", "POST", "/pay", "{}", alg, hop)
+  }
+  sign("hmac", 0) |> should.equal(Error("HMAC secret not configured"))
+  sign("ed25519", 0)
+  |> should.equal(Error("Ed25519 private key not configured"))
+  batteries.mesh_configure_hmac(string.repeat("k", 40)) |> should.be_ok
+  batteries.mesh_signs() |> should.equal(Ok("hmac"))
+  sign("hmac", 8) |> should.be_error
+
+  let assert Ok(signed) = sign("hmac", 0)
+  let ask = fn(changes: List(#(String, String))) {
+    list.fold(changes, signed, fn(all, c) { list.key_set(all, c.0, c.1) })
+    |> batteries.mesh_verify_request("POST", "/pay", "{}")
+  }
+  let old = int.to_string(ffi.now_sec() - 61)
+  same([
+    #(
+      "no signature",
+      ask([#("X-Lyn-Service-Sig", "")]),
+      Error("Missing required X-Lyn-Service-* header (H-18)"),
+    ),
+    #(
+      "too far",
+      ask([#("X-Lyn-Service-Hop", "9")]),
+      Error("Service mesh hop cap exceeded (H-18)"),
+    ),
+    #(
+      "no time",
+      ask([#("X-Lyn-Service-Ts", "soon")]),
+      Error("Invalid service timestamp"),
+    ),
+    #(
+      "late",
+      ask([#("X-Lyn-Service-Ts", old)]),
+      Error("Service timestamp outside replay window (H-18)"),
+    ),
+    #(
+      "another service",
+      ask([#("X-Lyn-Service", "till")]),
+      Error("Invalid service signature (H-18)"),
+    ),
+    #(
+      "a key that isn't known",
+      ask([#("X-Lyn-Service-Alg", "ed25519")]),
+      Error("Invalid service signature (H-18)"),
+    ),
+    #("once", ask([]), Ok("shop")),
+    #("again", ask([]), Error("Service nonce replay detected (H-18)")),
+  ])
+  batteries.mesh_reset()
+}
+
+// --- The browser's code ---
+
+/// `/_lyn/runtime.js`: kept for a year under its own version, asked for again under another.
+pub fn the_runtime_as_a_file_test() {
+  let get = fn(query) {
+    http.new_request("GET", "/_lyn/runtime.js" <> query, [], <<>>, "127.0.0.1")
+    |> runtime.handle_runtime_request
+  }
+  let version = runtime.runtime_version()
+  let kept = get("?v=" <> version)
+  kept.status |> should.equal(200)
+  http.response_header(kept, "cache-control")
+  |> should.equal("public, max-age=31536000, immutable")
+  http.response_body_text(kept) |> should.equal(runtime.runtime_source("lyn"))
+  http.response_header(get("?v=old"), "cache-control")
+  |> should.equal("no-cache")
+  http.response_body_text(get("?part=nav"))
+  |> should.equal(runtime.runtime_source("nav"))
+  get("?part=server").status |> should.equal(404)
+  crypto.sha256_hex(runtime.runtime_source("nobody"))
+  |> should.equal(crypto.sha256_hex(""))
 }

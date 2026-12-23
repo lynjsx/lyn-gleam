@@ -17,7 +17,8 @@ This compiles the Gleam code, the pages and the SQLite driver. On the server:
 | The SQLite library | `libsqlite3-0` on Debian and Ubuntu |
 
 Build on a machine like the server: the SQLite driver is a program for one system. With `LYN_PREBUILT=1`, `lyngl` never builds, so the server
-needs neither Gleam nor a C compiler.
+needs neither Gleam nor a C compiler. (The other small C program, `priv/native/lyn_helper`, is [for Studio](studio.md#the-small-c-program); a
+production server does without it.)
 
 ## Run
 

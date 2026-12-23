@@ -141,7 +141,8 @@ lyngl migrate:rollback
 lyngl migrate:status
 ```
 
-Files run in the order of their names, each once and in a transaction.
+Files run in the order of their names, each once and in a transaction. When one fails, it is undone, those before it stay, and the ones after it
+wait for the next `lyngl migrate`.
 
 ## Models
 

@@ -176,6 +176,12 @@ They are only for you, at this computer:
 development a password doesn't switch the check of the host name off: a page on another site could reach the console through DNS
 rebinding.
 
+### When the database can't be read
+
+Whether somebody has to sign in, and who is an administrator, can be written in the database. So while it can't be read, the console answers
+500 with the reason and lets nobody in. With `LYN_ADMIN_PASSWORD`, `guard` or `authenticate`, which don't need it, the console opens; what
+reads the database there answers 500. Errors are shown without passwords.
+
 Every call to the console's API needs the header `X-Lyn-Admin: 1`, and is refused when the browser says another site sent it. Every answer
 is `no-store` and can't be framed.
 
@@ -186,4 +192,5 @@ hold. The tables (`lyn_roles`, `lyn_user_groups` and others) are made in the app
 that the app asks for (`@Permission`, an item's `ability`, `permission="…"` in markup), those of its roles, and your own.
 
 A role given to a user, or to a group the user is in, counts in every permission check of the app (`permissions.allowed`, `@Permission`),
-next to the roles defined in code with `permissions.define_role`. "Inspect" shows what a user holds, and from where.
+next to the roles defined in code with `permissions.define_role`. "Inspect" shows what a user holds, and from where. A
+role or group that is deleted gives nobody anything, also when another one gets its number later.

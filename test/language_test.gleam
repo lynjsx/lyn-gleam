@@ -87,6 +87,87 @@ pub fn mistakes_are_named_test() {
   |> should.equal([])
 }
 
+/// What the browser can't do, or the server, is said when the file is compiled.
+pub fn what_can_not_run_there_test() {
+  let says = fn(body, says) { #(page(body), says) }
+  let click = fn(code, says) {
+    #(
+      page(
+        "let n = state(0)\nlet m = 1\nreturn <button onClick={"
+        <> code
+        <> "}>{n}</button>",
+      ),
+      says,
+    )
+  }
+  let cases = [
+    click("3", "onClick takes a function: onClick={e => …}"),
+    click("n", "`n` isn't a function for onClick"),
+    click("(a, b) => n = a", "onClick gives its function one value, the event"),
+    click("() => m = 2", "`m` isn't state, so changing it shows nothing"),
+    click("() => nobody = 2", "nobody"),
+    click("() => 1 = 2", "Only a variable or a property"),
+    click("() => n = Page.path", "Page.path is a function: Page.path()"),
+    click(
+      "() => Page.head(\"x\")",
+      "Page.head() belongs at the top of the component",
+    ),
+    click("() => document.write(\"x\")", "write"),
+    says("return <p>{Page.path}</p>", "Page.path is a function: Page.path()"),
+    says(
+      "return <p>{Page.title(\"x\")}</p>",
+      "Page.title() belongs at the top of the component",
+    ),
+    says("Page.nothing(1)\nreturn <p>x</p>", "Page.nothing() doesn't exist"),
+    says("return <p>{alert(1)}</p>", "`alert` is in the browser only"),
+    says("return <p>{state(1)}</p>", "belongs in a `let` at the top"),
+    says("return <p>{Math.nothing(1)}</p>", ".nothing() isn't known"),
+    says("return <p>{call()}</p>", "call needs a function's name"),
+    says(
+      "return <p>{later()}</p>\n}\n\n/// @Server\npub fn later() {\nreturn 1",
+      "`later` is a server function",
+    ),
+    says(
+      "try { let a = 1 } catch (e) { let b = 2 }\nreturn <p>x</p>",
+      "`try` is for events",
+    ),
+    says(
+      "let n = state(1)\nn = 2\nreturn <p>{n}</p>",
+      "State changes in events",
+    ),
+    says("nobody = 2\nreturn <p>x</p>", "nobody"),
+    says("let n = state()\nreturn <p>{n}</p>", "state(…) takes the first value"),
+    says(
+      "let n = live(\"a\", 1, \"nobody\")\nreturn <p>{n}</p>",
+      "There is no server function \"nobody\"",
+    ),
+    says("let n = live(\"a\")\nreturn <p>{n}</p>", "live(channels, first value"),
+    says(
+      "let n = context(1)\nreturn <p>{n}</p>",
+      "context(\"name\", first value)",
+    ),
+    says("let a = 1", "P returns no markup"),
+    #("/// @Route(1)\npub fn P() {\nreturn <p>x</p>\n}", "@Route is written"),
+    #("/// @Server(1)\npub fn p() {\nreturn 1\n}", "@Server is written"),
+    #("/// @Permission\npub fn p() {\nreturn 1\n}", "@Permission is written"),
+    #("/// @Middleware\npub fn p() {\nreturn 1\n}", "@Middleware is written"),
+    #(
+      "/// @RateLimit(0, 1)\npub fn p() {\nreturn 1\n}",
+      "@RateLimit is written",
+    ),
+    #("/// @RateLimit(1)\npub fn p() {\nreturn 1\n}", "@RateLimit is written"),
+    #("/// @Service\npub fn p() {\nreturn 1\n}", "@Service is written"),
+  ]
+  list.filter_map(cases, fn(c) {
+    let says = said(c.0)
+    case string.contains(says, c.1) {
+      True -> Error(Nil)
+      False -> Ok(#(c.0, c.1, says))
+    }
+  })
+  |> should.equal([])
+}
+
 /// Forms that few files have.
 pub fn less_common_forms_test() {
   let compiles = fn(source) {

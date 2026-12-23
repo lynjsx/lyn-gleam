@@ -179,7 +179,7 @@ lyngl dev lyn-gleam/examples/kanban --port 8764
 | Background work | Jobs with progress, a cron-like schedule | [Jobs](docs/queue-and-schedule.md) |
 | Storage, mail, cache | Local disk and S3, SMTP, memory and Redis | [Storage](docs/uploads-and-storage.md), [Mail](docs/mail.md), [Cache](docs/cache.md) |
 | Admin console | `/_lyn/admin`: your functions with their forms, tables and charts, each with its permission; roles and groups | [Admin Console](docs/admin.md) |
-| Tools | A test client, a language server, Studio with a component graph, SQL, a profiler and a UI kit, hot reloading | [Testing](docs/testing.md), [Editors](docs/editors.md), [Studio](docs/studio.md), [Deploying](docs/building-and-deploying.md) |
+| Tools | A test client, a language server, Studio with a component graph, SQL, live events, tasks, mail, a profiler and a UI kit, hot reloading | [Testing](docs/testing.md), [Editors](docs/editors.md), [Studio](docs/studio.md), [Deploying](docs/building-and-deploying.md) |
 
 All guides: [docs/README.md](docs/README.md). For AI assistants there is [llms.txt](llms.txt).
 

@@ -5,20 +5,25 @@ on:
     branches: [main]
   pull_request:
 
-# What can't run here: a real browser (the tests run the JavaScript in Node.js, with an imitation of the document), macOS and
-# Windows, and real SMTP, S3 and Redis servers (tested against stand-ins).
+# What can't run here: a real browser (the tests run the JavaScript in Node.js, with an imitation of the document), Windows,
+# and real SMTP, S3 and Redis servers (tested against stand-ins).
 permissions:
   contents: read
 
 jobs:
   test:
-    name: OTP ${{ matrix.otp }}
-    runs-on: ubuntu-latest
+    name: OTP ${{ matrix.otp }}${{ matrix.on == 'ubuntu-24.04-arm' && ' on ARM' || '' }}
+    runs-on: ${{ matrix.on }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         otp: ['27', '29']
+        on: [ubuntu-24.04]
+        # (the sandbox of Studio's demos is a list of system calls on Linux, and ARM has its own numbers for them)
+        include:
+          - otp: '29'
+            on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: erlef/setup-beam@v1
@@ -30,9 +35,13 @@ jobs:
           node-version: '24'
       - name: SQLite
         run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev
+      - name: The C programs compile without a warning
+        run: |
+          cc -O2 -Wall -Wextra -Werror -o /dev/null priv/sqlite/lyn_sqlite_port.c -lsqlite3
+          cc -O2 -Wall -Wextra -Werror -o /dev/null priv/native/lyn_helper.c
       - name: The browser runtime in priv/runtime is built from its sources
         run: |
-          npm ci
+          npm ci --ignore-scripts
           npm run build
           git diff --exit-code priv/runtime
       - run: gleam format --check src test examples/site/src examples/kanban/src examples/roster/src examples/coop/src
@@ -48,6 +57,29 @@ jobs:
       - name: All tests (compiler, server, services, command line, the example apps, the code in the guides)
         run: gleam test
       # The same tests again, with the line coverage of src/ (test/lyn_cover.erl): under the floor, the job fails
-      - name: Line coverage of src/ (at least 86%)
-        if: matrix.otp == '29'
-        run: erl -noshell -pa build/dev/erlang/*/ebin -eval 'lyn_cover:main(["86"])'
+      - name: Line coverage of src/ (at least 92%)
+        if: matrix.otp == '29' && matrix.on == 'ubuntu-24.04'
+        run: erl -noshell -pa build/dev/erlang/*/ebin -eval 'lyn_cover:main(["92"])'
+
+  # What macOS does in its own way: the sandbox of Studio's demos, file locks, and programs of their own for tasks
+  macos:
+    name: macOS
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - name: Install Erlang and Gleam
+        run: HOMEBREW_NO_AUTO_UPDATE=1 brew install erlang gleam
+      - name: The C programs compile without a warning
+        run: |
+          cc -O2 -Wall -Wextra -Werror -o /dev/null priv/sqlite/lyn_sqlite_port.c -lsqlite3
+          cc -O2 -Wall -Wextra -Werror -o /dev/null priv/native/lyn_helper.c
+      - run: gleam build --warnings-as-errors
+      - name: Demos, tasks, the database and Studio
+        run: |
+          erl -noshell -pa build/dev/erlang/*/ebin -eval '
+            Modules = [sandbox_test, lyn_demo_limits_test, activity_test, contract_test, db_test, ui_kit_test, server_test],
+            halt(case eunit:test(Modules, [no_tty, {report, {gleeunit_progress, [{colored, false}]}}, {scale_timeouts, 10}]) of ok -> 0; _ -> 1 end).'

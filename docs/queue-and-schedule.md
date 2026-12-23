@@ -112,3 +112,6 @@ lyngl schedule:list
 
 Minute, hour, day, month, weekday: `*/15 * * * *`, `0 9-17 * * mon`, `@daily`, `@hourly`. The clock is the server's. A time that can't be
 read stops the app at the start.
+
+While developing, [Studio's Activity tab](studio.md#activity-what-the-app-does-when-nobody-looks) shows when each runs next and how it went, and
+runs one when you ask.
