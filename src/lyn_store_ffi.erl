@@ -3,13 +3,21 @@
 %%
 %% Sessions are found by a hash of their id, so a copy of the file doesn't sign anybody
 %% in. With open/1 they also live in a file and outlast a restart.
+%%
+%% The file has a row that says how many revoked tokens are in it. When some are missing, or the file can't be read, nobody
+%% knows which tokens were revoked: all that were made before are refused then (refused_until/0).
 -module(lyn_store_ffi).
 -export([open/1, reset/0, session_new/1, session_get/1, session_put/3, session_forget/2,
-         session_rotate/2, session_end/1, remember/2, remembered/1, hit/3, hits_reset/0]).
+         session_rotate/2, session_end/1, remember/2, remembered/1, refused_until/0, hit/3, hits_reset/0]).
 
 -define(SERVER, lyn_store).
 -define(TAB, lyn_store_tab).
 -define(SWEEP_MS, 60000).
+-define(COUNT, {n, revoked}).
+-define(CUTOFF, {c, revoked}).
+-define(NO_END, 16#FFFFFFFFFF).
+%% As long as auth.jwt_revoke remembers one
+-define(REVOKED_S, 34560000).
 
 now_s() -> erlang:system_time(second).
 life() ->
@@ -54,6 +62,14 @@ remembered(Name) ->
     case ets:lookup(?TAB, {r, Name}) of
         [{_, _, Until}] -> Until > now_s();
         [] -> false
+    end.
+
+%% Tokens made in this second or before are refused, for nobody knows whether they were revoked. 0 when that is known.
+refused_until() ->
+    ensure(),
+    case ets:lookup(?TAB, ?CUTOFF) of
+        [{_, At, _}] -> At;
+        [] -> 0
     end.
 
 %% Counts a hit; returns the count and the seconds until the window ends.
@@ -141,10 +157,17 @@ do({rotate, Key, Fresh}, File) ->
     Merged = lists:foldl(fun({K, V}, D) -> lists:keystore(K, 1, D, {K, V}) end, Data, Fresh),
     store(File, {key(Id), Merged, now_s() + life()}),
     Id;
-do({remember, Key, Seconds}, File) -> store(File, {Key, [], now_s() + Seconds}), nil;
+do({remember, Key, Seconds}, File) ->
+    New = not ets:member(?TAB, Key),
+    store(File, {Key, [], now_s() + Seconds}),
+    New andalso count(File, 1),
+    %% (it counts from now on, also when the computer stops in the next moment)
+    File =:= none orelse dets:sync(File),
+    nil;
 do(reset, File) ->
     ets:delete_all_objects(?TAB),
     case File of none -> ok; _ -> dets:delete_all_objects(File) end,
+    count(File, 0),
     nil.
 
 %% A session that ended in the meantime stays ended.
@@ -158,8 +181,14 @@ store(File, Row) ->
     ets:insert(?TAB, Row),
     case File of none -> ok; _ -> _ = dets:insert(File, Row), ok end.
 drop(File, Key) ->
+    %% (before the row goes: too few rows would mean that some are lost)
+    element(1, Key) =:= r andalso ets:member(?TAB, Key) andalso count(File, -1),
     ets:delete(?TAB, Key),
     case {File, Key} of {none, _} -> ok; {_, {h, _, _}} -> ok; _ -> _ = dets:delete(File, Key), ok end.
+
+count(File, Add) ->
+    N = case ets:lookup(?TAB, ?COUNT) of [{_, Old, _}] -> Old; [] -> 0 end,
+    store(File, {?COUNT, N + Add, ?NO_END}).
 
 new_id() -> binary:encode_hex(crypto:strong_rand_bytes(24), lowercase).
 
@@ -173,15 +202,69 @@ open_file(Path) ->
         true -> ok;
         false -> _ = file:write_file(Path, <<>>), _ = file:change_mode(Path, 8#600), _ = file:delete(Path)
     end,
-    case dets:open_file(lyn_sessions, [{file, Path}, {auto_save, 2000}]) of
-        {ok, File} ->
-            _ = file:change_mode(Path, 8#600),
-            Now = now_s(),
-            dets:traverse(File, fun({_, _, U} = Row) ->
-                if U > Now -> ets:insert(?TAB, Row); true -> dets:delete(File, element(1, Row)) end,
-                continue
-            end),
-            {{ok, nil}, File};
-        {error, Why} ->
-            {{error, unicode:characters_to_binary(io_lib:format("~p", [Why]))}, none}
+    There = not lists:member(file:read_link_info(Path), [{error, enoent}, {error, enotdir}]),
+    case read_file(Path) of
+        {ok, File, Rows} -> {{ok, nil}, use_file(File, Path, Rows)};
+        {error, Why} when There -> without_file(Path, Why);
+        {error, Why} -> {{error, Why}, none}
     end.
+
+read_file(Path) ->
+    Options = [{file, Path}, {auto_save, 2000}],
+    {Opened, Repaired} = case dets:open_file(lyn_sessions, [{repair, false} | Options]) of
+        %% (the server was killed, or the file is damaged)
+        {error, {needs_repair, _}} -> {dets:open_file(lyn_sessions, Options), true};
+        Other -> {Other, false}
+    end,
+    case Opened of
+        {error, Why} -> {error, text(Why)};
+        {ok, File} ->
+            case dets:match_object(File, '_') of
+                {error, Why} -> _ = dets:close(File), {error, text(Why)};
+                Rows ->
+                    case is_whole(File, Rows, Repaired) of
+                        true -> {ok, File, Rows};
+                        false -> _ = dets:close(File), {error, <<"a part of it is missing">>}
+                    end
+            end
+    end.
+
+%% Whether every revoked token is still there. A file of an earlier version doesn't say how many it had.
+is_whole(File, Rows, Repaired) ->
+    case lists:keyfind(?COUNT, 1, Rows) of
+        {_, N, _} -> length([1 || {{r, _}, _, _} <- Rows]) >= N;
+        false -> not Repaired andalso dets:info(File, no_objects) =:= length(Rows)
+    end.
+
+use_file(File, Path, Rows) ->
+    _ = file:change_mode(Path, 8#600),
+    Now = now_s(),
+    {Good, Old} = lists:partition(fun({_, _, U}) -> U > Now end, lists:keydelete(?COUNT, 1, Rows)),
+    Known = [K || {{r, _} = K, _, _} <- Good],
+    store(File, {?COUNT, length(Known), ?NO_END}),
+    lists:foreach(fun(Row) -> ets:insert(?TAB, Row) end, Good),
+    lists:foreach(fun({K, _, _}) -> dets:delete(File, K) end, Old),
+    _ = dets:sync(File),
+    File.
+
+%% The file is there and says nothing. Everybody signs in again, and a token that was made before now may have been revoked,
+%% so it is refused, also after the next start. The file is kept for whoever wants to look at it.
+without_file(Path, Why) ->
+    Now = now_s(),
+    Aside = Path ++ ".damaged-" ++ integer_to_list(erlang:system_time(millisecond)),
+    {Answer, File} = case file:rename(Path, Aside) of
+        {error, No} -> {{error, text({No, Path})}, none};
+        ok ->
+            case read_file(Path) of
+                {ok, New, Rows} -> {{ok, nil}, use_file(New, Path, Rows)};
+                {error, Again} -> {{error, Again}, none}
+            end
+    end,
+    store(File, {?CUTOFF, Now, Now + ?REVOKED_S}),
+    File =:= none orelse dets:sync(File),
+    Kept = case File of none -> <<>>; _ -> [<<". It is now ">>, unicode:characters_to_binary(Aside)] end,
+    io:put_chars(standard_error, [<<"[lyn] ">>, unicode:characters_to_binary(Path), <<" says who is signed in and which tokens were revoked, and can't be read (">>, Why,
+        <<"): everybody has to sign in again, and tokens made before now are refused">>, Kept, <<"\n">>]),
+    {Answer, File}.
+
+text(Why) -> unicode:characters_to_binary(io_lib:format("~tp", [Why])).

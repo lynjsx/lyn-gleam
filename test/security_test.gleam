@@ -1,6 +1,7 @@
 //// Security Hardening Suite — All 31 Controls (H-01 .. H-31).
 
 import bench
+import gleam/int
 import gleam/list
 import gleam/result
 import gleam/string
@@ -412,6 +413,64 @@ pub fn h11_to_h16_auth_ratelimit_oauth_jwt_test() {
   auth.jwt_revoke(jti)
   should.be_error(auth.jwt_verify(tok, secret))
 }
+
+/// Where the file with the revoked tokens is damaged, nobody knows which they were: all that were made before are refused.
+pub fn h16_revoked_tokens_whose_file_cannot_be_read_test() {
+  let secret = "0123456789abcdef0123456789abcdef"
+  let dir = ffi.temporary_folder() <> "/lyn-gleam-revoked"
+  let path = dir <> "/sessions"
+  let fresh = fn() {
+    auth.session_reset()
+    ffi.rm_rf(dir)
+    let assert Ok(_) = ffi.mkdir_p(dir)
+    auth.session_file(path) |> should.be_ok
+  }
+  let issue = fn() {
+    let assert Ok(token) = auth.jwt_issue([#("sub", JStr("7"))], secret, 3600)
+    let assert Ok(claims) = auth.jwt_verify(token, secret)
+    #(token, json.get_str(claims, "jti", ""))
+  }
+  let good = fn(t: #(String, String)) {
+    result.is_ok(auth.jwt_verify(t.0, secret))
+  }
+  let asides = fn() {
+    list.count(result.unwrap(ffi.list_dir(dir), []), string.contains(
+      _,
+      "damaged-",
+    ))
+  }
+
+  // A restart knows them, also after the server was killed
+  use damage <- list.each([
+    "none", "killed", "empty", "text", "half", "missing", "unreadable",
+  ])
+  fresh()
+  let revoked = issue()
+  let other = issue()
+  list.repeat("other", 200)
+  |> list.index_map(fn(name, i) { auth.jwt_revoke(name <> int.to_string(i)) })
+  auth.jwt_revoke(revoked.1)
+  damage_sessions(path, damage)
+  auth.session_file(path) |> should.be_ok
+  #(damage, good(revoked), good(other), asides())
+  |> should.equal(case damage {
+    "none" | "killed" -> #(damage, False, True, 0)
+    _ -> #(damage, False, False, 1)
+  })
+  // Neither does the next start know which they were
+  damage_sessions(path, "none")
+  auth.session_file(path) |> should.be_ok
+  good(revoked) |> should.be_false
+  // (tokens carry whole seconds)
+  ffi.sleep_ms(1100)
+  good(issue()) |> should.be_true
+  auth.session_reset()
+  ffi.rm_rf(dir)
+}
+
+/// Lets go of the file as a server that ends, forgets what is in memory, and damages the file.
+@external(erlang, "lyn_test_ffi", "damage_sessions")
+fn damage_sessions(path: String, how: String) -> Nil
 
 // H-18: ServiceMesh HMAC + Ed25519 + Replay Cache + Hop Cap (8)
 pub fn h18_service_mesh_hmac_ed25519_replay_hop_test() {

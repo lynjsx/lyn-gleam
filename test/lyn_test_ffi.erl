@@ -1,6 +1,6 @@
 %% Helpers for tests that need more than one process or a raw socket.
 -module(lyn_test_ffi).
--export([hold_for/2, failing/1, leave_running/2, kill_me/0, clear_run_files/1, own_vm/0, ended_pid/0, helper_pid/0, make_old/1, folders_in_use_every/1, bytes/2, local/1, local_at/1, chmod/2, parse_local/1, outcome/2, command/4, stop_listening/1,
+-export([damage_sessions/2, hold_for/2, failing/1, leave_running/2, kill_me/0, clear_run_files/1, own_vm/0, ended_pid/0, helper_pid/0, make_old/1, folders_in_use_every/1, bytes/2, local/1, local_at/1, chmod/2, parse_local/1, outcome/2, command/4, stop_listening/1,
          sandbox_environment/1,
          after_all/2, run/3, raw/2, raw_to/3, own_address/0, raw_parts/3, in_parallel/2, crash_in_process/1, silent_connections/2, close_all/1, lsp_in_vm/1,
          fake_stdio/1, stdio_contents/1, log_of/1, asked_during/1]).
@@ -12,6 +12,34 @@ failing(<<"badarg">>) -> binary_to_integer(<<"s3cret-argument">>);
 failing(<<"noproc">>) -> gen_server:call(nobody_has_this_name, {password, <<"s3cret-argument">>});
 failing(<<"exit">>) -> exit({{shutdown, 1}, {some, call, [<<"s3cret-argument">>]}});
 failing(<<"throw">>) -> throw({failed, [{m, f, [<<"s3cret-argument">>], []}]}).
+
+%% Ends the process that has the sessions' file, so nothing is in memory, and damages the file
+damage_sessions(Path, How) ->
+    {ok, Open} = file:read_file(Path),
+    case whereis(lyn_store) of
+        undefined -> ok;
+        Pid -> Mon = erlang:monitor(process, Pid), exit(Pid, kill), receive {'DOWN', Mon, _, _, _} -> ok end
+    end,
+    %% (the table closes itself a moment later)
+    closed(100),
+    {ok, Bytes} = file:read_file(Path),
+    case How of
+        <<"none">> -> ok;
+        %% as it was when the server was killed
+        <<"killed">> -> ok = file:write_file(Path, Open);
+        <<"empty">> -> ok = file:write_file(Path, <<>>);
+        <<"text">> -> ok = file:write_file(Path, <<"hello">>);
+        <<"half">> -> ok = file:write_file(Path, binary:part(Bytes, 0, byte_size(Bytes) div 2));
+        <<"missing">> ->
+            {ok, T} = dets:open_file(damaged_sessions, [{file, binary_to_list(Path)}]),
+            [{Key, _, _} | _] = dets:match_object(T, {{r, '_'}, '_', '_'}),
+            ok = dets:delete(T, Key), ok = dets:close(T);
+        <<"unreadable">> -> ok = file:change_mode(Path, 0)
+    end,
+    nil.
+
+closed(0) -> error(still_open);
+closed(N) -> case dets:info(lyn_sessions) of undefined -> ok; _ -> timer:sleep(10), closed(N - 1) end.
 
 %% A program that goes on when this one has ended
 leave_running(Program, Args) ->

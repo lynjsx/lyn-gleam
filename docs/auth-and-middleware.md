@@ -331,7 +331,11 @@ pub fn read(token: String) -> Result(JVal, String) {
 ```
 
 `env.key_for` makes a key for one purpose from `APP_KEY`. `auth.jwt_issue_for("reset", …)` and `jwt_verify_for("reset", …)` make tokens that
-are good for that purpose only. `auth.jwt_revoke(token)` ends one early.
+are good for that purpose only. `auth.jwt_revoke(jti)` ends one early, by the `jti` of its claims.
+
+Revoked tokens are kept with the sign-ins, in `LYN_SESSION_FILE`. When that file is damaged or can't be read, nobody knows which tokens were
+revoked: the server says so when it starts, renames the file to `sessions.damaged-…`, and refuses every token that was made before. People sign
+in again.
 
 ## OAuth
 

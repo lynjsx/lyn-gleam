@@ -64,11 +64,16 @@ fn store_remember(name: String, seconds: Int) -> Nil
 @external(erlang, "lyn_store_ffi", "remembered")
 fn store_remembered(name: String) -> Bool
 
+@external(erlang, "lyn_store_ffi", "refused_until")
+fn store_refused_until() -> Int
+
 @external(erlang, "lyn_store_ffi", "reset")
 fn store_reset() -> Nil
 
 /// Keeps sessions and revoked tokens in a file (readable by its owner only), so that a
 /// restart doesn't sign everybody out. `lyngl serve` does this by itself.
+/// A file that is there and can't be read is moved aside, and a token that was made
+/// before is refused: nobody knows any more whether it was revoked.
 @external(erlang, "lyn_store_ffi", "open")
 pub fn session_file(path: String) -> Result(Nil, String)
 
@@ -652,12 +657,21 @@ pub fn jwt_verify_for(
     json.get_str(claims, "use", "access") == use_for
   {
     False, _, _ -> "Unsupported JWT algorithm (H-16)"
-    _, JInt(exp), True ->
-      case ffi.now_sec() >= exp, jti != "" && is_jwt_revoked(jti) {
+    _, JInt(exp), True -> {
+      let until = store_refused_until()
+      let revoked =
+        jti != ""
+        && {
+          is_jwt_revoked(jti)
+          || until > 0
+          && json.get_int(claims, "iat", 0) <= until
+        }
+      case ffi.now_sec() >= exp, revoked {
         True, _ -> "JWT expired (H-16)"
         _, True -> "JWT revoked (H-16)"
         False, False -> ""
       }
+    }
     _, JInt(_), False -> "JWT made for something else (H-16)"
     _, _, _ -> "JWT without an end date (H-16)"
   }
