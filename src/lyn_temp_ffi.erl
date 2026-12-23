@@ -40,9 +40,13 @@ base() -> filename:absname(case os:getenv("TMPDIR") of T when is_list(T), T =/= 
 server() ->
     case persistent_term:get(?MODULE, undefined) of
         undefined ->
-            %% (of two that ask at once, one gives the mark)
-            _ = try persistent_term:put_new(?MODULE, hex(4)) catch error:badarg -> ok end,
-            persistent_term:get(?MODULE);
+            %% Of two that ask at once, one gives the mark. (persistent_term:put_new/2 isn't in OTP 27)
+            global:trans({?MODULE, self()}, fun() ->
+                case persistent_term:get(?MODULE, undefined) of
+                    undefined -> New = hex(4), persistent_term:put(?MODULE, New), New;
+                    Given -> Given
+                end
+            end, [node()]);
         Mark -> Mark
     end.
 
