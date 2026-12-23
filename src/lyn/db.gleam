@@ -61,6 +61,9 @@ fn sqlite_run(
   params: List(JVal),
 ) -> Result(#(List(JVal), Int, Int), String)
 
+@external(erlang, "lyn_sqlite_ffi", "typed")
+fn sqlite_typed(sql: String) -> Result(#(Int, Bool), String)
+
 /// Runs a text of several statements, without parameters: for migrations.
 @external(erlang, "lyn_sqlite_ffi", "script")
 fn sqlite_script(sql: String) -> Result(#(List(JVal), Int, Int), String)
@@ -328,6 +331,24 @@ pub fn execute(sql: String, params: List(JVal)) -> Result(#(Int, Int), String) {
     Ok(#(_, changes, last_id)) -> Ok(#(changes, last_id))
     Error(e) -> Error(e)
   }
+}
+
+/// Runs a statement that somebody typed: how many rows it changed, and whether it left a
+/// transaction open, which is rolled back then.
+@internal
+pub fn execute_typed(sql: String) -> Result(#(Int, Bool), String) {
+  let start = ffi.now_us()
+  let res = {
+    use _ <- result.try(opened())
+    sqlite_typed(sql)
+  }
+  record_query(
+    sql,
+    [],
+    ffi.now_us() - start,
+    result.map(res, fn(r) { #([], r.0, 0) }),
+  )
+  res
 }
 
 pub fn insert_get_id(sql: String, params: List(JVal)) -> Result(Int, String) {

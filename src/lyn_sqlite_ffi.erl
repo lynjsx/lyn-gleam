@@ -5,7 +5,7 @@
 %% (pin/0 … unpin/0). If the borrower dies, its connection is closed, which undoes
 %% an open transaction.
 -module(lyn_sqlite_ffi).
--export([open/1, open_once/1, close/0, is_open/0, run/2, read/3, script/1, pin/0, unpin/0, build_driver/0]).
+-export([open/1, open_once/1, close/0, is_open/0, run/2, read/3, script/1, typed/1, pin/0, unpin/0, build_driver/0]).
 
 -include_lib("kernel/include/file.hrl").
 
@@ -86,6 +86,20 @@ read(Sql, Keep, Ms) ->
 %% Several statements, without parameters
 script(Sql) ->
     with_connection(fun(Conn) -> ask(Conn, [<<2, (byte_size(Sql)):32>>, Sql]) end).
+
+%% SQL that somebody typed: {ok, {Changes, LeftOpen}}. A transaction that it leaves open is rolled back before anybody else
+%% gets the connection: what the app writes next would be part of it, and never be stored.
+typed(Sql) ->
+    Mine = erlang:get(?PINNED) =:= undefined,
+    with_connection(fun(Conn) ->
+        Answer = ask(Conn, query_frame(Sql, 0, [])),
+        %% (it fails when none is open)
+        Open = Mine andalso element(1, ask(Conn, query_frame(<<"ROLLBACK">>, 0, []))) =:= ok,
+        case Answer of
+            {ok, {_, Changes, _}} -> {ok, {Changes, Open}};
+            {error, _} -> Answer
+        end
+    end).
 
 with_connection(Fun) ->
     case erlang:get(?PINNED) of

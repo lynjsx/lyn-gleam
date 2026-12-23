@@ -578,6 +578,49 @@ pub fn the_sql_runner_test() {
   )
 }
 
+/// What the app writes after it is there for everybody, and not part of a transaction that nobody ends.
+pub fn a_write_in_the_sql_runner_leaves_no_transaction_open_test() {
+  let path = ffi.temporary_folder() <> "/lyn-gleam-typed.sqlite"
+  let forget = fn() {
+    list.each(["", "-wal", "-shm"], fn(end) { ffi.rm_rf(path <> end) })
+  }
+  forget()
+  use b <- with([], fn(_) {
+    db.connect("sqlite:" <> path) |> should.be_ok
+    sql("CREATE TABLE typed (id INTEGER PRIMARY KEY)")
+    sql("INSERT INTO typed VALUES (1)")
+  })
+  [
+    #("BEGIN", 422, "it was rolled back"),
+    #("BEGIN IMMEDIATE", 422, "it was rolled back"),
+    #("SAVEPOINT s", 422, "it was rolled back"),
+    #("INSERT INTO typed VALUES (1)", 500, "UNIQUE"),
+    #("COMMIT", 500, "no transaction"),
+  ]
+  |> list.index_map(fn(c, i) {
+    let id = 100 + i
+    refused(
+      post(b, "db/query", [
+        #("sql", JStr(c.0)),
+        #("allowWrite", JBool(True)),
+      ]),
+      c.1,
+      c.2,
+    )
+    sql("INSERT INTO typed VALUES (" <> int.to_string(id) <> ")")
+    // (a new connection sees what is stored)
+    db.connect("sqlite:" <> path) |> should.be_ok
+    #(c.0, db.scalar_int("SELECT MAX(id) FROM typed", [], 0))
+    |> should.equal(#(c.0, id))
+  })
+  // The transaction that the app has open is the app's to end
+  let assert Ok(_) =
+    db.transaction(fn() { db.execute_typed("INSERT INTO typed VALUES (2)") })
+  db.scalar_int("SELECT COUNT(*) FROM typed", [], 0) |> should.equal(7)
+  db.disconnect()
+  forget()
+}
+
 // --- Migrations ---
 
 const up_down = "CREATE TABLE one (id INTEGER);\n-- down\nDROP TABLE one;\n"

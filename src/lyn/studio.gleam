@@ -949,8 +949,15 @@ fn run_query(c: Context) -> Result(Response, Refused) {
           <> ". To run it anyway, enable \"Allow write queries\"",
       ))
     Error(_), True -> {
-      use #(changed, _) <- result.try(
-        db.execute(sql, []) |> result.map_error(failed),
+      use #(changed, left_open) <- result.try(
+        db.execute_typed(sql) |> result.map_error(failed),
+      )
+      use <- bool.guard(
+        left_open,
+        Error(Refused(
+          422,
+          "Nothing was kept: this began a transaction and didn't end it, so it was rolled back",
+        )),
       )
       ok(
         JObj([
