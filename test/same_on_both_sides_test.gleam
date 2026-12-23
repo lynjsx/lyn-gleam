@@ -41,7 +41,9 @@ const expressions = [
   "xs.concat([4]).join()", "[1, [2, 3]].join()", "xs",
   "[\"a\", null, true, \"b\"]", "Object.keys(o).join()",
   "Object.values({ p: 1, q: 2 }).join()", "{ ...o, a: 2 }.a",
-  "JSON.stringify(o)", "Object.entries({ p: 1 }).length",
+  "JSON.stringify(o)", "JSON.stringify(o.nothing)",
+  "JSON.stringify([o.nothing])", "JSON.stringify({ a: o.nothing })",
+  "Object.entries({ p: 1 }).length",
   // Gleam's own
   "case n { 1 | 2 -> \"few\" 3 -> \"three\" _ -> \"many\" }",
   "case s { x if n > 5 -> x _ -> \"else\" }",
