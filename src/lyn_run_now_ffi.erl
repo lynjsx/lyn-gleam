@@ -71,11 +71,14 @@ start(Root, Name, File) ->
                 {ok, #{<<"status">> := <<"ran">>, <<"ms">> := Ms}} -> result(ran, Ms, null);
                 {ok, #{<<"status">> := <<"failed">>, <<"ms">> := Ms, <<"error">> := Error}} -> result(failed, Ms, Error);
                 {ok, #{<<"status">> := <<"skipped">>}} -> result(skipped, null, ?RUNNING);
-                {ok, #{<<"task">> := _}} -> result(failed, null, iolist_to_binary(["The task ended its process (exit code ", integer_to_binary(Code), ")"]));
-                _ -> result(failed, null, <<"The task failed">>)
+                {ok, #{<<"task">> := _}} -> ended(Code);
+                _ -> ended(Code)
             end;
-        _ -> result(failed, null, <<"The task failed">>)
+        %% (a task that cleared the folder for temporary files took the note along)
+        _ -> ended(Code)
     end.
+
+ended(Code) -> result(failed, null, iolist_to_binary(["The task ended its process (exit code ", integer_to_binary(Code), ")"])).
 
 %% Where the app runs, as this server found out: `lyngl dev` doesn't write it to .env
 app_env() -> case 'lyn@env':get(<<"APP_ENV">>, <<>>) of <<>> -> false; Name -> unicode:characters_to_list(Name) end.

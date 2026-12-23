@@ -247,7 +247,7 @@ const cases = [
   #(
     "SELECT COUNT(*) FROM (SELECT * FROM t WHERE a = ? AND secret = ?) AS s JOIN unnest(?) AS token ON b = ?",
     4,
-    "a secret token b",
+    "a secret ?+token b",
   ),
   #(
     "WITH secrets AS (INSERT INTO t (a, secret) VALUES (?, ?) RETURNING id), d AS (UPDATE t SET a = ?, secret = ? WHERE b = ?) SELECT 1",
@@ -259,7 +259,6 @@ const cases = [
     2,
     "? c",
   ),
-  #(")) ] END , ? (", 1, ""),
   #(
     "SELECT * FROM t WHERE (SELECT * FROM u) = ? AND (SELECT u.* FROM u) = ?",
     2,
@@ -273,6 +272,60 @@ const cases = [
     "a+secret b+secret a+c",
   ),
   #("SELECT ?", 1, ""),
+  // the key of a secret in JSON, and a function that says what it takes
+  #(
+    "SELECT * FROM t WHERE data->>'secret' = ? AND data->>'a' = ? AND b = 'secret'",
+    2,
+    "data+secret data",
+  ),
+  #(
+    "UPDATE t SET data = json_set(data, '$.secret', ?), b = ? WHERE kind = 'secret' AND c = ?",
+    3,
+    "$.secret+data b c",
+  ),
+  #("SELECT set_secret(?, ?), LOWER(?)", 3, "set_secret set_secret "),
+  #(
+    "SELECT 'secretsecretsecretsecretsecretsecretsecretsecretsecretsecretsecretsecretsecretsecretsecretsecretsecretsecretsecretsecretsecretsecretsecretsecretsecretsecretsecretsecretsecretsecretsecretsecretsecretsecret' || ?",
+    1,
+    "",
+  ),
+  // another name for a column
+  #(
+    "WITH u AS (SELECT LOWER(secret) AS s, b AS c FROM t AS b) SELECT * FROM u WHERE s = ? AND C = ?",
+    2,
+    "s+secret C+b",
+  ),
+  #(
+    "SELECT x AS y, CAST(b AS y) FROM (SELECT secret AS X FROM t) AS u WHERE y = ? AND b = ?",
+    2,
+    "secret+x+y b",
+  ),
+  // a query of all columns: which one it gives isn't said
+  #("SELECT 1 FROM t WHERE (SELECT * FROM u) = ? AND a = ?", 2, "? a"),
+  #(
+    "SELECT 1 FROM t WHERE ? IN (SELECT u.* FROM u) AND ? = (SELECT COUNT(*) FROM u)",
+    2,
+    "? ",
+  ),
+  #(
+    "SELECT 1 FROM t WHERE ? IN (SELECT a, * FROM u) OR ? IN (SELECT DISTINCT * FROM u) OR ? IN (TABLE u) OR 2 * ? = b",
+    4,
+    "?+a ? ?+TABLE+u b",
+  ),
+  // SQLite's numbers
+  #(
+    "INSERT INTO t (a, secret, b, c) VALUES (?3, ?1, ?, ?1)",
+    4,
+    "c+secret ? a b",
+  ),
+  #("SELECT 1 WHERE a = ?3", 3, "? ? a"),
+  // what a function makes rows of
+  #(
+    "UPDATE t SET secret = u.s FROM unnest(?, ?) AS u (id, s) WHERE t.id = u.id AND b = ?",
+    3,
+    "?+id+s ?+id+s b",
+  ),
+  #("SELECT * FROM login(?, LOWER(?)) WHERE a = ?", 3, "? ? a"),
 ]
 
 fn read(sql: String, given: Int) -> String {
@@ -300,6 +353,22 @@ pub fn what_can_not_be_read_test() {
   read("INSERT INTO t (a) ? SELECT ?", 2) |> should.equal("-")
   read("SELECT ?1234567890", 1) |> should.equal("-")
   read("SELECT ?999999", 999_999) |> should.equal("-")
+  // words and brackets where they can't be: the statement is wrong, or was misread
+  [
+    #("SELECT CASE a ? THEN 1 SELECT ? ; ELSE 3 END", 2),
+    #("CASE 0 ? ELSE UPDATE THEN USING (THEN", 1),
+    #("SELECT CASE a WHEN 1 THEN ? SELECT ? END", 2),
+    #("SELECT CASE a WHEN ? THEN 1 FROM t", 1),
+    #("CASE [ ? ] THEN INSERT INSERT t (a) THEN", 1),
+    #("SELECT 1 WHERE a = ?) OR b = ?", 2),
+    #("SELECT 1 WHERE a = (? ; b = ?", 2),
+    #("INSERT INTO t (a, b) VALUES (?, ?", 2),
+    #("INSERT INTO t (a, b) VALUES (? ; ?)", 2),
+    #("SELECT (CASE WHEN a = ?) FROM t", 1),
+    #(")) ] END , ? (", 1),
+    #("UPDATE t SET `b = 1, a = ?", 1),
+  ]
+  |> list.each(fn(c) { #(c.0, read(c.0, c.1)) |> should.equal(#(c.0, "-")) })
   read(string.repeat("(", 600) <> "?", 1) |> should.equal("-")
   read("SELECT ? -- " <> string.repeat("x", 200_000), 1) |> should.equal("-")
   redact.bindings("INSERT INTO t (a) VALUES (?", [JStr("x"), JInt(7)], [])
@@ -333,6 +402,9 @@ pub fn any_statement_is_read_in_under_a_second_test() {
     fill("", "VALUES (?),"),
     fill("", "(VALUES (?)) AS s (a) "),
     fill("", "CASE a WHEN ? END "),
+    fill("SELECT * FROM t WHERE ", "x AS x1, ? "),
+    fill("SELECT ", "a AS b, b AS a, ") <> "1 WHERE a = ?",
+    fill("SELECT ", "f(token) AS t, ") <> "1 WHERE t = ?",
     fill("INSERT INTO t (a, b) SELECT 1, 2 ", "UNION SELECT ?, ? "),
     fill(string.repeat("a = (", 490), "?,"),
     fill("'", "''"),

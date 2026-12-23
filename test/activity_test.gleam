@@ -581,6 +581,10 @@ pub fn run_now_test() {
   killed.0 |> should.equal("failed")
   bench.contains(killed.1, "killed")
 
+  // (what it had to say was in one)
+  now(b, "clears the temporary files")
+  |> should.equal(#("failed", "The task ended its process (exit code 0)"))
+
   // Nobody is signed in there
   auth.set_user(JObj([#("id", JInt(1))]))
   now(b, "who") |> should.equal(#("ran", ""))
@@ -641,6 +645,16 @@ fn wait_until(done: fn() -> Bool) -> Nil {
 @external(erlang, "lyn_run_now_ffi", "run")
 fn run_for(root: String, task: String, wait_ms: Int) -> #(String, a, String)
 
+fn run_when_free(root: String, task: String) -> #(String, a, String) {
+  case run_for(root, task, 20_000) {
+    #("skipped", _, _) -> {
+      ffi.sleep_ms(20)
+      run_when_free(root, task)
+    }
+    ran -> ran
+  }
+}
+
 /// An app that needs longer to start than anybody waits: its task runs, once.
 pub fn an_app_that_starts_slowly_test() {
   use b <- with_tasks([])
@@ -653,7 +667,8 @@ pub fn an_app_that_starts_slowly_test() {
   ffi.delete_file(b.dir <> "/slow-start") |> should.be_ok
 
   ffi.write_file_utf8(b.dir <> "/no-tasks", "") |> should.be_ok
-  let #(status, _, why) = run_for(b.dir, "works", 20_000)
+  // (the program of the one before is gone a moment after its task)
+  let #(status, _, why) = run_when_free(b.dir, "works")
   status |> should.equal("failed")
   bench.contains(why, "register it in the module")
   ffi.write_file_utf8(b.dir <> "/no-start", "") |> should.be_ok
@@ -958,6 +973,19 @@ pub fn reads_make_no_tables_test() {
   })
   bench.admin(b, "rbac/inspect?userId=1", JNull)
   schema() |> should.equal(before)
+}
+
+/// Components can be added while the database can't be read: its tables are only suggestions.
+pub fn the_ui_kit_without_a_database_test() {
+  use b <- with([], fn(b) {
+    ffi.write_file_utf8(b.dir <> "/no.db", string.repeat("no database ", 100))
+    |> should.be_ok
+    db.set_default("sqlite:" <> b.dir <> "/no.db")
+  })
+  bench.studio(b, "db/tables", JNull).0 |> should.equal(500)
+  let kit = read(b, "ui/catalog")
+  json.get_arr(kit, "tables") |> should.equal([])
+  { json.get_arr(kit, "catalog") != [] } |> should.be_true
 }
 
 /// The settings of the project say where the cache is.

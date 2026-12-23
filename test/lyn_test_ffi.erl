@@ -1,6 +1,6 @@
 %% Helpers for tests that need more than one process or a raw socket.
 -module(lyn_test_ffi).
--export([failing/1, leave_running/2, kill_me/0, own_vm/0, bytes/2, local/1, chmod/2, parse_local/1, outcome/2, command/4, stop_listening/1,
+-export([failing/1, leave_running/2, kill_me/0, clear_run_files/1, own_vm/0, bytes/2, local/1, chmod/2, parse_local/1, outcome/2, command/4, stop_listening/1,
          sandbox_environment/1,
          after_all/2, run/3, raw/2, raw_to/3, own_address/0, raw_parts/3, in_parallel/2, crash_in_process/1, silent_connections/2, close_all/1, lsp_in_vm/1,
          fake_stdio/1, stdio_contents/1]).
@@ -19,6 +19,12 @@ leave_running(Program, Args) ->
     nil.
 
 kill_me() -> exit(self(), kill), receive never -> nil end.
+
+%% As a task that clears the folder for temporary files, but only what is of the app in this folder
+clear_run_files(Of) ->
+    [file:del_dir_r(filename:dirname(F)) || F <- filelib:wildcard(filename:join(os:getenv("TMPDIR", "/tmp"), "lyn-run-now-*/run.json")),
+                                            {ok, Json} <- [file:read_file(F)], binary:match(Json, filename:basename(Of)) =/= nomatch],
+    nil.
 
 own_vm() -> list_to_binary(os:getpid()).
 

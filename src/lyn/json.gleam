@@ -438,6 +438,7 @@ fn parse_string(
           }
         Error(e) -> Error(e)
       }
+    [92, ..] -> Error("Invalid escape in JSON string")
     [c, ..] if c < 32 -> Error("Unescaped control character in JSON string")
     [c, ..rest] -> parse_string(rest, [ffi.codepoint_to_utf8(c), ..acc])
   }

@@ -3,7 +3,6 @@
 //// of it, nothing of it is left.
 
 import bench.{type Bench}
-import gleam/int
 import gleam/list
 import gleam/result
 import gleam/string
@@ -14,7 +13,6 @@ import lyn/http
 import lyn/json.{JStr}
 import lyn/runtime
 import lyn/sandbox.{Limits}
-import lyn/server
 import lyn/ssr
 import lyn/testing
 import lyn/ui_kit

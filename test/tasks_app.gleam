@@ -19,6 +19,9 @@ fn leave_running(program: String, args: List(String)) -> Nil
 @external(erlang, "lyn_test_ffi", "kill_me")
 fn kill_me() -> Nil
 
+@external(erlang, "lyn_test_ffi", "clear_run_files")
+fn clear_run_files(of: String) -> Nil
+
 pub fn boot(_app_id: String, dir: String) -> Nil {
   let note = fn(name, text) {
     let _ = ffi.append_file_utf8(dir <> "/" <> name, text <> "\n")
@@ -48,6 +51,7 @@ pub fn boot(_app_id: String, dir: String) -> Nil {
     ffi.halt_code(3)
   })
   task("is killed", kill_me)
+  task("clears the temporary files", fn() { clear_run_files(dir) })
   task("who", fn() { note("who.txt", json.encode(auth.user())) })
   task("waits", fn() {
     note("waits.txt", "began")

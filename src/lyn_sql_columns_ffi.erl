@@ -14,6 +14,8 @@
 -define(DEEPEST, 500).
 %% An expression with more columns than this has `?` for the rest
 -define(MOST, 50).
+%% A longer text isn't looked at for the name of a secret
+-define(LONGEST_NAME, 200).
 
 %% An open bracket, the statement itself first. `is`: what opened it. `in`: the expression it is a part of. `source`: the
 %% word before it when it is one of a query's tables. `query`: whether it is a query, whose commas end an expression.
@@ -28,8 +30,9 @@
     names = #{}, places = [], at, between = false, gives, tables, fresh
 }).
 %% `exprs`: number => {names, in, bracket, sees}; `alike`: those that are the same (a statement may have 32,766
-%% placeholders); `later`: the columns that are told after the rows, `(VALUES (?, ?)) AS source (id, token)`
--record(s, {tokens, count, open = [], exprs = #{}, next = 0, alike = #{}, brackets = 0, later = #{}, found = []}).
+%% placeholders); `later`: the columns that are told after the rows, `(VALUES (?, ?)) AS source (id, token)`;
+%% `aliases`: NAME => the columns that it stands for (`SELECT token AS t`)
+-record(s, {tokens, count, open = [], exprs = #{}, next = 0, alike = #{}, brackets = 0, later = #{}, aliases = #{}, found = []}).
 
 %% #{number of a placeholder => its columns, and its own name if it has one}. `Given` is how many values there are: a
 %% statement with another number of placeholders was misread, or is wrong, and nothing is said about any of them (`nil`).
@@ -40,7 +43,9 @@ columns(Sql, Given) ->
         Highest =:= Given orelse throw(?MODULE),
         T = list_to_tuple(Tokens),
         S = walk(1, push(statement, undefined, #s{tokens = T, count = tuple_size(T)})),
-        Read = end_of_expression(close(S)),
+        %% (a bracket or a CASE without an end)
+        length(S#s.open) =:= 1 orelse throw(?MODULE),
+        Read = end_of_expression(S),
         %% (one between an INSERT's table and its values isn't read)
         length(Read#s.found) =:= length([1 || {param, _} <- Tokens]) orelse throw(?MODULE),
         {ok, result(Read, Highest, Names)}
@@ -50,16 +55,13 @@ columns(Sql, Given) ->
 walk(I, #s{count = N} = S) when I > N -> S;
 walk(I, S) -> {Last, S1} = token(I, S), walk(Last + 1, S1).
 
-close(#s{open = [_]} = S) -> S;
-close(S) -> close(pop(S)).
-
 %% ---------------------------------------------------------------------------------------------
-%% Words: {word, <<"UPPER">>, <<"as written">>}, {quoted, Name}, text, {param, Number}, and signs as they are
+%% Words: {word, <<"UPPER">>, <<"as written">>}, {quoted, Name}, {text, Said}, {param, Number}, and signs as they are
 
 tokens(<<C, R/binary>>, Acc, H, Ns) when C =< $\s -> tokens(R, Acc, H, Ns);
 tokens(<<"--", R/binary>>, Acc, H, Ns) -> tokens(after_the(R, <<"\n">>), Acc, H, Ns);
 tokens(<<"/*", R/binary>>, Acc, H, Ns) -> tokens(after_the(R, <<"*/">>), Acc, H, Ns);
-tokens(<<$', R/binary>>, Acc, H, Ns) -> {_, Rest} = quoted(R, $', 0), tokens(Rest, [text | Acc], H, Ns);
+tokens(<<$', R/binary>>, Acc, H, Ns) -> {Said, Rest} = quoted(R, $', 0), tokens(Rest, [{text, Said} | Acc], H, Ns);
 tokens(<<Q, R/binary>>, Acc, H, Ns) when Q =:= $"; Q =:= $` ->
     {Said, Rest} = quoted(R, Q, 0),
     tokens(Rest, [{quoted, binary:replace(Said, <<Q, Q>>, <<Q>>, [global])} | Acc], H, Ns);
@@ -178,8 +180,13 @@ token(I, #s{tokens = T, open = [Top | Up]} = S) ->
         {param, N} -> {I, S#s{open = [Top#b{places = [N | Top#b.places]} | Up]}};
         {word, W, _} -> word(I, W, S);
         {quoted, _} -> {I, name(I, S)};
+        %% The key of a secret in JSON: data->>'token' = ?, json_set(data, '$.token', ?)
+        {text, Said} when byte_size(Said) =< ?LONGEST_NAME -> {I, sensitive(Said, S)};
         <<"(">> -> {I, push(paren, undefined, S)};
         <<"[">> -> {I, push(bracket, undefined, S)};
+        %% (a bracket that ends without a beginning, a statement that ends in one: it is wrong, or was misread)
+        <<")">> when Up =:= [] -> throw(?MODULE);
+        <<";">> when Up =/= [] -> throw(?MODULE);
         <<")">> -> {I, pop(S)};
         <<"]">> when Top#b.is =:= bracket -> {I, pop(S)};
         <<",">> when Top#b.'query' -> #s{open = [B | Bs]} = S1 = end_of_expression(S), {I, S1#s{open = [B#b{item = B#b.item + 1} | Bs]}};
@@ -197,12 +204,35 @@ token(I, #s{tokens = T, open = [Top | Up]} = S) ->
 
 %% (a name before a bracket is a function's, one before a dot a table's, one after :: a type's)
 name(I, #s{tokens = T, open = [Top | Up]} = S) ->
-    case is(I + 1, <<"(">>, S) orelse is(I + 1, <<".">>, S) orelse is(I - 1, <<"::">>, S) of
-        true -> S;
+    Name = case element(I, T) of {quoted, N} -> N; {word, _, N} -> N end,
+    case is(I + 1, <<"(">>, S) of
+        %% (set_password(?, ?))
+        true -> sensitive(Name, S);
         false ->
-            Name = case element(I, T) of {quoted, N} -> N; {word, _, N} -> N end,
-            S#s{open = [Top#b{names = add(Top#b.names, Name, 0), fresh = false} | Up]}
+            case is(I + 1, <<".">>, S) orelse is(I - 1, <<"::">>, S) of
+                true -> S;
+                false -> (alias(I, Name, Top, S))#s{open = [Top#b{names = add(Top#b.names, Name, 0), fresh = false} | Up]}
+            end
     end.
+
+alias(I, Name, #b{'query' = true, tables = undefined, names = Names}, #s{aliases = Aliases} = S) when map_size(Names) > 0 ->
+    case is(I - 1, <<"AS">>, S) of
+        true ->
+            Key = upper(Name),
+            For = maps:fold(fun(N, _, Acc) -> add(Acc, N, 0) end, maps:get(Key, Aliases, #{}), Names),
+            S#s{aliases = Aliases#{Key => For}};
+        false -> S
+    end;
+alias(_, _, _, S) -> S.
+
+%% A text or a function's name, when it is one of a secret
+sensitive(Said, #s{open = [Top | Up]} = S) ->
+    case lyn@redact:is_sensitive(valid(Said)) of
+        true -> S#s{open = [Top#b{names = add(Top#b.names, Said, 0)} | Up]};
+        false -> S
+    end.
+
+valid(Said) -> case unicode:characters_to_binary(Said) of B when is_binary(B) -> B; _ -> <<>> end.
 
 word(I, W, #s{open = [Top | Up]} = S) ->
     Does = does(W),
@@ -216,6 +246,12 @@ word(I, W, #s{open = [Top | Up]} = S) ->
             {I, S1#s{open = [B#b{kept = Kept} | Bs]}};
         W =:= <<"END">>, Is =:= 'case' -> {I, pop(S)};
         W =:= <<"BETWEEN">> -> {I, S#s{open = [Top#b{between = true} | Up]}};
+        W =:= <<"TABLE">> ->
+            %% (TABLE t) = ?
+            case is(I - 1, <<"(">>, S) of
+                true -> {I, name(I, S#s{open = [Top#b{names = add(Top#b.names, ?UNKNOWN, 0)} | Up]})};
+                false -> {I, name(I, S)}
+            end;
         Does =:= column -> {I, name(I, S)};
         Does =:= nothing -> {I, S};
         W =:= <<"AND">>, Top#b.between -> {I, S#s{open = [Top#b{between = false} | Up]}};
@@ -236,6 +272,7 @@ word(I, W, #s{open = [Top | Up]} = S) ->
 %% What begins with one of a query's words
 clause(W, S0) ->
     #s{open = [Top | Up]} = S = end_of_expression(S0),
+    Top#b.is =:= 'case' andalso throw(?MODULE),
     Query = Top#b.'query' orelse lists:member(W, [<<"SELECT">>, <<"WITH">>, <<"UPDATE">>, <<"DELETE">>, <<"VALUES">>]),
     S#s{open = [Top#b{
         'query' = Query,
@@ -292,7 +329,6 @@ push(Is, List, #s{open = Open, brackets = N} = S0) ->
 undefined_unless_case('case') -> undefined;
 undefined_unless_case(_) -> none.
 
-pop(#s{open = [_]} = S) -> S;
 pop(S0) ->
     #s{open = [C0 | Up0]} = S1 = end_of_expression(S0),
     #s{open = [#b{given = Given, number = Number}, B | Bs]} = S = case C0#b.kept of
@@ -318,7 +354,9 @@ expression(#b{source = Source, 'query' = Query, list = List} = Top, S) ->
     %% A value of a query that is one of the tables of another: where that puts it isn't followed. MERGE's USING calls its
     %% values what the table does
     Value = Source =/= undefined andalso Query andalso (List =/= undefined orelse Top#b.gives),
-    Names0 = case Value andalso (Source =/= <<"USING">> orelse (map_size(Top#b.names) =:= 0 andalso List =:= undefined)) of
+    %% (FROM unnest(?, ?) AS new (id, token))
+    Table = Top#b.tables =/= undefined andalso Top#b.at =/= undefined,
+    Names0 = case Table orelse (Value andalso (Source =/= <<"USING">> orelse (map_size(Top#b.names) =:= 0 andalso List =:= undefined))) of
         true -> (Top#b.names)#{?UNKNOWN => 0};
         false -> Top#b.names
     end,
@@ -401,7 +439,7 @@ row(I0, Columns, Depth, S) ->
             end
     end.
 
-row_values(I, _, #s{count = N} = S) when I > N -> {I, S};
+row_values(I, _, #s{count = N}) when I > N -> throw(?MODULE);
 row_values(I, Depth, #s{open = Open} = S) ->
     case is(I, <<")">>, S) andalso length(Open) =:= Depth of
         true -> {I, S};
@@ -450,7 +488,7 @@ names(I, Item, Names, #s{tokens = T} = S) ->
 
 %% ---------------------------------------------------------------------------------------------
 
-result(#s{exprs = Exprs, later = Later, found = Found}, Highest, Named) ->
+result(#s{exprs = Exprs, later = Later, aliases = Aliases, found = Found}, Highest, Named) ->
     %% (what a bracket is in has a lower number, so it is known by now)
     {_, Columns, _} = lists:foldl(fun({At, {Names, In, Bracket0, Sees}}, {Around, Cols, Alike}) ->
         {Of, Alike1} = case In of
@@ -464,7 +502,7 @@ result(#s{exprs = Exprs, later = Later, found = Found}, Highest, Named) ->
                     _ -> New = around(maps:get(In, Around), Outer, Bracket, Sees), {New, Alike#{Key => New}}
                 end
         end,
-        {Around#{At => Of}, Cols#{At => told(maps:merge(Of, Names), Later)}, Alike1}
+        {Around#{At => Of}, Cols#{At => told(maps:merge(Of, Names), Later, Aliases)}, Alike1}
     end, {#{}, #{}, #{}}, lists:sort(maps:to_list(Exprs))),
     %% (a number may stand in thousands of places)
     All = lists:foldl(fun({N, At}, Acc) -> maps:update_with(N, fun(Before) -> maps:merge(Before, maps:get(At, Columns)) end, maps:get(At, Columns), Acc) end,
@@ -482,6 +520,14 @@ around(Around, Names, Bracket, Sees) ->
         end
     end, Around, Names).
 
-%% Those that came after the rows in their place
-told(Names, Later) ->
-    maps:from_list([{case Name of {later, K, Item} -> maps:get(Item, maps:get(K, Later), ?UNKNOWN); _ -> Name end, 0} || Name <- maps:keys(Names)]).
+%% Those that came after the rows in their place, and what the names stand for
+told(Names, Later, Aliases) ->
+    Said = maps:from_list([{case Name of {later, K, Item} -> maps:get(Item, maps:get(K, Later), ?UNKNOWN); _ -> Name end, 0} || Name <- maps:keys(Names)]),
+    stand_for(maps:keys(Said), Said, Aliases).
+
+stand_for(_, Said, Aliases) when map_size(Aliases) =:= 0 -> Said;
+stand_for([], Said, _) -> Said;
+stand_for([Name | Rest], Said, Aliases) ->
+    More = maps:keys(maps:without(maps:keys(Said), maps:get(upper(Name), Aliases, #{}))),
+    Now = lists:foldl(fun(N, Acc) -> add(Acc, N, 0) end, Said, More),
+    stand_for([N || N <- maps:keys(Now), not is_map_key(N, Said)] ++ Rest, Now, Aliases).

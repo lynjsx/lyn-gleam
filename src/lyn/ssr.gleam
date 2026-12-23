@@ -838,6 +838,15 @@ fn shown(v: Val) -> String {
   }
 }
 
+/// What `<textarea value={…}>` shows: as the browser's runtime writes a value.
+fn filled(v: Val) -> String {
+  case v {
+    VBool(True) -> "1"
+    VBool(False) -> ""
+    _ -> shown(v)
+  }
+}
+
 fn leading_number(v: Val, pattern: String) -> Val {
   case ffi.regex_find_all(text(v), pattern) {
     [[n, ..], ..] -> from_number(to_number(VStr(n)))
@@ -1386,7 +1395,7 @@ fn tagged(
         Ok(v) ->
           open(without_value())
           <> ">"
-          <> html.escape(case shown(v) {
+          <> html.escape(case filled(v) {
             // the browser drops a first line end, "\r" and "\r\n" too
             "\n" <> _ as s | "\r" <> _ as s -> "\n" <> s
             s -> s

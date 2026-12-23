@@ -11,6 +11,7 @@ import gleam/result
 import gleam/string
 import gleeunit/should
 import lyn/auth
+import lyn/batteries
 import lyn/crypto
 import lyn/ffi
 import lyn/json.{JNull}
@@ -215,7 +216,9 @@ pub fn the_gleam_code_in_studio_and_the_console_builds_test() {
     ffi.cwd()
     <> "/build/guides/samples_"
     <> string.slice(
-      ffi.sha256_hex(string.concat(list.map(files, fn(f) { f.1 }))),
+      ffi.sha256_hex(
+        batteries.version <> string.concat(list.map(files, fn(f) { f.1 })),
+      ),
       0,
       8,
     )

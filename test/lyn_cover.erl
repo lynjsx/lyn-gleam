@@ -16,8 +16,8 @@ main(Args) ->
         [] -> 0
     end,
     Ebin = "build/dev/erlang/lyn_gleam/ebin",
-    %% (src/lyn/ffi.gleam only declares functions of the .erl files: Gleam calls those directly, never its own copies)
-    Src = [module_of(F) || F <- filelib:wildcard("src/**/*.{gleam,erl}"), F =/= "src/lyn/ffi.gleam"],
+    %% (these two only declare functions of the .erl files: Gleam calls those directly, never its own copies)
+    Src = [module_of(F) || F <- filelib:wildcard("src/**/*.{gleam,erl}"), F =/= "src/lyn/ffi.gleam", F =/= "src/lyn/mask.gleam"],
     Tests = [module_of(F) || F <- filelib:wildcard("test/**/*.{gleam,erl}")],
     {ok, _} = cover:start(),
     [{ok, _} = cover:compile_beam(filename:join(Ebin, atom_to_list(M) ++ ".beam")) || M <- Src],
