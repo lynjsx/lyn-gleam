@@ -6,6 +6,7 @@ import gleam/list
 import gleam/result
 import gleam/string
 import gleeunit/should
+import lyn/app
 import lyn/config.{type ProjectConfig}
 import lyn/dev_json.{Refused}
 import lyn/env
@@ -244,6 +245,76 @@ pub fn a_file_of_variables_test() {
   env.unset_var("FIRST")
   env.get_outside_file("FIRST", "none") |> should.equal("none")
   env.get("FIRST", "") |> should.equal("1")
+}
+
+pub fn comments_and_quotes_test() {
+  bench.clean()
+  let dir = bench.folder("env-comments", [])
+  list.each(
+    [
+      #("\"production\" # live", "production"),
+      #("'a b'\t# x \"y\"", "a b"),
+      #("production # live", "production"),
+      #("production\t#live", "production"),
+      #("# only a comment", ""),
+      #("\"a # b\"", "a # b"),
+      #("'a #b' # c", "a #b"),
+      #("\"\" # nothing", ""),
+      #("a#b", "a#b"),
+      #("https://x.example/#top", "https://x.example/#top"),
+      #("\"a\"#b", "\"a\"#b"),
+      #("\"a\" b", "\"a\" b"),
+      #("'it's'", "it's"),
+      #("\"open", "\"open"),
+      #("\"", "\""),
+      #("x\"y\"", "x\"y\""),
+    ],
+    fn(c) {
+      ffi.write_file_utf8(dir <> "/.env", "V=" <> c.0 <> "\n") |> should.be_ok
+      env.load(dir <> "/.env") |> should.be_ok
+      #(c.0, env.get("V", "-")) |> should.equal(#(c.0, c.1))
+    },
+  )
+  ffi.rm_rf(dir)
+  bench.clean()
+}
+
+/// What the process was given wins over the file.
+pub fn the_environment_wins_over_the_file_test() {
+  bench.clean()
+  let dir = bench.folder("env-order", [#(".env", "LYN_T_ORDER=file\n")])
+  use <- bench.after_all(fn() {
+    ffi.env_unset("LYN_T_ORDER")
+    ffi.rm_rf(dir)
+    bench.clean()
+  })
+  ffi.env_set("LYN_T_ORDER", "process")
+  env.load(dir <> "/.env") |> should.be_ok
+  env.get("LYN_T_ORDER", "") |> should.equal("process")
+  env.set_var("LYN_T_ORDER", "code")
+  env.get("LYN_T_ORDER", "") |> should.equal("code")
+  env.unset_var("LYN_T_ORDER")
+  ffi.env_unset("LYN_T_ORDER")
+  env.get("LYN_T_ORDER", "") |> should.equal("file")
+}
+
+/// An app whose `.env` can't be read would run with another database, or show Studio on a
+/// server: it doesn't start, and says why.
+pub fn a_file_that_cannot_be_read_test() {
+  bench.clean()
+  // (a folder: also root can't read it)
+  let dir = bench.folder("env-closed", [#(".env/x", "")])
+  use <- bench.after_all(fn() {
+    ffi.rm_rf(dir)
+    bench.clean()
+  })
+  let assert Error(why) = app.boot(app.create(dir))
+  bench.contains(why, dir <> "/.env can't be read (")
+  env.unset_var("APP_ENV")
+  env.is_production() |> should.be_true
+  ffi.rm_rf(dir <> "/.env")
+  app.boot(app.create(dir)) |> should.be_ok
+  env.is_production() |> should.be_false
 }
 
 pub fn a_file_that_is_not_utf8_test() {

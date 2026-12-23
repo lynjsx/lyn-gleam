@@ -64,7 +64,11 @@ const app_prefix = "lyn_app:"
 pub fn create(root_dir: String) -> String {
   let id = "app_" <> crypto.random_hex(8)
   let cfg = project.load_config(root_dir)
-  let _ = env.load(cfg.root_dir <> "/.env")
+  let cfg = case env.load_project(cfg.root_dir) {
+    Ok(_) -> cfg
+    Error(why) ->
+      config.ProjectConfig(..cfg, stops: list.append(cfg.stops, [why]))
+  }
   let cfg = use_database(cfg)
   crud_rows.ready()
   let prof_id = "prof_" <> crypto.random_hex(6)

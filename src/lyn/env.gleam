@@ -4,6 +4,7 @@
 //// A value set by the code (`set_var`) comes first, then the process environment, then
 //// `.env`.
 
+import gleam/bool
 import gleam/dynamic.{type Dynamic}
 import gleam/list
 import gleam/result
@@ -14,9 +15,12 @@ const env_prefix = "env:"
 
 const file_prefix = "dotenv:"
 
+const unread_key = "env_file_unread"
+
 pub fn reset() -> Nil {
   ffi.kv_clear_prefix(env_prefix)
   ffi.kv_clear_prefix(file_prefix)
+  ffi.kv_del(unread_key)
 }
 
 pub fn set_var(key: String, value: String) -> Nil {
@@ -44,9 +48,37 @@ pub fn get_outside_file(key: String, default: String) -> String {
   }
 }
 
+/// (when `.env` is there and can't be read, nobody knows what it says: then an app counts
+/// as one in production)
 pub fn is_production() -> Bool {
-  let e = string.lowercase(string.trim(get("APP_ENV", "development")))
+  let default = case ffi.kv_get(unread_key) {
+    Ok(_) -> "production"
+    Error(_) -> "development"
+  }
+  let e = string.lowercase(string.trim(get("APP_ENV", default)))
   e == "production" || e == "prod"
+}
+
+/// Reads the `.env` of a project, when there is one. One that is there and can't be read is
+/// an error: the app would run with another database, or as if it were in development.
+pub fn load_project(folder: String) -> Result(Nil, String) {
+  let path = folder <> "/.env"
+  use <- bool.guard(
+    !ffi.file_exists(path) && !ffi.is_symlink(path),
+    Ok(ffi.kv_del(unread_key)),
+  )
+  case load(path) {
+    Ok(_) -> Ok(ffi.kv_del(unread_key))
+    Error(why) -> {
+      ffi.kv_put(unread_key, True)
+      Error(
+        path
+        <> " can't be read ("
+        <> why
+        <> "). Let this user read it, or remove it: without it the app would run with other settings",
+      )
+    }
+  }
 }
 
 /// Reads a `.env` file. What the process already has wins over the file.
@@ -70,7 +102,7 @@ pub fn load(path: String) -> Result(Nil, String) {
     case string.starts_with(line, "#"), string.split_once(line, "=") {
       False, Ok(#(k, v)) -> {
         let key = string.trim(k)
-        let value = strip_quotes(string.trim(v))
+        let value = plain_value(string.trim(v))
         // (a variable can't be called "" or "A B", nor hold a NUL)
         case
           ffi.regex_match(key, "\\A[A-Za-z_][A-Za-z0-9_.]*\\z")
@@ -98,13 +130,47 @@ pub fn set_keys() -> List(String) {
   |> list.map(string.drop_start(_, string.length(env_prefix)))
 }
 
-fn strip_quotes(s: String) -> String {
+/// A value without its quotes and without a comment behind it. In quotes, `#` is a
+/// character as any other.
+fn plain_value(text: String) -> String {
   let quoted = fn(q) {
-    string.length(s) >= 2 && string.starts_with(s, q) && string.ends_with(s, q)
+    use <- bool.guard(!string.starts_with(text, q), Error(Nil))
+    use #(inner, rest) <- result.try(string.split_once(
+      string.drop_start(text, 1),
+      q,
+    ))
+    if_comment(rest, inner)
   }
-  case quoted("\"") || quoted("'") {
-    True -> string.slice(s, 1, string.length(s) - 2)
-    False -> s
+  // ("it's" in one pair of quotes, or what isn't closed)
+  let around = fn(q) {
+    case
+      string.length(text) >= 2
+      && string.starts_with(text, q)
+      && string.ends_with(text, q)
+    {
+      True -> Ok(string.slice(text, 1, string.length(text) - 2))
+      False -> Error(Nil)
+    }
+  }
+  quoted("\"")
+  |> result.lazy_or(fn() { quoted("'") })
+  |> result.lazy_or(fn() { around("\"") })
+  |> result.lazy_or(fn() { around("'") })
+  |> result.lazy_unwrap(fn() {
+    ffi.regex_replace_all(text, "(?s)(?:\\A|\\s+)#.*\\z", "")
+  })
+}
+
+/// (nothing but a comment may follow the closing quote)
+fn if_comment(rest: String, value: String) -> Result(String, Nil) {
+  case string.trim_start(rest) {
+    "" -> Ok(value)
+    "#" <> _ if rest != "" ->
+      case string.starts_with(rest, "#") {
+        True -> Error(Nil)
+        False -> Ok(value)
+      }
+    _ -> Error(Nil)
   }
 }
 
