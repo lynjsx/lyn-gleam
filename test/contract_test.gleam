@@ -875,13 +875,84 @@ pub fn keyboard_and_screen_reader_test() {
     let assert Ok(shown) = ffi.kv_get(kept_key <> area)
     #(area, ffi.unsafe_coerce(shown))
   }
-  let file = bench.folder("access", []) <> "/answers.json"
+  let dir = bench.folder("access", [])
+  use <- bench.after_all(fn() { ffi.rm_rf(dir) })
+  let file = dir <> "/answers.json"
   ffi.write_file_utf8(
     file,
     json.encode(obj([answers("studio"), answers("admin")])),
   )
   |> should.be_ok
   node(["test/js/access.mjs", file, "priv/ui"])
+}
+
+/// Cases of test/js/pages.js that look for a text, a table, a mail, a task or a role of the
+/// app that Lyn for PHP tests them with.
+const of_another_app = [
+  "everyStudioView", "sectionsAPortDoesNotHave", "adminSaysWhatWentWrong",
+  "roleAndGroupIdsComeBackAsTheyWere", "membersWhoAreNotListedStay",
+  "pagesOfATable", "linksAreOnlyWebLinks", "aDemoRunsSomeonesCode",
+  "activityWithData", "liveHub", "runNow", "runNowAndGoingElsewhere",
+  "runsOfATask", "aMail", "aMailThatNeverSettles", "thePreviewHasTheFocus",
+]
+
+/// Those for apps with several databases: here an app has one, and Studio doesn't say
+/// `db.connections`.
+const of_several_databases = [
+  "choosingAConnection", "withoutADefaultConnection", "sqlOnAConnection",
+  "migrationsOnAnotherConnection", "aConnectionThatHangsOrFails",
+  "connectionsThatCannotBeListed",
+]
+
+/// The checks of the pages that every port has (test/js/pages.js and activity.js, lyn-php's,
+/// unchanged), clicked through with what this app answered above.
+pub fn the_page_cases_of_every_port_test() {
+  let answers = fn(area) {
+    let assert Ok(shown) = ffi.kv_get(kept_key <> area)
+    // (where a case doesn't say which of several answers it wants, it takes the first: the
+    // same one in every Erlang)
+    json.get_pairs(json.get(ffi.unsafe_coerce(shown), "answers"))
+    |> list.sort(fn(a, b) { string.compare(a.0, b.0) })
+  }
+  // (they know a library by lyn-php's address)
+  let of_studio =
+    list.map(answers("studio"), fn(answer) {
+      case answer.0 {
+        "ui/remote?" <> _ -> #(
+          "ui/remote?repo=lynjsx/php-components&branch=main",
+          answer.1,
+        )
+        _ -> answer
+      }
+    })
+  let dir = bench.folder("cases", [])
+  use <- bench.after_all(fn() { ffi.rm_rf(dir) })
+  let file = dir <> "/answers.json"
+  ffi.write_file_utf8(
+    file,
+    json.encode(
+      obj([#("studio", obj(of_studio)), #("admin", obj(answers("admin")))]),
+    ),
+  )
+  |> should.be_ok
+  let #(_, out) =
+    bench.run("node", ["test/js/pages.js", "priv/ui", file], 120_000)
+  let cases =
+    string.split(out, "\n")
+    |> list.filter_map(json.parse)
+  let known = list.append(of_another_app, of_several_databases)
+  let names = list.map(cases, json.get_str(_, "name", ""))
+  // (also that none is left out here that isn't there any more)
+  #(
+    list.length(cases) > 70,
+    list.filter(known, fn(n) { !list.contains(names, n) }),
+  )
+  |> should.equal(#(True, []))
+  list.filter(cases, fn(c) {
+    json.get(c, "ok") != JBool(True)
+    && !list.contains(known, json.get_str(c, "name", ""))
+  })
+  |> should.equal([])
 }
 
 /// No database, queue, cache, `.env`, pages or components: every view answers, and looking
