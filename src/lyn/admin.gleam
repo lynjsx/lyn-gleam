@@ -31,6 +31,7 @@ import lyn/auth
 import lyn/config
 import lyn/crypto
 import lyn/db
+import lyn/dev
 import lyn/dev_json.{type Refused, Refused}
 import lyn/env
 import lyn/ffi
@@ -272,18 +273,44 @@ pub fn has_env_account() -> Bool {
   }
 }
 
-/// Who may come in is written in the database. When it can't be read, that isn't known, so
-/// nobody does: without this a developer's console would open as if there were no accounts.
-fn unreadable(v: Visit) -> Result(Nil, Response) {
-  let asks_it =
+const accounts_unreadable =
+  "The database can't be read, so Lyn can't check whether this console asks for a sign-in. The server's terminal or log has the details."
+
+/// Whether the app has accounts, and who is one of them, is written in the database. When
+/// that can't be read it isn't known, so nobody comes in: without this a developer's
+/// console would open as if there were no accounts. What doesn't need them goes on:
+/// LYN_ADMIN_PASSWORD, `authenticate`, `guard`, and `require_login: Some(False)`.
+fn accounts_are_readable(v: Visit, is_api: Bool) -> Result(Nil, Response) {
+  let without_them =
+    v.cfg.guard != None
+    || { v.cfg.require_login == Some(False) && ability(v.cfg) == "" }
+  use <- bool.guard(without_them, Ok(Nil))
+  can_sign_in(v)
+  |> result.map_error(fn(refused) {
+    let Refused(status, reason) = refused
+    case is_api {
+      True -> fail(status, reason)
+      False -> forbidden_page(v, reason)
+    }
+  })
+}
+
+/// The accounts to sign in with can be asked for.
+fn can_sign_in(v: Visit) -> Result(Nil, Refused) {
+  let from_the_table =
     db.is_configured()
     && v.cfg.authenticate == None
     && settings() == NoAccount
     && accounts() == Error(Nil)
-  use <- bool.guard(!asks_it, Ok(Nil))
+  use <- bool.guard(!from_the_table, Ok(Nil))
   db.columns("users")
   |> result.replace(Nil)
-  |> result.map_error(fn(message) { fail(500, crashed(message)) })
+  |> result.map_error(unavailable)
+}
+
+fn unavailable(message: String) -> Refused {
+  logged(message)
+  Refused(503, accounts_unreadable)
 }
 
 fn has_users_table() -> Bool {
@@ -396,6 +423,10 @@ pub fn handle(
 ) -> Response {
   let path = html.canonical_path(req.path)
   let sub = string.drop_start(path, string.length(cfg.prefix))
+  case dev.is_developer(req) {
+    True -> ffi.pdict_put(tells_key, True)
+    False -> ffi.pdict_del(tells_key)
+  }
   secure(route(sub, Visit(cfg, project_cfg, routes, req, JNull, JNull)))
 }
 
@@ -445,7 +476,7 @@ fn route(sub: String, v: Visit) -> Response {
         is_loopback_dev(v.cfg) && !visitor.is_local(v.req),
         fn() { not_local(v.req) },
       )
-      use <- unless(unreadable(v))
+      use <- unless(accounts_are_readable(v, is_api))
       case sub {
         "/login" -> page(v, fn() { login_page(v) })
         "/api/login" -> sign(v, login)
@@ -531,29 +562,39 @@ fn answered(action: fn() -> Answer) -> Response {
   }
 }
 
-/// What went wrong is for the log, and while developing for the page too; without the
+/// What went wrong is for the log, and for the developer at this computer; without the
 /// secrets that may stand in it.
 fn crashed(message: String) -> String {
+  let message = logged(message)
+  case ffi.pdict_get(tells_key) {
+    Ok(_) -> message
+    Error(_) -> "Internal Server Error"
+  }
+}
+
+const tells_key = "admin:tells"
+
+fn logged(message: String) -> String {
   let message = mask.message(message)
   ffi.write_stderr("[lyn] Admin Console: " <> message <> "\n")
-  case env.is_production() {
-    True -> "Internal Server Error"
-    False -> message
-  }
+  message
+}
+
+fn forbidden_page(v: Visit, reason: String) -> Response {
+  http.response_html(
+    port_info.page("admin-forbidden.html", [
+      #("__REASON__", html.escape(reason)),
+      ..page_values(v)
+    ]),
+    403,
+  )
 }
 
 fn access(v: Visit, is_api: Bool) -> Result(Nil, Response) {
   let forbidden = fn(reason) {
     case is_api {
       True -> fail(403, "Forbidden")
-      False ->
-        http.response_html(
-          port_info.page("admin-forbidden.html", [
-            #("__REASON__", html.escape(reason)),
-            ..page_values(v)
-          ]),
-          403,
-        )
+      False -> forbidden_page(v, reason)
     }
   }
   case v.cfg.guard, ability(v.cfg) {
@@ -786,6 +827,7 @@ fn login(v: Visit) -> Answer {
     True -> Ok(Nil)
     False -> limited("admin-login-account:" <> account, 20, 300)
   })
+  use _ <- result.try(can_sign_in(v))
   use #(user, kind) <- result.try(attempt(v, identity, password))
   use _ <- result.map(may_enter(v.cfg, user, kind))
   ffi.kv_put(known_key, ffi.now_sec() + 30 * 86_400)
@@ -866,9 +908,10 @@ fn attempt(
       }
     }
     None, NoAccount, Ok(app_accounts) ->
-      case app_accounts.attempt(identity, password) {
-        Ok(JObj(_) as u) -> Ok(#(auth.without_secrets(u), Account))
-        _ -> denied
+      case ffi.attempt(fn() { app_accounts.attempt(identity, password) }) {
+        Ok(Ok(JObj(_) as u)) -> Ok(#(auth.without_secrets(u), Account))
+        Ok(_) -> denied
+        Error(message) -> Error(unavailable(message))
       }
     None, NoAccount, Error(_) ->
       case has_users_table() {
@@ -1153,9 +1196,13 @@ fn api(action: String, v: Visit) -> Answer {
 fn schema(v: Visit) -> Answer {
   let #(items, groups) =
     discover(v, ability(v.cfg) != "" || v.cfg.guard != None)
-  use objects <- from_database(rbac.catalog(permission_keys(v)))
-  use roles <- from_database(rbac.list_roles())
-  use user_groups <- from_database(rbac.list_groups())
+  // (none while the database can't be read: the console's other pages go on)
+  let number_of = fn(found) {
+    case found {
+      Ok(list) -> JInt(list.length(list))
+      Error(_) -> JInt(0)
+    }
+  }
   let count = fn(kind) { list.count(items, fn(i) { i.kind == kind }) }
   let number = fn(n) { JInt(n) }
   let user = case v.console {
@@ -1186,9 +1233,9 @@ fn schema(v: Visit) -> Answer {
     #(
       "rbacSummary",
       JObj([
-        #("permissions", number(list.length(objects))),
-        #("roles", number(list.length(roles))),
-        #("groups", number(list.length(user_groups))),
+        #("permissions", number_of(rbac.catalog(permission_keys(v)))),
+        #("roles", number_of(rbac.list_roles())),
+        #("groups", number_of(rbac.list_groups())),
       ]),
     ),
     #(

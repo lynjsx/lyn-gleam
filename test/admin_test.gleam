@@ -1105,8 +1105,8 @@ pub fn what_is_wrong_in_admin_is_named_test() {
 // --- Without its database ---
 
 /// Whether anybody has to sign in is written in the database: when that can't be read, the
-/// console doesn't take it for an app without accounts.
-pub fn nobody_comes_in_while_the_database_is_down_test() {
+/// console doesn't take it for an app without accounts. What doesn't need them goes on.
+pub fn closed_while_the_accounts_cant_be_read_test() {
   use b <- with_console(fn(c) { c })
   let file = b.dir <> "/app.db"
   let down = fn() {
@@ -1114,35 +1114,80 @@ pub fn nobody_comes_in_while_the_database_is_down_test() {
     |> should.be_ok
     db.set_default("sqlite:" <> file)
   }
-  let answers = fn(method, path, says) {
-    let res = testing.request(b.tc, method, path, [#("x-lyn-admin", "1")], <<>>)
-    #(path, res.status) |> should.equal(#(path, 500))
-    let assert Ok(told) = json.parse(testing.body_str(res))
-    json.get(told, "ok") |> should.equal(JBool(False))
-    bench.contains(json.get_str(told, "error", ""), says)
+  let with = fn(change: fn(AdminConfig) -> AdminConfig) {
+    app.configure_admin(b.app, change(admin.default_config()))
+    middleware.rate_limit_reset()
+    testing.clear_cookies(b.tc)
+  }
+  let closed = "The database can't be read, so Lyn can't check"
+  let refuses = fn(action) {
+    let body = case action {
+      "schema" | "docs" | "rbac" | "rbac/inspect?userId=1" -> JNull
+      _ ->
+        JObj([
+          #("email", JStr("ada@example.com")),
+          #("password", JStr("right password")),
+          #("id", JInt(1)),
+        ])
+    }
+    let answer = bench.admin(b, action, body)
+    #(action, answer.0, json.get(answer.1, "ok"))
+    |> should.equal(#(action, 503, JBool(False)))
+    bench.contains(bench.error_of(answer), closed)
+    string.contains(bench.error_of(answer), "not a database")
+    |> should.be_false
+  }
+  let everybody_stays_out = fn() {
+    list.each(["", "/", "/login"], fn(path) {
+      let res = testing.get(b.tc, "/_lyn/admin" <> path)
+      #(path, res.status) |> should.equal(#(path, 403))
+      let page = testing.body_str(res)
+      bench.contains(page, "The database can&#39;t be read")
+      string.contains(page, "not a database") |> should.be_false
+    })
+    list.each(
+      ["schema", "rbac", "docs", "rbac/inspect?userId=1", "invoke", "login"],
+      refuses,
+    )
   }
   down()
-  let everywhere = fn(says) {
-    answers("GET", "/_lyn/admin", says)
-    answers("GET", "/_lyn/admin/login", says)
-    list.each(["schema", "rbac", "docs", "rbac/inspect?userId=1"], fn(action) {
-      answers("GET", api <> action, says)
-    })
-    list.each(["invoke", "login", "dev-login"], fn(action) {
-      answers("POST", api <> action, says)
-    })
-  }
-  everywhere("not a database")
+  everybody_stays_out()
+  refuses("dev-login")
+  with(fn(c) { AdminConfig(..c, require_login: Some(True)) })
+  everybody_stays_out()
+  // (who has the permission is an account, too)
+  with(fn(c) {
+    AdminConfig(..c, ability: "console.see", require_login: Some(False))
+  })
+  everybody_stays_out()
   {
     use <- set([#("APP_ENV", "production")])
-    everywhere("Internal Server Error")
+    with(fn(c) { c })
+    everybody_stays_out()
   }
-  // An account of the settings needs no table to come in, and Access Control still says
-  // what is wrong instead of showing that nobody has a role
+
+  // What needs no accounts: the overview counts none, and Access Control says what is
+  // wrong instead of showing that nobody has a role
+  let goes_on = fn() {
+    bench.is(testing.get(b.tc, "/_lyn/admin"), 200)
+    let schema = bench.admin(b, "schema", JNull)
+    #(schema.0, json.get(schema.1, "rbacSummary"))
+    |> should.equal(#(
+      200,
+      JObj([
+        #("permissions", JInt(0)),
+        #("roles", JInt(0)),
+        #("groups", JInt(0)),
+      ]),
+    ))
+    bench.admin(b, "docs", JNull).0 |> should.equal(200)
+  }
   {
     use <- set([#("LYN_ADMIN_PASSWORD", "a long password")])
+    with(fn(c) { c })
     enter(b, "admin", "a long password") |> should.equal(200)
-    list.each(["schema", "rbac", "rbac/inspect?userId=1"], fn(action) {
+    goes_on()
+    list.each(["rbac", "rbac/inspect?userId=1"], fn(action) {
       let answer = bench.admin(b, action, JNull)
       #(action, answer.0) |> should.equal(#(action, 500))
       bench.contains(bench.error_of(answer), "not a database")
@@ -1150,11 +1195,48 @@ pub fn nobody_comes_in_while_the_database_is_down_test() {
     let role = rbac(b, "roles", named("R", []))
     role.0 |> should.equal(500)
     bench.contains(bench.error_of(role), "not a database")
-    bench.admin(b, "docs", JNull).0 |> should.equal(200)
+    // (that is for the developer at this computer)
+    let asked =
+      testing.request(
+        b.tc,
+        "GET",
+        api <> "rbac",
+        [#("x-lyn-admin", "1"), #("x-forwarded-for", "192.0.2.7")],
+        <<>>,
+      )
+    #(asked.status, testing.body_str(asked))
+    |> should.equal(#(500, "{\"ok\":false,\"error\":\"Internal Server Error\"}"))
   }
+  with(fn(c) { AdminConfig(..c, guard: Some(fn(_) { True })) })
+  goes_on()
+  // (but signing in still needs them)
+  refuses("login")
+  with(fn(c) { AdminConfig(..c, guard: Some(fn(_) { False })) })
+  inside(b) |> should.equal(403)
+  with(fn(c) { AdminConfig(..c, require_login: Some(False)) })
+  goes_on()
+  let own = JObj([#("id", JStr("own"))])
+  with(fn(c) { AdminConfig(..c, authenticate: Some(fn(_, _, _) { Ok(own) })) })
+  enter(b, "a", "b") |> should.equal(200)
+  goes_on()
+  // The app's own way to its accounts
+  with(fn(c) { c })
+  admin.use_accounts(
+    admin.Accounts(
+      attempt: fn(_, _) { panic as "secret path" },
+      admins: fn() { [] },
+      sign_in: fn(_) { Nil },
+    ),
+  )
+  let answer = login(b, [#("email", "a"), #("password", "b")])
+  answer.0 |> should.equal(503)
+  bench.contains(bench.error_of(answer), closed)
+  admin.reset()
+
   // Nobody has a permission from it, and once it is back everything is as before
   permissions.allowed_for("x", JObj([#("id", JInt(1))])) |> should.be_false
   ffi.rm_rf(file)
+  inside(b) |> should.equal(200)
   sql("CREATE TABLE users (id INTEGER PRIMARY KEY, role TEXT)", [])
   inside(b) |> should.equal(401)
 }

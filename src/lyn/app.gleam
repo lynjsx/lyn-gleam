@@ -595,6 +595,10 @@ fn handle_sourcemap(path: String) -> Response {
   }
 }
 
+/// Removes the folders for temporary files of servers that were killed.
+@external(erlang, "lyn_temp_ffi", "sweep")
+fn sweep_folders() -> Nil
+
 /// Start native BEAM concurrent `gen_tcp` HTTP/1.1 server for this App.
 pub fn serve(
   app_id: String,
@@ -610,6 +614,7 @@ pub fn serve(
         True -> activity.start(st.config)
         False -> activity.keep_in(st.config)
       }
+      sweep_folders()
       server.start(host, port, fn(req) { handle(app_id, req) })
     }
   }

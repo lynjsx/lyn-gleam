@@ -16,6 +16,7 @@ import lyn/db
 import lyn/env
 import lyn/ffi
 import lyn/json.{type JVal, JArr, JBool, JInt, JNull, JObj, JStr}
+import lyn/server
 import tasks_app
 
 @external(erlang, "lyn_test_ffi", "in_parallel")
@@ -766,6 +767,117 @@ pub fn run_now_one_at_a_time_test() {
   // The other one's run is what is remembered, and the lock is free
   json.get(last_run(b, "waits"), "status") |> should.equal(JStr("ran"))
   now(b, "waits").0 |> should.equal("ran")
+}
+
+type Charlist
+
+@external(erlang, "lyn_temp_ffi", "folder")
+fn new_folder(kind: Charlist) -> Result(Charlist, String)
+
+@external(erlang, "lyn_temp_ffi", "sweep")
+fn sweep_older(seconds: Int) -> Nil
+
+@external(erlang, "lyn_test_ffi", "ended_pid")
+fn ended_pid() -> String
+
+@external(erlang, "unicode", "characters_to_binary")
+fn text_of(path: Charlist) -> String
+
+@external(erlang, "unicode", "characters_to_list")
+fn charlist(text: String) -> Charlist
+
+/// The program that starts others for this one
+@external(erlang, "lyn_test_ffi", "helper_pid")
+fn helper_pid() -> String
+
+@external(erlang, "lyn_test_ffi", "make_old")
+fn make_old(path: String) -> Nil
+
+@external(erlang, "lyn_test_ffi", "own_vm")
+fn own_vm() -> String
+
+fn in_tmpdir(dir: String, body: fn() -> Nil) -> Nil {
+  let before = ffi.env_get("TMPDIR")
+  ffi.env_set("TMPDIR", dir)
+  use <- bench.after_all(fn() {
+    case before {
+      Ok(old) -> ffi.env_set("TMPDIR", old)
+      Error(_) -> ffi.env_unset("TMPDIR")
+    }
+  })
+  body()
+}
+
+/// A server that is killed leaves the folder of a task that it was running, or of a demo.
+/// Whoever starts next removes it.
+pub fn folders_of_a_killed_server_go_test() {
+  use b <- with_tasks([])
+  let base = b.dir <> "/temporary"
+  ffi.mkdir_p(base) |> should.be_ok
+  use <- in_tmpdir(base)
+  let hex = string.repeat("ab", 12)
+  let folder = fn(kind, pid, server) {
+    let dir =
+      base <> "/lyn-" <> kind <> "-" <> pid <> "-" <> server <> "-" <> hex
+    ffi.mkdir_p(dir) |> should.be_ok
+    ffi.write_file_utf8(dir <> "/run.json", "{}") |> should.be_ok
+    dir
+  }
+  let gone = ended_pid()
+  let dead = [
+    folder("run-now", gone, "00000000"),
+    folder("demo", gone, "00000001"),
+    // (as in a container, where every server has the same number)
+    folder("run-now", own_vm(), "00000000"),
+  ]
+  chmod(result.unwrap(list.last(dead), ""), 0o500)
+  let kept = [
+    // another program that runs
+    folder("run-now", helper_pid(), "00000000"),
+    // not of Lyn
+    folder("other", gone, "00000000"),
+    folder("run-now", "x" <> gone, "00000000"),
+  ]
+  let own = text_of(should.be_ok(new_folder(charlist("run-now"))))
+  // A program that was just started may still have to read its own
+  sweep_older(60)
+  list.each(dead, fn(dir) { ffi.is_dir(dir) |> should.be_true })
+  sweep_older(-1)
+  list.each(dead, fn(dir) {
+    #(dir, ffi.is_dir(dir)) |> should.equal(#(dir, False))
+  })
+  list.each([own, ..kept], fn(dir) {
+    #(dir, ffi.is_dir(dir)) |> should.equal(#(dir, True))
+  })
+  // A run leaves nothing, and removes what is old
+  let old = folder("run-now", gone, "00000000")
+  make_old(old)
+  let count = fn() { list.length(result.unwrap(ffi.list_dir(base), [])) }
+  let before = count()
+  now(b, "works") |> should.equal(#("ran", ""))
+  count() |> should.equal(before - 1)
+  // The same when a server starts
+  make_old(folder("run-now", gone, "00000000"))
+  let assert Ok(server) = app.serve(b.app, "127.0.0.1", 0)
+  server.stop(server)
+  count() |> should.equal(before - 1)
+}
+
+/// Without a folder for temporary files a run fails with the reason, and the task isn't
+/// taken for running afterwards.
+pub fn a_run_without_a_temporary_folder_test() {
+  use b <- with_tasks([])
+  {
+    use <- in_tmpdir(b.dir <> "/not there")
+    list.each([1, 2], fn(_) {
+      now(b, "works")
+      |> should.equal(#(
+        "failed",
+        "The folder for temporary files can't be written: no such file or directory",
+      ))
+    })
+  }
+  now(b, "works") |> should.equal(#("ran", ""))
 }
 
 fn wait_until(done: fn() -> Bool) -> Nil {

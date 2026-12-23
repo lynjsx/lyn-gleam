@@ -27,7 +27,7 @@ fn run(dir: String, time_ms: Int, max_output: Int) -> Result(String, String)
 fn sandbox_environment(dir: String) -> List(#(String, String))
 
 @external(erlang, "lyn_sandbox_ffi", "own_folder")
-fn own_folder() -> String
+fn own_folder() -> Result(String, String)
 
 @external(erlang, "lyn_sandbox_ffi", "once")
 fn once(name: String, body: fn() -> a) -> Result(a, Nil)
@@ -211,7 +211,7 @@ pub fn time_and_what_is_left_running_test() {
   use dir <- with_tmp
   string.starts_with(own_folder_of(dir), dir) |> should.be_true
   let in_folder = fn(time, output) {
-    let own = own_folder()
+    let own = should.be_ok(own_folder())
     let answer = run(own, time, output)
     ffi.rm_rf(own)
     answer
@@ -236,7 +236,7 @@ fn running() -> List(String) {
 }
 
 fn own_folder_of(_: String) -> String {
-  let own = own_folder()
+  let own = should.be_ok(own_folder())
   ffi.file_mode(own) |> should.equal(Ok(0o700))
   ffi.rm_rf(own)
   own
@@ -360,7 +360,7 @@ pub fn a_demo_is_a_frame_of_studio_test() {
   refused(
     "?file=badge.lyngl&demo=throws.lyngl",
     500,
-    "The demo doesn't work: demo.lyngl, Demo: Can't call .toUpperCase() on null",
+    "The demo doesn't work: demo.lyngl:6, Demo: Can't call .toUpperCase() on null",
   )
   list.each(sandbox.headers, fn(h) {
     http.response_header(page, h.0) |> should.equal(h.1)

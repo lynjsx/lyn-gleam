@@ -15,13 +15,13 @@
 %% The exit code of `lyn_helper --confined` when the system has no sandbox
 -define(CANT_CONFINE, 77).
 
-%% A new folder that only this user can read
+%% A new folder that only this user can read: {ok, Dir}, or {error, Why}
 own_folder() ->
-    Base = case os:getenv("TMPDIR") of T when is_list(T), T =/= "" -> T; _ -> "/tmp" end,
-    Dir = filename:join(filename:absname(Base), "lyn-demo-" ++ binary_to_list(string:lowercase(binary:encode_hex(crypto:strong_rand_bytes(12))))),
-    ok = file:make_dir(Dir),
-    ok = file:change_mode(Dir, 8#700),
-    unicode:characters_to_binary(Dir).
+    lyn_temp_ffi:sweep(),
+    case lyn_temp_ffi:folder("demo") of
+        {ok, Dir} -> {ok, unicode:characters_to_binary(Dir)};
+        Error -> Error
+    end.
 
 %% Nothing is made in it from now on
 close_folder(Dir) -> _ = file:change_mode(Dir, 8#500), nil.

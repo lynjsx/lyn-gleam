@@ -57,7 +57,7 @@ pub const headers = [
 ]
 
 @external(erlang, "lyn_sandbox_ffi", "own_folder")
-fn own_folder() -> String
+fn own_folder() -> Result(String, String)
 
 @external(erlang, "lyn_sandbox_ffi", "close_folder")
 fn close_folder(dir: String) -> Nil
@@ -80,7 +80,7 @@ pub fn render(
 ) -> Result(String, String) {
   let name = ffi.sha256_hex(component <> "\n\u{0000}\n" <> demo)
   once(name, fn() {
-    let dir = own_folder()
+    use dir <- result.try(own_folder())
     use <- removing(dir)
     let write = fn(file, text) { ffi.write_file_utf8(dir <> "/" <> file, text) }
     use _ <- result.try(write("component.lyngl", component))

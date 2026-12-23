@@ -38,22 +38,18 @@ runner(Root, Name, Asker) ->
     Answer = case global:register_name({?MODULE, Name}, self()) of
         no -> result(skipped, null, ?RUNNING);
         yes ->
-            Dir = own_folder(),
-            try start(Root, Name, filename:join(Dir, "run.json"))
-            after file:del_dir_r(Dir)
+            lyn_temp_ffi:sweep(),
+            case lyn_temp_ffi:folder("run-now") of
+                {error, Why} -> result(failed, null, Why);
+                {ok, Dir} ->
+                    try start(Root, Name, filename:join(Dir, "run.json"))
+                    after file:del_dir_r(Dir)
+                    end
             end
     end,
     %% (free before the answer is there: the next one may be asked for right away)
     _ = global:whereis_name({?MODULE, Name}) =:= self() andalso global:unregister_name({?MODULE, Name}),
     Asker ! {self(), Answer}.
-
-%% A new folder that only this user can read
-own_folder() ->
-    Base = case os:getenv("TMPDIR") of T when is_list(T), T =/= "" -> T; _ -> "/tmp" end,
-    Dir = filename:join(filename:absname(Base), "lyn-run-now-" ++ binary_to_list(binary:encode_hex(crypto:strong_rand_bytes(12), lowercase))),
-    ok = file:make_dir(Dir),
-    ok = file:change_mode(Dir, 8#700),
-    Dir.
 
 start(Root, Name, File) ->
     ok = file:write_file(File, json:encode(#{<<"root">> => filename:absname(Root), <<"task">> => Name})),
