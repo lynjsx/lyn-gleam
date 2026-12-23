@@ -35,20 +35,33 @@ const tables = [
   "CREATE TABLE IF NOT EXISTS lyn_user_roles (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, role_id INTEGER NOT NULL, UNIQUE (user_id, role_id))",
 ]
 
-pub fn has_tables() -> Bool {
-  db.is_configured()
-  && db.has_table("lyn_roles")
-  && db.has_table("lyn_role_permissions")
+/// Why something wasn't done: what was asked for isn't allowed, or the database failed.
+pub type Problem {
+  NotAllowed(String)
+  Broken(String)
 }
 
-pub fn ensure_tables() -> Result(Nil, String) {
+/// Whether these are there. An error when that can't be told: an empty list would look as
+/// if nobody had a role.
+fn have(names: List(String)) -> Result(Bool, Problem) {
+  use <- bool.guard(!db.is_configured(), Ok(False))
+  list.try_map(names, db.is_there)
+  |> result.map(list.all(_, fn(is_there) { is_there }))
+  |> result.map_error(Broken)
+}
+
+fn have_roles() -> Result(Bool, Problem) {
+  have(["lyn_roles", "lyn_role_permissions"])
+}
+
+pub fn ensure_tables() -> Result(Nil, Problem) {
   use <- bool.guard(
     !db.is_configured(),
-    Error(
+    Error(NotAllowed(
       "No database connected. Set \"database\" in lyn.json (or call db.connect) to manage roles and user groups.",
-    ),
+    )),
   )
-  list.try_each(tables, fn(sql) { db.execute(sql, []) |> result.replace(Nil) })
+  list.try_each(tables, run(_, []))
 }
 
 /// A key as it is compared: in lower case, without blanks around it.
@@ -68,8 +81,19 @@ pub fn split_keys(text: String) -> List(String) {
   string.split(string.replace(text, "|", ","), ",") |> keys
 }
 
-fn rows(sql: String, params: List(JVal)) -> List(JVal) {
-  db.query(sql, params) |> result.unwrap([])
+fn rows(sql: String, params: List(JVal)) -> Result(List(JVal), Problem) {
+  db.query(sql, params) |> result.map_error(Broken)
+}
+
+/// How many rows it changed.
+fn change(sql: String, params: List(JVal)) -> Result(Int, Problem) {
+  db.execute(sql, params)
+  |> result.map(fn(done) { done.0 })
+  |> result.map_error(Broken)
+}
+
+fn run(sql: String, params: List(JVal)) -> Result(Nil, Problem) {
+  change(sql, params) |> result.replace(Nil)
 }
 
 fn ints(rows: List(JVal), column: String) -> List(Int) {
@@ -106,46 +130,52 @@ pub fn forget_grants() -> Nil {
   ffi.pdict_del(grants_key)
 }
 
+/// (nobody gets anything from a database that can't be read)
 fn read_grants(user: JVal) -> List(String) {
-  use <- bool.guard(!has_tables(), [])
-  case role_ids(user) {
-    [] -> []
-    ids -> {
-      let marks = string.join(list.map(ids, fn(_) { "?" }), ", ")
-      rows(
-        "SELECT permission_key FROM lyn_role_permissions WHERE role_id IN ("
-          <> marks
-          <> ")",
-        list.map(ids, JInt),
-      )
-      |> list.map(json.get_str(_, "permission_key", ""))
-      |> keys
-    }
+  let found = {
+    use there <- result.try(have_roles())
+    use <- bool.guard(!there, Ok([]))
+    use ids <- result.try(role_ids(user))
+    use <- bool.guard(ids == [], Ok([]))
+    let marks = string.join(list.map(ids, fn(_) { "?" }), ", ")
+    use granted <- result.map(rows(
+      "SELECT p.permission_key FROM lyn_role_permissions p JOIN lyn_roles r ON r.id = p.role_id WHERE p.role_id IN ("
+        <> marks
+        <> ")",
+      list.map(ids, JInt),
+    ))
+    list.map(granted, json.get_str(_, "permission_key", "")) |> keys
   }
+  result.unwrap(found, [])
 }
 
-fn role_ids(user: JVal) -> List(Int) {
-  let from_user = case json.get(user, "id") {
-    JNull -> []
-    _ -> {
-      let id = JStr(json.get_str(user, "id", ""))
-      list.append(
-        rows(
-          "SELECT gr.role_id AS role_id FROM lyn_user_group_members m JOIN lyn_group_roles gr ON gr.group_id = m.group_id WHERE m.user_id = ?",
-          [id],
-        ),
-        rows("SELECT role_id FROM lyn_user_roles WHERE user_id = ?", [id]),
-      )
-      |> ints("role_id")
-    }
+/// (what a deleted group left behind, or somebody wrote by hand for one that isn't there,
+/// gives nothing)
+fn role_ids(user: JVal) -> Result(List(Int), Problem) {
+  let id = case json.get(user, "id") {
+    JNull -> ""
+    _ -> json.get_str(user, "id", "")
   }
-  let from_role = case key(json.get_str(user, "role", "")) {
-    "" -> []
+  let of_user = fn(tables, sql) {
+    use there <- result.try(have(tables))
+    use <- bool.guard(!there || id == "", Ok([]))
+    rows(sql, [JStr(id)]) |> result.map(ints(_, "role_id"))
+  }
+  use from_groups <- result.try(of_user(
+    ["lyn_user_groups", "lyn_user_group_members", "lyn_group_roles"],
+    "SELECT gr.role_id AS role_id FROM lyn_user_group_members m JOIN lyn_user_groups g ON g.id = m.group_id JOIN lyn_group_roles gr ON gr.group_id = g.id WHERE m.user_id = ?",
+  ))
+  use own <- result.try(of_user(
+    ["lyn_user_roles"],
+    "SELECT role_id FROM lyn_user_roles WHERE user_id = ?",
+  ))
+  use from_role <- result.map(case key(json.get_str(user, "role", "")) {
+    "" -> Ok([])
     slug ->
       rows("SELECT id FROM lyn_roles WHERE slug = ?", [JStr(slug)])
-      |> ints("id")
-  }
-  list.unique(list.append(from_user, from_role))
+      |> result.map(ints(_, "id"))
+  })
+  list.unique(list.flatten([from_groups, own, from_role]))
 }
 
 // --- The permission objects ---
@@ -163,7 +193,7 @@ type Entry {
 
 /// The permission objects: the keys found in the app's code, each with where it is, and
 /// those made in the console. By category and key.
-pub fn catalog(found: List(#(String, JVal))) -> List(JVal) {
+pub fn catalog(found: List(#(String, JVal))) -> Result(List(JVal), Problem) {
   let entries: Dict(String, Entry) = dict.new()
   let from_code =
     list.fold(found, entries, fn(all, f) {
@@ -179,12 +209,11 @@ pub fn catalog(found: List(#(String, JVal))) -> List(JVal) {
         )
       })
     })
-  let custom = case
-    db.is_configured() && db.has_table("lyn_permission_objects")
-  {
+  use there <- result.try(have(["lyn_permission_objects"]))
+  use custom <- result.map(case there {
     True -> rows("SELECT * FROM lyn_permission_objects ORDER BY perm_key", [])
-    False -> []
-  }
+    False -> Ok([])
+  })
   let source = JObj([#("kind", JStr("custom")), #("tag", JStr("Admin Custom"))])
   let own = fn(value, usual) {
     case value {
@@ -271,17 +300,17 @@ pub fn save_permission(
   label: String,
   category: String,
   description: String,
-) -> Result(JVal, String) {
-  use _ <- result.try(ensure_tables())
+) -> Result(JVal, Problem) {
   let k = key(raw_key)
   use <- bool.guard(
     !ffi.regex_match(k, "\\A[a-z0-9*][a-z0-9._:*-]{0,188}\\z"),
-    Error(
+    Error(NotAllowed(
       "Invalid permission key '"
       <> string.slice(raw_key, 0, 200)
       <> "'. Use lowercase letters, numbers, dots, colons, underscores, or hyphens (e.g. 'tasks.delete').",
-    ),
+    )),
   )
+  use _ <- result.try(ensure_tables())
   let own = fn(value, usual) {
     case string.trim(value) {
       "" -> usual
@@ -292,7 +321,7 @@ pub fn save_permission(
   let category = own(category, category_of(k))
   let description = string.trim(description)
   use _ <- result.map(
-    db.execute(
+    run(
       "INSERT INTO lyn_permission_objects (perm_key, label, category, description, is_custom, created_at) VALUES (?, ?, ?, ?, 1, ?) ON CONFLICT (perm_key) DO UPDATE SET label = excluded.label, category = excluded.category, description = excluded.description, updated_at = excluded.created_at",
       [
         JStr(k),
@@ -313,15 +342,15 @@ pub fn save_permission(
 }
 
 /// Takes the key away from every role, too.
-pub fn delete_permission(raw_key: String) -> Result(Bool, String) {
+pub fn delete_permission(raw_key: String) -> Result(Bool, Problem) {
   use _ <- result.try(ensure_tables())
   let k = [JStr(key(raw_key))]
   use <- changed
-  use #(gone, _) <- result.try(db.execute(
+  use gone <- result.try(change(
     "DELETE FROM lyn_permission_objects WHERE perm_key = ?",
     k,
   ))
-  use _ <- result.map(db.execute(
+  use _ <- result.map(run(
     "DELETE FROM lyn_role_permissions WHERE permission_key = ?",
     k,
   ))
@@ -330,26 +359,33 @@ pub fn delete_permission(raw_key: String) -> Result(Bool, String) {
 
 /// In one transaction, so that two at once can't take the same short name, and a role is
 /// never seen without its permissions.
-fn changed(body: fn() -> Result(a, String)) -> Result(a, String) {
-  let done = db.transaction(body)
+fn changed(body: fn() -> Result(a, Problem)) -> Result(a, Problem) {
+  let done = db.transaction_or(Broken, body)
   forget_grants()
   done
 }
 
 // --- Roles ---
 
-pub fn list_roles() -> List(JVal) {
-  use <- bool.guard(!has_tables(), [])
-  let permissions =
-    rows("SELECT role_id, permission_key FROM lyn_role_permissions", [])
-    |> list.group(json.get_int(_, "role_id", 0))
-  let groups = case db.has_table("lyn_group_roles") {
+pub fn list_roles() -> Result(List(JVal), Problem) {
+  use there <- result.try(have_roles())
+  use <- bool.guard(!there, Ok([]))
+  use granted <- result.try(
+    rows("SELECT role_id, permission_key FROM lyn_role_permissions", []),
+  )
+  let permissions = list.group(granted, json.get_int(_, "role_id", 0))
+  use has_groups <- result.try(have(["lyn_group_roles", "lyn_user_groups"]))
+  use given <- result.try(case has_groups {
     True ->
-      rows("SELECT role_id, group_id FROM lyn_group_roles", [])
-      |> list.group(json.get_int(_, "role_id", 0))
-    False -> dict.new()
-  }
-  use r <- list.map(rows("SELECT * FROM lyn_roles ORDER BY name, id", []))
+      rows(
+        "SELECT gr.role_id, gr.group_id FROM lyn_group_roles gr JOIN lyn_user_groups g ON g.id = gr.group_id",
+        [],
+      )
+    False -> Ok([])
+  })
+  let groups = list.group(given, json.get_int(_, "role_id", 0))
+  use found <- result.map(rows("SELECT * FROM lyn_roles ORDER BY name, id", []))
+  use r <- list.map(found)
   let id = json.get_int(r, "id", 0)
   let of = fn(all) { result.unwrap(dict.get(all, id), []) }
   let granted =
@@ -378,8 +414,9 @@ fn texts_of(row: JVal, key: String) -> List(String) {
 }
 
 /// The keys a role grants; none for a role that isn't there.
-pub fn role_permissions(id: Int) -> List(String) {
-  with_id(list_roles(), id)
+pub fn role_permissions(id: Int) -> Result(List(String), Problem) {
+  use roles <- result.map(list_roles())
+  with_id(roles, id)
   |> result.map(texts_of(_, "permissions"))
   |> result.unwrap([])
 }
@@ -391,7 +428,7 @@ pub fn save_role(
   slug: String,
   description: String,
   granted: List(String),
-) -> Result(JVal, String) {
+) -> Result(JVal, Problem) {
   use _ <- result.try(ensure_tables())
   use id <- result.try({
     use <- changed
@@ -404,53 +441,67 @@ pub fn save_role(
       description,
     ))
     use _ <- result.try(
-      db.execute("DELETE FROM lyn_role_permissions WHERE role_id = ?", [
-        JInt(id),
-      ]),
+      run("DELETE FROM lyn_role_permissions WHERE role_id = ?", [JInt(id)]),
     )
     list.try_each(keys(granted), fn(k) {
-      db.execute(
+      run(
         "INSERT INTO lyn_role_permissions (role_id, permission_key) VALUES (?, ?)",
         [JInt(id), JStr(k)],
       )
     })
     |> result.replace(id)
   })
-  with_id(list_roles(), id) |> result.replace_error("Role not found.")
+  use roles <- result.try(list_roles())
+  with_id(roles, id) |> result.replace_error(NotAllowed("Role not found."))
 }
 
-pub fn delete_role(id: Int) -> Result(Bool, String) {
+pub fn delete_role(id: Int) -> Result(Bool, Problem) {
   use _ <- result.try(ensure_tables())
   use <- changed
   use _ <- result.try(
     list.try_each(
       ["lyn_role_permissions", "lyn_group_roles", "lyn_user_roles"],
       fn(table) {
-        db.execute("DELETE FROM " <> table <> " WHERE role_id = ?", [JInt(id)])
+        run("DELETE FROM " <> table <> " WHERE role_id = ?", [JInt(id)])
       },
     ),
   )
-  db.execute("DELETE FROM lyn_roles WHERE id = ?", [JInt(id)])
-  |> result.map(fn(done) { done.0 > 0 })
+  change("DELETE FROM lyn_roles WHERE id = ?", [JInt(id)])
+  |> result.map(fn(gone) { gone > 0 })
 }
 
 // --- User groups ---
 
-pub fn list_groups() -> List(JVal) {
-  use <- bool.guard(!has_tables() || !db.has_table("lyn_user_groups"), [])
-  let roles = list_roles()
-  let role_ids =
-    rows("SELECT group_id, role_id FROM lyn_group_roles", [])
-    |> list.group(json.get_int(_, "group_id", 0))
-  let members =
-    rows("SELECT group_id, user_id FROM lyn_user_group_members", [])
-    |> list.group(json.get_int(_, "group_id", 0))
-  use g <- list.map(rows("SELECT * FROM lyn_user_groups ORDER BY name, id", []))
+/// (the roles and members of a group that isn't there aren't listed, nor a role that isn't)
+pub fn list_groups() -> Result(List(JVal), Problem) {
+  use there <- result.try(
+    have([
+      "lyn_roles", "lyn_role_permissions", "lyn_user_groups", "lyn_group_roles",
+      "lyn_user_group_members",
+    ]),
+  )
+  use <- bool.guard(!there, Ok([]))
+  use roles <- result.try(list_roles())
+  use given <- result.try(
+    rows("SELECT group_id, role_id FROM lyn_group_roles", []),
+  )
+  let role_ids = list.group(given, json.get_int(_, "group_id", 0))
+  use belong <- result.try(
+    rows("SELECT group_id, user_id FROM lyn_user_group_members", []),
+  )
+  let members = list.group(belong, json.get_int(_, "group_id", 0))
+  use found <- result.map(
+    rows("SELECT * FROM lyn_user_groups ORDER BY name, id", []),
+  )
+  use g <- list.map(found)
   let id = json.get_int(g, "id", 0)
   let of = fn(all) { result.unwrap(dict.get(all, id), []) }
-  let own_ids =
-    of(role_ids) |> ints("role_id") |> list.unique |> list.sort(int.compare)
-  let own = list.filter_map(own_ids, with_id(roles, _))
+  let own =
+    of(role_ids)
+    |> ints("role_id")
+    |> list.unique
+    |> list.sort(int.compare)
+    |> list.filter_map(with_id(roles, _))
   let member_ids =
     of(members)
     |> list.map(json.get_str(_, "user_id", ""))
@@ -461,7 +512,7 @@ pub fn list_groups() -> List(JVal) {
     #("slug", JStr(json.get_str(g, "slug", ""))),
     #("name", JStr(json.get_str(g, "name", ""))),
     #("description", JStr(json.get_str(g, "description", ""))),
-    #("roleIds", JArr(list.map(own_ids, JInt))),
+    #("roleIds", JArr(list.map(own, json.get(_, "id")))),
     #(
       "roles",
       JArr(list.map(own, pick(_, ["id", "slug", "name", "permissionCount"]))),
@@ -483,8 +534,9 @@ fn pick(row: JVal, names: List(String)) -> JVal {
 }
 
 /// The keys a group's members get; none for a group that isn't there.
-pub fn group_permissions(id: Int) -> List(String) {
-  with_id(list_groups(), id)
+pub fn group_permissions(id: Int) -> Result(List(String), Problem) {
+  use groups <- result.map(list_groups())
+  with_id(groups, id)
   |> result.map(texts_of(_, "effectivePermissions"))
   |> result.unwrap([])
 }
@@ -497,7 +549,7 @@ pub fn save_group(
   description: String,
   role_ids: List(Int),
   members: List(String),
-) -> Result(JVal, String) {
+) -> Result(JVal, Problem) {
   use _ <- result.try(ensure_tables())
   let role_ids = list.unique(role_ids)
   let members =
@@ -515,21 +567,23 @@ pub fn save_group(
       description,
     ))
     // A role that isn't there can't be judged now, and a later one could get its id
-    let known = rows("SELECT id FROM lyn_roles", []) |> ints("id")
+    use there <- result.try(rows("SELECT id FROM lyn_roles", []))
+    let known = ints(there, "id")
     use _ <- result.try(
       list.try_each(role_ids, fn(r) {
         case list.contains(known, r) {
           True -> Ok(Nil)
-          False -> Error("Role #" <> int.to_string(r) <> " not found.")
+          False ->
+            Error(NotAllowed("Role #" <> int.to_string(r) <> " not found."))
         }
       }),
     )
     let fill = fn(table, column, values: List(JVal)) {
       use _ <- result.try(
-        db.execute("DELETE FROM " <> table <> " WHERE group_id = ?", [JInt(id)]),
+        run("DELETE FROM " <> table <> " WHERE group_id = ?", [JInt(id)]),
       )
       list.try_each(values, fn(v) {
-        db.execute(
+        run(
           "INSERT INTO "
             <> table
             <> " (group_id, "
@@ -547,19 +601,21 @@ pub fn save_group(
     fill("lyn_user_group_members", "user_id", list.map(members, JStr))
     |> result.replace(id)
   })
-  with_id(list_groups(), id) |> result.replace_error("User group not found.")
+  use groups <- result.try(list_groups())
+  with_id(groups, id)
+  |> result.replace_error(NotAllowed("User group not found."))
 }
 
-pub fn delete_group(id: Int) -> Result(Bool, String) {
+pub fn delete_group(id: Int) -> Result(Bool, Problem) {
   use _ <- result.try(ensure_tables())
   use <- changed
   use _ <- result.try(
     list.try_each(["lyn_group_roles", "lyn_user_group_members"], fn(table) {
-      db.execute("DELETE FROM " <> table <> " WHERE group_id = ?", [JInt(id)])
+      run("DELETE FROM " <> table <> " WHERE group_id = ?", [JInt(id)])
     }),
   )
-  db.execute("DELETE FROM lyn_user_groups WHERE id = ?", [JInt(id)])
-  |> result.map(fn(done) { done.0 > 0 })
+  change("DELETE FROM lyn_user_groups WHERE id = ?", [JInt(id)])
+  |> result.map(fn(gone) { gone > 0 })
 }
 
 /// The row of a role or a user group; gives its id.
@@ -570,9 +626,9 @@ fn save_named(
   raw_name: String,
   raw_slug: String,
   raw_description: String,
-) -> Result(Int, String) {
+) -> Result(Int, Problem) {
   let name = string.trim(raw_name)
-  use <- bool.guard(name == "", Error(what <> " name is required."))
+  use <- bool.guard(name == "", Error(NotAllowed(what <> " name is required.")))
   let given = string.trim(raw_slug) != ""
   let slug = case given {
     True -> slug_of(raw_slug)
@@ -580,15 +636,15 @@ fn save_named(
   }
   let description = JStr(string.trim(raw_description))
   let now = JStr(ffi.datetime_iso())
-  let taken =
-    rows("SELECT id FROM " <> table <> " WHERE slug = ?", [JStr(slug)])
-    |> ints("id")
-    |> list.first
-    |> option.from_result
+  use same <- result.try(
+    rows("SELECT id FROM " <> table <> " WHERE slug = ?", [JStr(slug)]),
+  )
+  let taken = ints(same, "id") |> list.first |> option.from_result
   case id {
     None ->
       case taken {
-        Some(_) -> Error(what <> " slug '" <> slug <> "' already exists.")
+        Some(_) ->
+          Error(NotAllowed(what <> " slug '" <> slug <> "' already exists."))
         None ->
           db.insert_get_id(
             "INSERT INTO "
@@ -596,10 +652,11 @@ fn save_named(
               <> " (slug, name, description, created_at) VALUES (?, ?, ?, ?)",
             [JStr(slug), JStr(name), description, now],
           )
+          |> result.map_error(Broken)
       }
     Some(own) -> {
-      use #(there, _) <- result.try(
-        db.execute(
+      use there <- result.try(
+        change(
           "UPDATE "
             <> table
             <> " SET name = ?, description = ?, updated_at = ? WHERE id = ?",
@@ -607,12 +664,13 @@ fn save_named(
         ),
       )
       case there, given, taken {
-        0, _, _ -> Error(what <> " #" <> int.to_string(own) <> " not found.")
+        0, _, _ ->
+          Error(NotAllowed(what <> " #" <> int.to_string(own) <> " not found."))
         _, False, _ -> Ok(own)
         _, True, Some(other) if other != own ->
-          Error(what <> " slug '" <> slug <> "' is already in use.")
+          Error(NotAllowed(what <> " slug '" <> slug <> "' is already in use."))
         _, True, _ ->
-          db.execute("UPDATE " <> table <> " SET slug = ? WHERE id = ?", [
+          run("UPDATE " <> table <> " SET slug = ? WHERE id = ?", [
             JStr(slug),
             JInt(own),
           ])
@@ -639,18 +697,20 @@ pub type Membership {
   Membership(groups: List(JVal), roles: List(JVal))
 }
 
-pub fn membership(id: String, role: String) -> Membership {
-  let roles = list_roles()
+pub fn membership(id: String, role: String) -> Result(Membership, Problem) {
+  use roles <- result.try(list_roles())
+  use all_groups <- result.try(list_groups())
   let groups =
-    list.filter(list_groups(), fn(g) {
+    list.filter(all_groups, fn(g) {
       list.contains(texts_of(g, "memberIds"), id)
     })
-  let direct = case has_tables() && db.has_table("lyn_user_roles") {
+  use there <- result.try(have(["lyn_user_roles"]))
+  use direct <- result.map(case there {
     True ->
       rows("SELECT role_id FROM lyn_user_roles WHERE user_id = ?", [JStr(id)])
-      |> ints("role_id")
-    False -> []
-  }
+      |> result.map(ints(_, "role_id"))
+    False -> Ok([])
+  })
   let slug = key(role)
   let reasons =
     list.flatten([

@@ -380,9 +380,18 @@ pub fn after_commit(cb: fn() -> Nil) -> Nil {
 /// it all; inside another transaction it is a savepoint. `after_commit` callbacks run
 /// only when the outermost transaction was committed.
 pub fn transaction(body: fn() -> Result(a, String)) -> Result(a, String) {
+  transaction_or(fn(message) { message }, body)
+}
+
+/// As transaction, for a body with errors of its own; `failed` makes one of the
+/// database's message.
+pub fn transaction_or(
+  failed: fn(String) -> e,
+  body: fn() -> Result(a, e),
+) -> Result(a, e) {
   case tx_depth() {
-    0 -> outer_transaction(body)
-    depth -> savepoint(depth, body)
+    0 -> outer_transaction(failed, body)
+    depth -> savepoint(depth, failed, body)
   }
 }
 
@@ -393,13 +402,18 @@ fn tx_depth() -> Int {
   }
 }
 
-fn outer_transaction(body: fn() -> Result(a, String)) -> Result(a, String) {
-  use _ <- result.try(opened())
-  use _ <- result.try(sqlite_pin())
+fn outer_transaction(
+  failed: fn(String) -> e,
+  body: fn() -> Result(a, e),
+) -> Result(a, e) {
+  use _ <- result.try(opened() |> result.map_error(failed))
+  use _ <- result.try(sqlite_pin() |> result.map_error(failed))
   let outcome =
     ffi.ensure(
       fn() {
-        use _ <- result.try(execute("BEGIN IMMEDIATE", []))
+        use _ <- result.try(
+          execute("BEGIN IMMEDIATE", []) |> result.map_error(failed),
+        )
         ffi.pdict_put(tx_depth_key, 1)
         ffi.pdict_put(tx_after_key, [])
         case ffi.ensure_ok(body, fn() { execute("ROLLBACK", []) }) {
@@ -408,7 +422,7 @@ fn outer_transaction(body: fn() -> Result(a, String)) -> Result(a, String) {
               Ok(_) -> Ok(val)
               Error(e) -> {
                 let _ = execute("ROLLBACK", [])
-                Error(e)
+                Error(failed(e))
               }
             }
           Error(e) -> {
@@ -434,7 +448,11 @@ fn outer_transaction(body: fn() -> Result(a, String)) -> Result(a, String) {
   outcome
 }
 
-fn savepoint(depth: Int, body: fn() -> Result(a, String)) -> Result(a, String) {
+fn savepoint(
+  depth: Int,
+  failed: fn(String) -> e,
+  body: fn() -> Result(a, e),
+) -> Result(a, e) {
   let name = "lyn_sp_" <> int.to_string(depth)
   let hooks_before = ffi.pdict_get(tx_after_key)
   let undo = fn() {
@@ -446,7 +464,9 @@ fn savepoint(depth: Int, body: fn() -> Result(a, String)) -> Result(a, String) {
       Error(_) -> Nil
     }
   }
-  use _ <- result.try(execute("SAVEPOINT " <> name, []))
+  use _ <- result.try(
+    execute("SAVEPOINT " <> name, []) |> result.map_error(failed),
+  )
   ffi.pdict_put(tx_depth_key, depth + 1)
   let outcome =
     ffi.ensure(fn() { ffi.ensure_ok(body, undo) }, fn() {
@@ -456,7 +476,7 @@ fn savepoint(depth: Int, body: fn() -> Result(a, String)) -> Result(a, String) {
     Ok(val) ->
       case execute("RELEASE SAVEPOINT " <> name, []) {
         Ok(_) -> Ok(val)
-        Error(e) -> Error(e)
+        Error(e) -> Error(failed(e))
       }
     Error(e) -> {
       undo()

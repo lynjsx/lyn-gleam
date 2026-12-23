@@ -1102,6 +1102,80 @@ pub fn what_is_wrong_in_admin_is_named_test() {
   )
 }
 
+// --- Without its database ---
+
+/// Whether anybody has to sign in is written in the database: when that can't be read, the
+/// console doesn't take it for an app without accounts.
+pub fn nobody_comes_in_while_the_database_is_down_test() {
+  use b <- with_console(fn(c) { c })
+  let file = b.dir <> "/app.db"
+  let down = fn() {
+    ffi.write_file_utf8(file, string.repeat("no database ", 100))
+    |> should.be_ok
+    db.set_default("sqlite:" <> file)
+  }
+  let answers = fn(method, path, says) {
+    let res = testing.request(b.tc, method, path, [#("x-lyn-admin", "1")], <<>>)
+    #(path, res.status) |> should.equal(#(path, 500))
+    let assert Ok(told) = json.parse(testing.body_str(res))
+    json.get(told, "ok") |> should.equal(JBool(False))
+    bench.contains(json.get_str(told, "error", ""), says)
+  }
+  down()
+  let everywhere = fn(says) {
+    answers("GET", "/_lyn/admin", says)
+    answers("GET", "/_lyn/admin/login", says)
+    list.each(["schema", "rbac", "docs", "rbac/inspect?userId=1"], fn(action) {
+      answers("GET", api <> action, says)
+    })
+    list.each(["invoke", "login", "dev-login"], fn(action) {
+      answers("POST", api <> action, says)
+    })
+  }
+  everywhere("not a database")
+  {
+    use <- set([#("APP_ENV", "production")])
+    everywhere("Internal Server Error")
+  }
+  // An account of the settings needs no table to come in, and Access Control still says
+  // what is wrong instead of showing that nobody has a role
+  {
+    use <- set([#("LYN_ADMIN_PASSWORD", "a long password")])
+    enter(b, "admin", "a long password") |> should.equal(200)
+    list.each(["schema", "rbac", "rbac/inspect?userId=1"], fn(action) {
+      let answer = bench.admin(b, action, JNull)
+      #(action, answer.0) |> should.equal(#(action, 500))
+      bench.contains(bench.error_of(answer), "not a database")
+    })
+    let role = rbac(b, "roles", named("R", []))
+    role.0 |> should.equal(500)
+    bench.contains(bench.error_of(role), "not a database")
+    bench.admin(b, "docs", JNull).0 |> should.equal(200)
+  }
+  // Nobody has a permission from it, and once it is back everything is as before
+  permissions.allowed_for("x", JObj([#("id", JInt(1))])) |> should.be_false
+  ffi.rm_rf(file)
+  sql("CREATE TABLE users (id INTEGER PRIMARY KEY, role TEXT)", [])
+  inside(b) |> should.equal(401)
+}
+
+/// A message may hold an address with a password, whoever wrote it.
+pub fn errors_have_no_secrets_in_them_test() {
+  use b <- with_console(fn(c) { AdminConfig(..c, require_login: Some(False)) })
+  let address = "postgres://app:S3cr/et@1@db.example/x"
+  let fails = fn(id, handler) { admin.add(id, admin_item.options, handler) }
+  fails("says", fn(_, _) { Error("can't reach " <> address) })
+  fails("crashes", fn(_, _) { panic as { "can't reach " <> address } })
+  list.each(["says", "crashes"], fn(id) {
+    let answer =
+      bench.admin(b, "invoke", JObj([#("id", JStr("registered:" <> id))]))
+    { answer.0 >= 400 } |> should.be_true
+    bench.contains(bench.error_of(answer), "db.example/x")
+    string.contains(json.encode(answer.1), "S3cr") |> should.be_false
+    string.contains(json.encode(answer.1), "et@1") |> should.be_false
+  })
+}
+
 // --- Access Control ---
 
 fn rbac(b: Bench, action: String, body: List(#(String, JVal))) -> #(Int, JVal) {
@@ -1394,6 +1468,80 @@ pub fn the_same_twice_at_once_test() {
   made |> should.equal([200, 422, 422, 422, 422, 422])
   let gone = in_parallel(6, fn(_) { json_of(delete(b, "roles?id=1", JNull)).1 })
   list.count(gone, fn(d) { d == JBool(True) }) |> should.equal(1)
+}
+
+/// Rows that a deleted group or role left behind, or that somebody wrote by hand: not
+/// listed, and nobody has a permission from them.
+pub fn what_belongs_to_nothing_gives_nothing_test() {
+  use b <- open_console
+  rbac(b, "roles", named("R", [#("permissions", texts(["a.b"]))])).0
+  |> should.equal(200)
+  rbac(b, "groups", named("G", [#("roleIds", JArr([JInt(1)]))])).0
+  |> should.equal(200)
+  let add = fn(table, columns, values) {
+    sql("INSERT INTO " <> table <> " (" <> columns <> ") VALUES " <> values, [])
+  }
+  add("lyn_group_roles", "group_id, role_id", "(9, 1), (1, 8)")
+  add("lyn_user_group_members", "group_id, user_id", "(9, '2'), (1, '3')")
+  add("lyn_user_roles", "user_id, role_id", "('2', 8)")
+  add("lyn_role_permissions", "role_id, permission_key", "(8, 'secret.key')")
+  let assert #(200, all) = bench.admin(b, "rbac", JNull)
+  let assert [role] = json.get_arr(all, "roles")
+  #(json.get(role, "groupIds"), json.get(role, "groupCount"))
+  |> should.equal(#(JArr([JInt(1)]), JInt(1)))
+  let assert [group] = json.get_arr(all, "groups")
+  #(json.get(group, "roleIds"), json.get(group, "effectivePermissions"))
+  |> should.equal(#(JArr([JInt(1)]), texts(["a.b"])))
+  let may = fn(user, key) {
+    permissions.allowed_for(key, JObj([#("id", JInt(user))]))
+  }
+  #(may(2, "a.b"), may(2, "secret.key"), may(3, "a.b"), may(3, "secret.key"))
+  |> should.equal(#(False, False, True, False))
+  let assert #(200, who) = bench.admin(b, "rbac/inspect?userId=2", JNull)
+  #(json.get(who, "groups"), json.get(who, "roles"))
+  |> should.equal(#(JArr([]), JArr([])))
+}
+
+/// `id` is what the app finds an account by, whatever the table's key is called; and an
+/// account without one is nobody.
+pub fn the_id_that_accounts_are_found_by_test() {
+  use b <- open_console
+  sql("DROP TABLE users", [])
+  sql(
+    "CREATE TABLE users (user_id INTEGER PRIMARY KEY, id TEXT, name TEXT, email TEXT, role TEXT)",
+    [],
+  )
+  sql(
+    "INSERT INTO users VALUES (1, 'b-2', 'Ada', 'a@example.com', 'admin'), (2, '1', 'Bo', 'b@example.com', 'x'), (3, NULL, 'No', 'n@example.com', 'x')",
+    [],
+  )
+  let assert #(200, all) = bench.admin(b, "rbac", JNull)
+  json.get_arr(all, "users")
+  |> list.map(fn(u) {
+    #(json.get_str(u, "id", ""), json.get_str(u, "name", ""))
+  })
+  |> should.equal([#("1", "Bo"), #("b-2", "Ada")])
+  rbac(b, "roles", named("R", [#("permissions", texts(["a.b"]))])).0
+  |> should.equal(200)
+  rbac(
+    b,
+    "groups",
+    named("G", [
+      #("roleIds", JArr([JInt(1)])),
+      #("memberIds", texts(["1"])),
+    ]),
+  ).0
+  |> should.equal(200)
+  // Bo's: the group's 1 isn't Ada's `user_id`
+  let has = fn(id) {
+    let assert Ok(account) = auth.find_account(id, "")
+    #(
+      json.get_str(account, "name", ""),
+      permissions.allowed_for("a.b", account),
+    )
+  }
+  has("1") |> should.equal(#("Bo", True))
+  has("b-2") |> should.equal(#("Ada", False))
 }
 
 /// Roles given to one user, and the role that `role` of the account names.

@@ -38,6 +38,7 @@ import lyn/graph
 import lyn/html
 import lyn/http.{type Request, type Response, Request}
 import lyn/json.{type JVal, JArr, JBool, JFloat, JInt, JNull, JObj, JStr}
+import lyn/mask
 import lyn/middleware
 import lyn/permissions
 import lyn/port_info
@@ -271,6 +272,20 @@ pub fn has_env_account() -> Bool {
   }
 }
 
+/// Who may come in is written in the database. When it can't be read, that isn't known, so
+/// nobody does: without this a developer's console would open as if there were no accounts.
+fn unreadable(v: Visit) -> Result(Nil, Response) {
+  let asks_it =
+    db.is_configured()
+    && v.cfg.authenticate == None
+    && settings() == NoAccount
+    && accounts() == Error(Nil)
+  use <- bool.guard(!asks_it, Ok(Nil))
+  db.columns("users")
+  |> result.replace(Nil)
+  |> result.map_error(fn(message) { fail(500, crashed(message)) })
+}
+
 fn has_users_table() -> Bool {
   db.is_configured()
   && list.any(result.unwrap(db.columns("users"), []), fn(c) { c.name == "id" })
@@ -430,6 +445,7 @@ fn route(sub: String, v: Visit) -> Response {
         is_loopback_dev(v.cfg) && !visitor.is_local(v.req),
         fn() { not_local(v.req) },
       )
+      use <- unless(unreadable(v))
       case sub {
         "/login" -> page(v, fn() { login_page(v) })
         "/api/login" -> sign(v, login)
@@ -456,6 +472,13 @@ fn route(sub: String, v: Visit) -> Response {
         }
       }
     }
+  }
+}
+
+fn unless(refused: Result(Nil, Response), next: fn() -> Response) -> Response {
+  case refused {
+    Error(res) -> res
+    Ok(_) -> next()
   }
 }
 
@@ -503,13 +526,15 @@ fn admin_call(req: Request) -> Result(Nil, Response) {
 fn answered(action: fn() -> Answer) -> Response {
   case ffi.attempt(action) {
     Ok(Ok(res)) -> res
-    Ok(Error(Refused(status, message))) -> fail(status, message)
+    Ok(Error(Refused(status, message))) -> fail(status, mask.message(message))
     Error(message) -> fail(500, crashed(message))
   }
 }
 
-/// What went wrong is for the log, and while developing for the page too.
+/// What went wrong is for the log, and while developing for the page too; without the
+/// secrets that may stand in it.
 fn crashed(message: String) -> String {
+  let message = mask.message(message)
   ffi.write_stderr("[lyn] Admin Console: " <> message <> "\n")
   case env.is_production() {
     True -> "Internal Server Error"
@@ -1128,6 +1153,9 @@ fn api(action: String, v: Visit) -> Answer {
 fn schema(v: Visit) -> Answer {
   let #(items, groups) =
     discover(v, ability(v.cfg) != "" || v.cfg.guard != None)
+  use objects <- from_database(rbac.catalog(permission_keys(v)))
+  use roles <- from_database(rbac.list_roles())
+  use user_groups <- from_database(rbac.list_groups())
   let count = fn(kind) { list.count(items, fn(i) { i.kind == kind }) }
   let number = fn(n) { JInt(n) }
   let user = case v.console {
@@ -1158,9 +1186,9 @@ fn schema(v: Visit) -> Answer {
     #(
       "rbacSummary",
       JObj([
-        #("permissions", number(list.length(rbac.catalog(permission_keys(v))))),
-        #("roles", number(list.length(rbac.list_roles()))),
-        #("groups", number(list.length(rbac.list_groups()))),
+        #("permissions", number(list.length(objects))),
+        #("roles", number(list.length(roles))),
+        #("groups", number(list.length(user_groups))),
       ]),
     ),
     #(
@@ -1893,7 +1921,7 @@ fn invoke(v: Visit) -> Answer {
           [
             #("ok", JBool(False)),
             #("status", JInt(status)),
-            #("error", JStr(message)),
+            #("error", JStr(mask.message(message))),
             #("durationMs", took),
           ],
           more,
@@ -2203,12 +2231,18 @@ fn permission_keys(v: Visit) -> List(#(String, JVal)) {
 }
 
 fn access_control(v: Visit) -> Answer {
+  use objects <- from_database(rbac.catalog(permission_keys(v)))
+  use roles <- from_database(rbac.list_roles())
+  use groups <- from_database(rbac.list_groups())
+  // (nobody can be told from another without an id)
+  let users =
+    list.filter(auth.accounts(200), fn(u) { json.get_str(u, "id", "") != "" })
   ok([
     #("dbAvailable", JBool(db.is_configured())),
-    #("permissions", JArr(rbac.catalog(permission_keys(v)))),
-    #("roles", JArr(rbac.list_roles())),
-    #("groups", JArr(rbac.list_groups())),
-    #("users", JArr(list.map(auth.accounts(200), listed_user))),
+    #("permissions", JArr(objects)),
+    #("roles", JArr(roles)),
+    #("groups", JArr(groups)),
+    #("users", JArr(list.map(users, listed_user))),
   ])
 }
 
@@ -2230,9 +2264,16 @@ fn listed_user(u: JVal) -> JVal {
   ])
 }
 
-/// A mistake in what was sent.
-fn or_422(done: Result(a, String)) -> Result(a, Refused) {
-  result.map_error(done, Refused(422, _))
+/// A mistake in what was sent, or a database that fails.
+fn from_database(
+  done: Result(a, rbac.Problem),
+  next: fn(a) -> Result(b, Refused),
+) -> Result(b, Refused) {
+  case done {
+    Ok(value) -> next(value)
+    Error(rbac.NotAllowed(message)) -> Error(Refused(422, message))
+    Error(rbac.Broken(message)) -> Error(Refused(500, crashed(message)))
+  }
 }
 
 /// What to delete: the body's field or, without a body, the query's.
@@ -2250,9 +2291,12 @@ fn save_permission(v: Visit) -> Answer {
   use category <- result.try(dev_json.text(body, "category"))
   use description <- result.try(dev_json.text(body, "description"))
   use _ <- result.try(may_hand_out(v, [key]))
-  use saved <- result.try(
-    or_422(rbac.save_permission(key, label, category, description)),
-  )
+  use saved <- from_database(rbac.save_permission(
+    key,
+    label,
+    category,
+    description,
+  ))
   ok([#("permission", saved)])
 }
 
@@ -2266,7 +2310,7 @@ fn delete_permission(v: Visit) -> Answer {
   ))
   // (it is taken away from every role that has it)
   use _ <- result.try(may_hand_out(v, [key]))
-  use gone <- result.try(or_422(rbac.delete_permission(key)))
+  use gone <- from_database(rbac.delete_permission(key))
   ok([#("deleted", JBool(gone))])
 }
 
@@ -2284,13 +2328,15 @@ fn save_role(v: Visit) -> Answer {
   use slug <- result.try(dev_json.text(body, "slug"))
   use description <- result.try(dev_json.text(body, "description"))
   use keys <- result.try(dev_json.texts(body, "permissions"))
-  use _ <- result.try(may_hand_out(
-    v,
-    list.append(keys, rbac.role_permissions(id)),
+  use before <- from_database(rbac.role_permissions(id))
+  use _ <- result.try(may_hand_out(v, list.append(keys, before)))
+  use saved <- from_database(rbac.save_role(
+    an_id(id),
+    name,
+    slug,
+    description,
+    keys,
   ))
-  use saved <- result.try(
-    or_422(rbac.save_role(an_id(id), name, slug, description, keys)),
-  )
   ok([#("role", saved)])
 }
 
@@ -2298,8 +2344,9 @@ fn delete_role(v: Visit) -> Answer {
   use body <- result.try(to_delete(v, "id"))
   use id <- result.try(dev_json.row_id(body, "id"))
   use <- bool.guard(id == 0, Error(Refused(400, "Role id is required")))
-  use _ <- result.try(may_hand_out(v, rbac.role_permissions(id)))
-  use gone <- result.try(or_422(rbac.delete_role(id)))
+  use before <- from_database(rbac.role_permissions(id))
+  use _ <- result.try(may_hand_out(v, before))
+  use gone <- from_database(rbac.delete_role(id))
   ok([#("deleted", JBool(gone))])
 }
 
@@ -2311,23 +2358,17 @@ fn save_group(v: Visit) -> Answer {
   use description <- result.try(dev_json.text(body, "description"))
   use role_ids <- result.try(dev_json.row_ids(body, "roleIds"))
   use members <- result.try(dev_json.texts(body, "memberIds"))
-  use _ <- result.try(may_hand_out(
-    v,
-    list.append(
-      list.flat_map(role_ids, rbac.role_permissions),
-      rbac.group_permissions(id),
-    ),
+  use given <- from_database(list.try_map(role_ids, rbac.role_permissions))
+  use before <- from_database(rbac.group_permissions(id))
+  use _ <- result.try(may_hand_out(v, list.append(list.flatten(given), before)))
+  use saved <- from_database(rbac.save_group(
+    an_id(id),
+    name,
+    slug,
+    description,
+    role_ids,
+    members,
   ))
-  use saved <- result.try(
-    or_422(rbac.save_group(
-      an_id(id),
-      name,
-      slug,
-      description,
-      role_ids,
-      members,
-    )),
-  )
   ok([#("group", saved)])
 }
 
@@ -2335,8 +2376,9 @@ fn delete_group(v: Visit) -> Answer {
   use body <- result.try(to_delete(v, "id"))
   use id <- result.try(dev_json.row_id(body, "id"))
   use <- bool.guard(id == 0, Error(Refused(400, "User group id is required")))
-  use _ <- result.try(may_hand_out(v, rbac.group_permissions(id)))
-  use gone <- result.try(or_422(rbac.delete_group(id)))
+  use before <- from_database(rbac.group_permissions(id))
+  use _ <- result.try(may_hand_out(v, before))
+  use gone <- from_database(rbac.delete_group(id))
   ok([#("deleted", JBool(gone))])
 }
 
@@ -2345,8 +2387,10 @@ fn inspect(v: Visit) -> Answer {
   use <- bool.guard(id == "", Error(Refused(400, "Specify userId")))
   let account = auth.find_account(id, "")
   let user = result.unwrap(account, JObj([#("id", JStr(id))]))
-  let rbac.Membership(groups, roles) =
-    rbac.membership(id, json.get_str(user, "role", ""))
+  use rbac.Membership(groups, roles) <- from_database(rbac.membership(
+    id,
+    json.get_str(user, "role", ""),
+  ))
   // (without a list of accounts, whoever has a group or a role is somebody)
   let is_somebody =
     result.is_ok(account)
