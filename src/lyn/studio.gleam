@@ -956,7 +956,7 @@ fn run_query(c: Context) -> Result(Response, Refused) {
         left_open,
         Error(Refused(
           422,
-          "Nothing was kept: this began a transaction and didn't end it, so it was rolled back",
+          "This began a transaction and didn't end it, so what it did since then was rolled back",
         )),
       )
       ok(
