@@ -46,3 +46,29 @@ pub fn csv_cells_are_not_formulas_test() {
   validation.csv_row(["=1+1", "@x", "-5", "+3.5", "-a", "a=b", "\t=1"])
   |> should.equal("'=1+1,'@x,-5,+3.5,'-a,a=b,'\t=1")
 }
+
+/// What is checked is what the app stores: a line end behind an address is part of it.
+pub fn a_value_is_checked_as_it_is_test() {
+  let wrong = fn(value, rules) {
+    #(value, rules, says(JStr(value), rules) != [])
+    |> should.equal(#(value, rules, True))
+  }
+  wrong("a@b.example\n", "email")
+  wrong(" a@b.example", "email")
+  wrong("https://b.example/\n", "url")
+  wrong("https://", "url")
+  wrong("javascript:https://b.example", "url")
+  wrong("red\n", "in:red,blue")
+  wrong("ab  ", "max:3")
+  wrong("       a", "min:8")
+  list.each(
+    [
+      #("a@b.example", "email"),
+      #("https://b.example/a?b=c", "url"),
+      #("red", "in:red,blue"),
+      #(" 12 ", "int|max:12"),
+      #(" ", "email|url|in:a|max:0|int"),
+    ],
+    fn(c) { says(JStr(c.0), c.1) |> should.equal([]) },
+  )
+}

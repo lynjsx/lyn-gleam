@@ -44,7 +44,7 @@ fn rate(
     Ok(#(max_hits, window)) -> {
       let hit =
         middleware.rate_limit_hit(
-          "attr:" <> scope <> ":" <> req.remote_addr,
+          "attr:" <> scope <> ":" <> http.network(req.remote_addr),
           max_hits,
           window,
         )

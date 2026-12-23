@@ -13,6 +13,8 @@ import lyn/json.{type JVal, JFloat, JInt}
 ///
 /// `min` and `max` count characters. They compare numbers when the value is a number, or
 /// with `int` or `numeric` among the rules: the password "99999" isn't "at least 8".
+/// `email`, `url`, `in` and `max` look at the value as it is, blanks and line ends
+/// included; the others leave out those around it.
 /// A field that is empty only fails `required`. A rule with another name stops the
 /// program, because it would check nothing.
 pub fn validate(
@@ -23,14 +25,15 @@ pub fn validate(
     list.flat_map(rules, fn(pair) {
       let #(field, rule_str) = pair
       let val = json.get(data, field)
-      let text = string.trim(json.as_str(val))
+      let whole = json.as_str(val)
+      let text = string.trim(whole)
       let rs = string.split(rule_str, "|") |> list.filter(fn(r) { r != "" })
       let counts = case val {
         JInt(_) | JFloat(_) -> True
         _ -> list.any(rs, list.contains(["int", "integer", "numeric"], _))
       }
       list.filter_map(rs, fn(rule) {
-        case broken(rule, text, counts) {
+        case broken(rule, text, whole, counts) {
           "" -> Error(Nil)
           said -> Ok(#(field, field <> " " <> said))
         }
@@ -43,7 +46,7 @@ pub fn validate(
 }
 
 /// What is wrong with the value, or "".
-fn broken(rule: String, text: String, counts: Bool) -> String {
+fn broken(rule: String, text: String, whole: String, counts: Bool) -> String {
   let unless = fn(ok, said) {
     case ok || text == "" {
       True -> ""
@@ -58,7 +61,7 @@ fn broken(rule: String, text: String, counts: Bool) -> String {
       }
     "email", _ ->
       unless(
-        ffi.regex_match(text, "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$"),
+        ffi.regex_match(whole, "\\A[^@\\s]+@[^@\\s]+\\.[^@\\s]+\\z"),
         "must be a valid email",
       )
     "int", _ | "integer", _ ->
@@ -66,8 +69,7 @@ fn broken(rule: String, text: String, counts: Bool) -> String {
     "numeric", _ -> unless(result.is_ok(number(text)), "must be numeric")
     "url", _ ->
       unless(
-        string.starts_with(text, "http://")
-          || string.starts_with(text, "https://"),
+        ffi.regex_match(whole, "\\Ahttps?://[^\\s]+\\z"),
         "must be a valid URL",
       )
     _, Ok(#("min", n)) ->
@@ -77,15 +79,22 @@ fn broken(rule: String, text: String, counts: Bool) -> String {
       )
     _, Ok(#("max", n)) ->
       unless(
-        size(text, counts) <=. limit(rule, n),
+        size(whole_or(text, whole, counts), counts) <=. limit(rule, n),
         "must be at most " <> n <> unit(counts),
       )
     _, Ok(#("in", names)) ->
       unless(
-        list.contains(string.split(names, ","), text),
+        list.contains(string.split(names, ","), whole),
         "must be one of: " <> names,
       )
     _, _ -> panic as { "There is no validation rule \"" <> rule <> "\"" }
+  }
+}
+
+fn whole_or(text: String, whole: String, counts: Bool) -> String {
+  case counts {
+    True -> text
+    False -> whole
   }
 }
 

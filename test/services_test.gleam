@@ -30,7 +30,7 @@ fn redis_server() -> Int
 fn in_parallel(n: Int, run: fn(Int) -> a) -> List(a)
 
 fn temp(name: String) -> String {
-  "/tmp/lyn-gleam-" <> name <> "-" <> crypto.random_hex(4)
+  ffi.temporary_folder() <> "/lyn-gleam-" <> name <> "-" <> crypto.random_hex(4)
 }
 
 fn with_db(run: fn() -> a) -> a {

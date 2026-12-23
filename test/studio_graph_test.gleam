@@ -32,7 +32,8 @@ fn strs(items: List(String)) -> JVal {
 }
 
 pub fn component_graph_test() {
-  let dir = "/tmp/lyn-gleam-graph-" <> crypto.random_hex(4)
+  let dir =
+    ffi.temporary_folder() <> "/lyn-gleam-graph-" <> crypto.random_hex(4)
   write(
     dir,
     "ui/pages/layout.lyngl",

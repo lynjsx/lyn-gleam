@@ -5,7 +5,7 @@
 %%   LYN_MAX_CONNECTIONS  connections at the same time     (1000)
 %%   LYN_HEAD_TIMEOUT_MS  time for the whole request head  (10000)
 -module(lyn_http_ffi).
--export([listen/3, stop/1]).
+-export([listen/3, stop/1, network/1]).
 
 -define(MAX_HEAD, 65536).
 -define(BODY_MS, 120000).    %% for the whole body
@@ -40,6 +40,15 @@ stop({Pid, _}) when is_pid(Pid) ->
     Mon = erlang:monitor(process, Pid),
     Pid ! stop,
     receive {'DOWN', Mon, process, Pid, _} -> nil after 2000 -> erlang:demonitor(Mon, [flush]), nil end.
+
+%% Whom an address counts as: an IPv6 visitor has a whole /64 of them, and may use another one for each request
+network(Text) ->
+    case inet:parse_ipv6strict_address(unicode:characters_to_list(Text)) of
+        {ok, {0, 0, 0, 0, 0, 16#FFFF, A, B}} -> list_to_binary(inet:ntoa({A bsr 8, A band 255, B bsr 8, B band 255}));
+        {ok, {0, 0, 0, 0, _, _, _, _}} -> Text;
+        {ok, {A, B, C, D, _, _, _, _}} -> list_to_binary([inet:ntoa({A, B, C, D, 0, 0, 0, 0}), "/64"]);
+        _ -> Text
+    end.
 
 number(Name, Default) ->
     case os:getenv(Name) of

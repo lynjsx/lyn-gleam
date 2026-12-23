@@ -6,7 +6,7 @@
 
 -include_lib("kernel/include/file.hrl").
 
--export([folder/1, sweep/0, sweep/1]).
+-export([folder/1, place/0, sweep/0, sweep/1]).
 
 %% A program that was just started may still have to read its folder, although its server is gone
 -define(YOUNG_SECONDS, 60).
@@ -21,6 +21,9 @@ folder(Kind) ->
         {error, Why} ->
             {error, unicode:characters_to_binary(["The folder for temporary files can't be written: ", file:format_error(Why)])}
     end.
+
+%% The folder for temporary files, as text
+place() -> unicode:characters_to_binary(base()).
 
 base() -> filename:absname(case os:getenv("TMPDIR") of T when is_list(T), T =/= "" -> T; _ -> "/tmp" end).
 

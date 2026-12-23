@@ -21,7 +21,7 @@ fn errors(dir: String) -> String {
 }
 
 pub fn generated_projects_and_files_compile_test() {
-  let dir = "/tmp/lyn-gleam-new-" <> crypto.random_hex(4)
+  let dir = ffi.temporary_folder() <> "/lyn-gleam-new-" <> crypto.random_hex(4)
   cli.run(["new", dir]) |> should.equal(0)
   errors(dir) |> should.equal("")
   list.each(
@@ -45,7 +45,7 @@ pub fn generated_projects_and_files_compile_test() {
 }
 
 pub fn the_editor_gets_the_errors_of_the_text_it_has_test() {
-  let dir = "/tmp/lyn-gleam-lsp-" <> crypto.random_hex(4)
+  let dir = ffi.temporary_folder() <> "/lyn-gleam-lsp-" <> crypto.random_hex(4)
   cli.run(["new", dir]) |> should.equal(0)
   let file = dir <> "/ui/pages/index.lyngl"
   let assert Ok(text) = ffi.read_file_utf8(file)
@@ -160,7 +160,8 @@ fn lsp_last(frames: List(json.JVal), uri: String) -> List(#(Int, String)) {
 }
 
 pub fn the_editor_server_stays_up_and_reports_each_text_test() {
-  let dir = "/tmp/lyn-gleam-lsp-up-" <> crypto.random_hex(4)
+  let dir =
+    ffi.temporary_folder() <> "/lyn-gleam-lsp-up-" <> crypto.random_hex(4)
   cli.run(["new", dir]) |> should.equal(0)
   let page = fn(name, component) {
     let path = dir <> "/ui/pages/" <> name <> ".lyngl"
@@ -273,7 +274,8 @@ fn lsp_doc(
 
 /// The same server as `bin/lyngl lsp`, in this program (so that coverage counts it).
 pub fn the_editor_server_in_this_program_test() {
-  let dir = "/tmp/lyn-gleam-lsp-vm-" <> crypto.random_hex(4)
+  let dir =
+    ffi.temporary_folder() <> "/lyn-gleam-lsp-vm-" <> crypto.random_hex(4)
   cli.run(["new", dir]) |> should.equal(0)
   let page = fn(name, component, text) {
     let path = dir <> "/ui/pages/" <> name <> ".lyngl"
@@ -297,7 +299,11 @@ pub fn the_editor_server_in_this_program_test() {
     )
   let #(saved, saved_text) = page("saved", "Saved", lsp_page)
   let outside =
-    "file:///tmp/lyn-gleam-no-app-" <> crypto.random_hex(4) <> "/x.lyngl"
+    "file://"
+    <> ffi.temporary_folder()
+    <> "/lyn-gleam-no-app-"
+    <> crypto.random_hex(4)
+    <> "/x.lyngl"
   let input =
     string.concat([
       // (a header the server doesn't need, in any case)

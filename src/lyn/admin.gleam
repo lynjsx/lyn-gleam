@@ -802,7 +802,7 @@ fn shown(u: JVal) -> JVal {
 // --- Signing in ---
 
 fn login(v: Visit) -> Answer {
-  let address = v.req.remote_addr
+  let address = http.network(v.req.remote_addr)
   use _ <- result.try(limited("admin-login:" <> address, 10, 60))
   use body <- result.try(dev_json.body(v.req))
   let field = case json.has_key(body, "email") {

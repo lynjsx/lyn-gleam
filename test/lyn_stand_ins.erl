@@ -34,7 +34,7 @@ smtp(Mode) ->
         server_chain => #{root => Key, intermediates => [], peer => [{extensions, [San]} | Key]},
         client_chain => #{root => Key, intermediates => [], peer => Key}}),
     Pem = public_key:pem_encode([{'Certificate', C, not_encrypted} || C <- proplists:get_value(cacerts, Client)]),
-    Ca = "/tmp/lyn-gleam-ca-" ++ os:getpid() ++ "-" ++ integer_to_list(erlang:unique_integer([positive])) ++ ".pem",
+    Ca = os:getenv("TMPDIR", "/tmp") ++ "/lyn-gleam-ca-" ++ os:getpid() ++ "-" ++ integer_to_list(erlang:unique_integer([positive])) ++ ".pem",
     ok = file:write_file(Ca, Pem),
     Tls = [{K, V} || {K, V} <- Server, K =/= cacerts] ++ [{cacerts, proplists:get_value(cacerts, Server)}, {verify, verify_none}],
     Port = serve([{packet, line}], fun(S) ->

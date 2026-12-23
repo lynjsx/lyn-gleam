@@ -1,5 +1,6 @@
 //// What guards a page or a server function, from the annotation in a `.lyngl` file to the answer.
 
+import bench
 import gleam/list
 import gleam/string
 import gleeunit/should
@@ -400,4 +401,39 @@ pub fn the_account_of_the_settings_test() {
   new_session |> should.be_true
   nobody |> should.equal(JNull)
   [after_change, again, signed_out] |> should.equal([401, 200, 401])
+}
+
+/// An IPv6 visitor has a whole network of addresses and may use another one each time.
+pub fn limits_count_a_network_test() {
+  list.each(
+    [
+      #("2001:db8:1:2:3:4:5:6", "2001:db8:1:2::/64"),
+      #("2001:DB8:1:2::1", "2001:db8:1:2::/64"),
+      #("2001:db8:1:3::1", "2001:db8:1:3::/64"),
+      #("::ffff:192.0.2.7", "192.0.2.7"),
+      #("::1", "::1"),
+      #("192.0.2.7", "192.0.2.7"),
+      #("fe80::1%en0", "fe80::/64"),
+      #("unknown", "unknown"),
+      #("", ""),
+    ],
+    fn(c) { #(c.0, http.network(c.0)) |> should.equal(c) },
+  )
+  bench.clean()
+  let from = fn(address) { http.new_request("GET", "/", [], <<>>, address) }
+  let limited = middleware.rate_limit_middleware("net", 2, 60)(_, fn(_) {
+    http.response_text("ok", 200)
+  })
+  let ask = fn(address) { limited(from(address)).status }
+  list.map(
+    ["2001:db8::1", "2001:db8::2", "2001:db8::3", "2001:db8:0:1::3"],
+    ask,
+  )
+  |> should.equal([200, 200, 429, 200])
+  list.each(list.repeat(Nil, 20), fn(_) {
+    auth.signin_failed("a", from("2001:db8::1"))
+  })
+  auth.signin_allowed("b", from("2001:db8::ffff")) |> should.be_false
+  auth.signin_allowed("b", from("2001:db8:0:9::1")) |> should.be_true
+  bench.clean()
 }

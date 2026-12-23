@@ -100,10 +100,13 @@ pub fn generate(
       <> " is the most",
     ),
   )
-  let there = case db.is_configured() {
-    True -> result.unwrap(db.tables(), [])
-    False -> []
-  }
+  // (a database that can't be read isn't one without this table)
+  use there <- result.try(case db.is_configured() {
+    True ->
+      db.tables()
+      |> result.map_error(fn(e) { "The database can't be read: " <> e })
+    False -> Ok([])
+  })
   use #(table, exists) <- result.try(table_for(model, there))
   use #(fields, key) <- result.try(case exists {
     True -> existing(table, given)

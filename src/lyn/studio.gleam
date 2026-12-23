@@ -1643,6 +1643,10 @@ fn crud_page(c: Context) -> Result(Response, Refused) {
     400,
     "Model or table name is required",
   ))
+  use _ <- result.try(case db.is_configured() {
+    True -> from_app(db.tables())
+    False -> Ok([])
+  })
   use fields <- result.try(dev_json.trimmed(body, "fields"))
   use virtual <- result.try(dev_json.flag(body, "virtual"))
   use with_auth <- result.try(dev_json.flag(body, "auth"))

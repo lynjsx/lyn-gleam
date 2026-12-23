@@ -212,12 +212,12 @@ pub fn session_destroy() -> Nil {
 /// twenty from one address, within a minute. Count failures with `signin_failed`.
 pub fn signin_allowed(login: String, req: Request) -> Bool {
   hits("signin:" <> string.lowercase(login), 0) < 5
-  && hits("signin-ip:" <> req.remote_addr, 0) < 20
+  && hits("signin-ip:" <> http.network(req.remote_addr), 0) < 20
 }
 
 pub fn signin_failed(login: String, req: Request) -> Nil {
   hits("signin:" <> string.lowercase(login), 1)
-  hits("signin-ip:" <> req.remote_addr, 1)
+  hits("signin-ip:" <> http.network(req.remote_addr), 1)
   Nil
 }
 

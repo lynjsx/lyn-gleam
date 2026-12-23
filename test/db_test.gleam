@@ -15,7 +15,11 @@ fn in_parallel(n: Int, run: fn(Int) -> a) -> List(a)
 fn crash_in_process(run: fn() -> a) -> Nil
 
 fn with_db(run: fn() -> a) -> a {
-  let path = "/tmp/lyn-gleam-dbt-" <> ffi.random_hex(6) <> ".sqlite"
+  let path =
+    ffi.temporary_folder()
+    <> "/lyn-gleam-dbt-"
+    <> ffi.random_hex(6)
+    <> ".sqlite"
   let assert Ok(_) = db.connect("sqlite:" <> path)
   let assert Ok(_) =
     db.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, v)", [])

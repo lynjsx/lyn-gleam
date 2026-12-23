@@ -10,6 +10,7 @@ import gleam/string
 import gleeunit/should
 import lyn/app
 import lyn/auth
+import lyn/config
 import lyn/crud
 import lyn/crud_rows
 import lyn/db
@@ -133,7 +134,17 @@ pub fn a_page_for_a_table_that_is_there_test() {
   wrong([#("price", JStr("1,5"))], "Price must be a number")
   wrong([#("body", JArr([]))], "Body must be a single value")
   wrong([#("views", JNull)], "Views is required")
-  save(JInt(1), []) |> should.equal(JStr("Title is required"))
+  save(JInt(1), [#("title", JStr(" "))])
+  |> should.equal(JStr("Title is required"))
+  // A call that leaves columns out leaves them as they are
+  let row = fn() {
+    db.first("SELECT * FROM posts WHERE id = 1", []) |> should.be_ok
+  }
+  let before = row()
+  save(JInt(1), []) |> should.equal(JStr(""))
+  row() |> should.equal(before)
+  save(JInt(1), [#("email", JStr("a@b.example"))]) |> should.equal(JStr(""))
+  row() |> should.equal(json.set(before, "email", JStr("a@b.example")))
   save(JInt(99), [title, #("views", JInt(1))])
   |> should.equal(JStr("This row isn't there any more"))
   save(JInt(1), [
@@ -482,4 +493,30 @@ pub fn wrong_arguments_test() {
   crud_rows.delete("gone", JInt(1)) |> should.be_error
   list.map(["order_date", "order-date", "éa b", "__"], crud_rows.label)
   |> should.equal(["Order Date", "Order Date", "Éa B", "__"])
+}
+
+/// A database that can't be read isn't one without this table: no second migration for it.
+pub fn a_database_that_cannot_be_read_test() {
+  use b <- with_app([])
+  let file = b.dir <> "/app.db"
+  ffi.write_file_utf8(file, string.repeat("no database ", 100)) |> should.be_ok
+  db.connect("sqlite:" <> file) |> result.unwrap(Nil)
+  db.disconnect()
+  db.set_default("sqlite:" <> file)
+  list.each(["", "title:string"], fn(fields) {
+    let answer = make(b, [#("model", JStr("Post")), #("fields", JStr(fields))])
+    #(answer.0, bench.error_of(answer))
+    |> should.equal(#(500, "file is not a database"))
+  })
+  let options =
+    crud.Options(
+      fields: "title:string",
+      virtual: False,
+      auth: False,
+      overwrite: False,
+    )
+  crud.generate("Post", config.load(b.dir), options)
+  |> should.equal(Error("The database can't be read: file is not a database"))
+  ffi.file_exists(b.dir <> "/ui/pages/posts.lyngl") |> should.be_false
+  ffi.file_exists(b.dir <> "/database/migrations") |> should.be_false
 }

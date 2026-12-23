@@ -22,7 +22,7 @@ my-app/
 │   ├── app.sqlite        the default SQLite database (created on first use, gitignored)
 │   └── migrations/       migrations, run in file-name order
 ├── src/                  server code in Gleam, with the bootstrap: src/boot.gleam
-└── test/                 optional: gleam test
+└── test/                 the app's tests: lyngl test
 ```
 
 Other folders under `ui/` are yours: `ui/admin/` for functions of the Admin Console, `ui/billing/` for a team's feature. Every source
@@ -109,8 +109,8 @@ Projects made before this layout keep working unchanged:
 ## What `lyngl new` writes
 
 `lyn.json` with every key above, `.env` with a random `APP_KEY`, `.gitignore`, `gleam.toml` and `manifest.toml`, `src/boot.gleam`,
-`ui/pages/layout.lyngl`, `ui/pages/index.lyngl`, `ui/components/greeter.lyngl`, `public/app.css` and `database/migrations/` (with a
-`.gitkeep`). lyn-gleam has one preset.
+`ui/pages/layout.lyngl`, `ui/pages/index.lyngl`, `ui/components/greeter.lyngl`, `public/app.css`, a first test in `test/` and
+`database/migrations/` (with a `.gitkeep`). lyn-gleam has one preset.
 
 The app's name comes from its folder: `lyngl new my-shop` names it "My Shop" in `lyn.json` and `.env`. `lyngl new` makes a new folder, or
 fills an empty one; it never writes into a folder that has files in it.

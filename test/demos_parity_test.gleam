@@ -318,7 +318,7 @@ pub fn coop_example_full_parity_and_browser_test() {
 
 /// The demo keeps its database in a folder of this test, not in the project.
 fn own_data(run: fn() -> a) -> a {
-  let dir = "/tmp/lyn-gleam-demo-" <> crypto.random_hex(6)
+  let dir = ffi.temporary_folder() <> "/lyn-gleam-demo-" <> crypto.random_hex(6)
   env.set_var("LYN_DATA_DIR", dir)
   ffi.ensure(run, fn() {
     db.disconnect()

@@ -25,7 +25,7 @@ import lyn/testing
 // H-01 / H-02: Production guards refuse hot(), enable_studio(), non-loopback & cross-site Studio
 pub fn h01_h02_production_and_studio_guards_test() {
   env.set_var("APP_ENV", "production")
-  let aid = app.create("/tmp/lyn-gleam-sec-h01")
+  let aid = app.create(ffi.temporary_folder() <> "/lyn-gleam-sec-h01")
   should.be_error(app.hot(aid))
   should.be_error(app.enable_studio(aid))
 
@@ -75,7 +75,11 @@ pub fn h03_env_secrets_and_private_file_test() {
   should.be_error(env.check_secret("too-short", "APP_KEY"))
   should.be_ok(env.check_secret("0123456789abcdef0123456789abcdef", "APP_KEY"))
 
-  let tmp = "/tmp/lyn-gleam-sec-0600-" <> crypto.random_hex(4) <> ".key"
+  let tmp =
+    ffi.temporary_folder()
+    <> "/lyn-gleam-sec-0600-"
+    <> crypto.random_hex(4)
+    <> ".key"
   should.be_ok(env.write_private_file(tmp, "secret-key-material"))
   let assert Ok(mode) = ffi.file_mode(tmp)
   { mode % 512 }
@@ -310,7 +314,8 @@ pub fn h08_h09_h10_http_and_static_guards_test() {
     html.safe_redirect_location(to) |> should.equal(Ok(to))
   })
 
-  let tmp_pub = "/tmp/lyn-gleam-pub-" <> crypto.random_hex(4)
+  let tmp_pub =
+    ffi.temporary_folder() <> "/lyn-gleam-pub-" <> crypto.random_hex(4)
   let _ = ffi.mkdir_p(tmp_pub)
   let _ = ffi.write_file_utf8(tmp_pub <> "/hello.txt", "hi")
   let _ = ffi.write_file_utf8(tmp_pub <> "/.env", "SECRET=1")
@@ -473,7 +478,7 @@ pub fn h21_h25_h28_h29_h31_guards_test() {
   // H-02 Fail-closed Admin in production
   env.set_var("APP_ENV", "production")
   admin.reset()
-  let aid = app.create("/tmp/lyn-gleam-sec-adm")
+  let aid = app.create(ffi.temporary_folder() <> "/lyn-gleam-sec-adm")
   app.enable_admin(aid, "Prod Admin")
   let tc = testing.client(aid)
   // (who isn't signed in learns that first; admin_test asks for the header behind it)

@@ -148,6 +148,10 @@ pub fn realpath(path: String) -> String
 @external(erlang, "lyn_beam_ffi", "cwd")
 pub fn cwd() -> String
 
+/// TMPDIR, or /tmp.
+@external(erlang, "lyn_temp_ffi", "place")
+pub fn temporary_folder() -> String
+
 @external(erlang, "lyn_beam_ffi", "env_get")
 pub fn env_get(name: String) -> Result(String, Nil)
 

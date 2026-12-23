@@ -288,7 +288,8 @@ fn escape_like(text: String) -> String {
 
 // --- Writing ---
 
-/// Adds a row (`key` null) or changes one. The error is for the form.
+/// Adds a row (`key` null) or changes one; a column that isn't among the values stays as
+/// it is. The error is for the form.
 pub fn save(
   table: String,
   names: List(String),
@@ -301,7 +302,9 @@ pub fn save(
     columns
     |> list.filter(fn(c) {
       // A row keeps its key; a number for a new row comes from SQLite when none is given
-      is_new || own_key_name(own_key) != Ok(c.name)
+      is_new
+      || own_key_name(own_key) != Ok(c.name)
+      && json.has_key(values, c.name)
     })
     |> list.try_map(fn(c) {
       let v = case json.has_key(values, c.name) {

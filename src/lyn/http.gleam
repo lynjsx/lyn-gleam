@@ -450,6 +450,11 @@ pub fn response_sse(body: String) -> Response {
   )
 }
 
+/// Whom an address counts as, for a limit: an IPv6 visitor has a whole network of them
+/// (`2001:db8:1:2::/64`), and may use another one for each request.
+@external(erlang, "lyn_http_ffi", "network")
+pub fn network(address: String) -> String
+
 pub fn response_redirect(location: String, status: Int) -> Response {
   case html.safe_redirect_location(location) {
     Ok(safe) ->
