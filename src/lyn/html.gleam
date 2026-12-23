@@ -1,8 +1,8 @@
 //// HTML Escaping, URL Encoding, CRLF/NUL Guard (H-08), Open-Redirect Guard (H-09),
 //// Canonical Path (H-10), MIME Magic-Byte Sniffer (H-29) & SSRF Guard (H-31).
 
-import gleam/int
 import gleam/list
+import gleam/result
 import gleam/string
 import lyn/ffi
 import lyn/json.{type JVal, JArr, JBool, JFloat, JInt, JNull, JObj, JStr}
@@ -188,58 +188,34 @@ pub fn validate_outbound_url(raw_url: String) -> Result(String, String) {
     False ->
       Error("SSRF blocked (H-31): only http:// and https:// schemes allowed")
     True -> {
-      let after = case string.split_once(u, "://") {
-        Ok(#(_, rest)) -> rest
-        Error(_) -> ""
-      }
-      let authority = case string.split_once(after, "/") {
-        Ok(#(a, _)) -> a
-        Error(_) -> after
-      }
-      let host_port = case string.split_once(authority, "@") {
-        Ok(#(_, hp)) -> hp
-        Error(_) -> authority
-      }
-      let host = extract_host(host_port)
-      let hl = string.lowercase(host)
+      let host = result.unwrap(ffi.url_host(u), "")
+      // (a name may end with a dot: `localhost.`)
+      let hl = ffi.regex_replace_all(string.lowercase(host), "\\.+\\z", "")
       case
         hl == ""
         || hl == "localhost"
         || string.ends_with(hl, ".localhost")
         || string.ends_with(hl, ".internal")
-        || hl == "metadata.google.internal"
-        || is_private_ip(hl)
       {
         True -> Error("SSRF blocked (H-31): forbidden host '" <> host <> "'")
-        False -> {
-          let resolved = ffi.dns_lookup_ips(host)
-          case list.any(resolved, is_private_ip) {
-            True ->
-              Error(
-                "SSRF blocked (H-31): host '"
-                <> host
-                <> "' resolves to private/internal IP",
-              )
-            False -> Ok(u)
+        False ->
+          case is_private_ip(hl), ffi.is_ip(hl) {
+            True, _ ->
+              Error("SSRF blocked (H-31): forbidden host '" <> host <> "'")
+            _, True -> Ok(u)
+            _, False ->
+              case list.any(ffi.dns_lookup_ips(hl), is_private_ip) {
+                True ->
+                  Error(
+                    "SSRF blocked (H-31): host '"
+                    <> host
+                    <> "' resolves to private/internal IP",
+                  )
+                False -> Ok(u)
+              }
           }
-        }
       }
     }
-  }
-}
-
-fn extract_host(hp: String) -> String {
-  case string.starts_with(hp, "[") {
-    True ->
-      case string.split_once(string.drop_start(hp, 1), "]") {
-        Ok(#(h, _)) -> h
-        Error(_) -> hp
-      }
-    False ->
-      case string.split_once(hp, ":") {
-        Ok(#(h, _)) -> h
-        Error(_) -> hp
-      }
   }
 }
 
@@ -252,38 +228,18 @@ pub fn is_loopback_ip(ip: String) -> Bool {
   || s == "::ffff:127.0.0.1"
 }
 
+/// This computer, the networks inside a house or a company, and those of one link only
+/// (a cloud's metadata at 169.254.169.254).
+const private_networks = [
+  "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16",
+  "172.16.0.0/12", "192.168.0.0/16", "::/128", "::1/128", "fc00::/7",
+  "fe80::/10",
+]
+
+/// An address, not a name: `fda.example` and `10.example` are nobody's network.
 pub fn is_private_ip(ip: String) -> Bool {
-  let s = string.lowercase(string.trim(ip))
-  case
-    is_loopback_ip(s)
-    || s == "0.0.0.0"
-    || s == "::"
-    || string.starts_with(s, "10.")
-    || string.starts_with(s, "192.168.")
-    || string.starts_with(s, "169.254.")
-    || string.starts_with(s, "fe80:")
-    || string.starts_with(s, "fc")
-    || string.starts_with(s, "fd")
-    || string.starts_with(s, "::ffff:10.")
-    || string.starts_with(s, "::ffff:192.168.")
-    || string.starts_with(s, "::ffff:169.254.")
-  {
-    True -> True
-    False ->
-      case string.split(s, ".") {
-        ["172", second, _, _] ->
-          case int.parse(second) {
-            Ok(n) -> n >= 16 && n <= 31
-            Error(_) -> False
-          }
-        ["100", second, _, _] ->
-          case int.parse(second) {
-            Ok(n) -> n >= 64 && n <= 127
-            Error(_) -> False
-          }
-        _ -> False
-      }
-  }
+  let ip = string.trim(ip)
+  ffi.is_ip(ip) && list.any(private_networks, ffi.ip_in_range(ip, _))
 }
 
 pub fn initials(name: String) -> String {

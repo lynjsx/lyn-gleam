@@ -205,6 +205,10 @@ pub fn tcp_exchange(
   payload: BitArray,
 ) -> Result(BitArray, String)
 
+/// The host of an address, as a program that opens it reads it.
+@external(erlang, "lyn_beam_ffi", "url_host")
+pub fn url_host(url: String) -> Result(String, Nil)
+
 @external(erlang, "lyn_beam_ffi", "dns_lookup_ips")
 pub fn dns_lookup_ips(host: String) -> List(String)
 

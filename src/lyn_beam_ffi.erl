@@ -24,7 +24,7 @@
     now_sec/0, now_ms/0, date_iso/0, date_add_days/1, date_add_days_from/2,
     day_of_week/1, datetime_iso/0, amz_date/0,
     %% Raw TCP client + DNS
-    tcp_exchange/3, dns_lookup_ips/1,
+    tcp_exchange/3, dns_lookup_ips/1, url_host/1,
     %% Process / CLI / Node runner / Dynamic BEAM app bootstrap
     cli_args/0, run_exec/3, run_in/3, has_program/1, read_stdin_line/0, read_stdin_bytes/1,
     write_stdout/1, write_stderr/1, sleep_ms/1, halt_code/1,
@@ -427,6 +427,14 @@ recv_all(Sock, Acc) ->
         {error, closed} -> Acc;
         {error, timeout} -> Acc;
         _ -> Acc
+    end.
+
+%% (nothing for one that can't be read in only one way, such as with two @ or an escape in its host)
+url_host(Url) ->
+    case uri_string:parse(Url) of
+        #{host := Host} when Host =/= <<>> ->
+            case binary:match(Host, [<<"%">>, <<"@">>, <<"\\">>]) of nomatch -> {ok, Host}; _ -> {error, nil} end;
+        _ -> {error, nil}
     end.
 
 dns_lookup_ips(HostBin) ->
