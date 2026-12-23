@@ -32,7 +32,7 @@ lyngl ui:install card.lyn-ui.json           # such a file into this project
 A file that is there already stays as it is; `make:crud`, `ui:add` and `ui:install` replace it with `--force`. `make:crud` also takes
 `--virtual` (one long list instead of pages) and `--auth` (signed-in people only). Columns that hold secrets by
 their names (`password_hash`, `remember_token`) or decide who may do what (`role`, `is_admin`) are left out, unless `--fields` names them.
-Numbers beyond 9007199254740991, which a browser would round, are texts in the page, so ids of that size find their row. A page of v0.3.3 or older stays
+Numbers beyond 9007199254740991, which a browser would round, are texts in the page, so ids of that size find their row. A page of v0.3.4 or older stays
 as it is; make it again with `--force` if its table has such ids. Folders come from [lyn.json](project-structure.md).
 
 ## Database and background work
