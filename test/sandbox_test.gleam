@@ -218,16 +218,21 @@ pub fn time_and_what_is_left_running_test() {
   }
   in_folder(1, 100_000)
   |> should.equal(Error("The demo was stopped: it took longer than 0.0 seconds"))
+  // (stopped, and not only left alone: it would need a moment more to end by itself)
+  running() |> should.equal([])
   // Without its sources the other Erlang ends before it has said anything
   let assert Error(why) = in_folder(20_000, 100_000)
   bench.contains(why, "The demo doesn't work: ")
-  // Nothing goes on running
+  running() |> should.equal([])
+}
+
+/// The programs of demos of this folder that are there now.
+fn running() -> List(String) {
   let #(_, all) = bench.run("ps", ["-A", "-o", "command="], 10_000)
   string.split(all, "\n")
   |> list.filter(fn(l) {
     string.contains(l, "lyn_sandbox_ffi child") && string.contains(l, ffi.cwd())
   })
-  |> should.equal([])
 }
 
 fn own_folder_of(_: String) -> String {

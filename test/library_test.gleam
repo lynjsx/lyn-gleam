@@ -238,8 +238,8 @@ pub fn addresses_of_our_own_network_test() {
     [
       "http://localhost", "http://LOCALHOST?x", "http://localhost#x",
       "http://localhost.", "http://a.localhost:80/", "http://db.internal?x",
-      "http://metadata.google.internal?x", "http://a@localhost/",
-      "http://a@b@localhost/", "http://%6cocalhost/",
+      "http://metadata.google.internal?x", "http://db.internal./",
+      "http://a@localhost/", "http://a@b@localhost/", "http://%6cocalhost/",
       "http://localhost\\@x.example", "http://127.0.0.1?x", "http://127.9.9.9",
       "http://0.0.0.0", "http://10.1.2.3", "http://172.16.0.1",
       "http://172.31.255.255#x", "http://100.64.0.1", "http://192.168.1.1",
