@@ -1,6 +1,7 @@
 //// Messages that Studio and the Admin Console show or keep don't hold a secret.
 
 import bench
+import gleam/bit_array
 import gleam/list
 import gleam/string
 import gleeunit/should
@@ -85,7 +86,10 @@ pub fn large_texts_take_no_time_test() {
     ffi.unsafe_coerce(ffi.bin_concat(list.repeat(<<255>>, 2_000_000)))
   let start = ffi.now_ms()
   mask.message(bad) |> string.length |> should.equal(1001)
-  mask.utf8(bad) |> string.byte_size |> should.equal(6_000_000)
+  mask.utf8(bad)
+  |> bit_array.from_string
+  |> bit_array.byte_size
+  |> should.equal(6_000_000)
   list.each(["a:@", "://", "x:", "\"password\":", "@", "password="], fn(part) {
     mask.message(string.repeat(part, 100_000))
   })

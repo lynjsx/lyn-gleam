@@ -23,15 +23,7 @@ import lyn/ui_kit
 fn in_parallel(n: Int, run: fn(Int) -> a) -> List(a)
 
 @external(erlang, "lyn_sandbox_ffi", "run")
-fn run(
-  dir: String,
-  function: String,
-  time_ms: Int,
-  max_output: Int,
-) -> Result(#(Int, String), String)
-
-@external(erlang, "lyn_test_ffi", "sandbox_command")
-fn sandbox_command(dir: String, system: String) -> List(String)
+fn run(dir: String, time_ms: Int, max_output: Int) -> Result(String, String)
 
 @external(erlang, "lyn_test_ffi", "sandbox_environment")
 fn sandbox_environment(dir: String) -> List(#(String, String))
@@ -89,35 +81,25 @@ pub fn the_page_of_a_demo_test() {
   |> should.be_true
 }
 
-/// What the other program does, done here: its folder's files become a page or a reason.
-pub fn a_folder_becomes_a_page_test() {
-  let made = fn(demo_source) {
-    let dir =
-      bench.folder("sandboxed", [
-        #("component.lyngl", badge),
-        #("demo.lyngl", demo_source),
-        #("title.txt", "É"),
-      ])
-    let code = sandbox.make_page(dir)
-    let read = fn(f) { ffi.read_file_utf8(dir <> "/" <> f) }
-    let answer = #(code, read("page.html"), read("error.txt"))
-    ffi.rm_rf(dir)
-    answer
-  }
-  let assert #(0, Ok(page), Error(_)) =
+/// What the other program does, done here.
+pub fn two_sources_become_a_page_test() {
+  let made = sandbox.document(badge, _, "É")
+  let assert Ok(page) =
     made(
       "module app/demos\nimport app/components.{Badge}\n\npub fn First() {\n  return <i>first</i>\n}\n\npub fn Last() {\n  return <Badge label=\"last\" />\n}\n",
     )
   bench.contains(page, "last")
   string.contains(page, "first") |> should.be_false
-  let assert #(0, Ok(page), _) =
+  let assert Ok(page) =
     made(
       demo("return <i>the demo</i>")
       <> "\npub fn Zed() {\n  return <i>zed</i>\n}\n",
     )
   bench.contains(page, "the demo")
+  // (nothing interactive, no script)
+  string.contains(page, "<script") |> should.be_false
   let failed = fn(demo_source, says) {
-    let assert #(1, Error(_), Ok(why)) = made(demo_source)
+    let assert Error(why) = made(demo_source)
     bench.contains(why, says)
   }
   failed("module app/demos\n\npub fn x() {\n  return 1\n}\n", "no component")
@@ -126,7 +108,58 @@ pub fn a_folder_becomes_a_page_test() {
     demo("Page.redirect(\"/x\")\n  return <p>x</p>"),
     "leads to another page",
   )
-  failed(demo("return <p>{call(\"gone\")}</p>"), "gone")
+  failed(demo("return <p>{throw \"no\"}</p>"), "demo.lyngl")
+}
+
+/// Which functions of the server a demo may use is a list: one that is new is refused
+/// until somebody puts it there.
+pub fn only_functions_that_build_a_page_test() {
+  list.filter(ssr.server_fns, fn(n) { !list.contains(sandbox.page_fns, n) })
+  |> should.equal(["call"])
+  let document = fn(component, demo) { sandbox.document(component, demo, "t") }
+  let file = fn(functions, body) {
+    "module app/demos\n\n"
+    <> functions
+    <> "\n\npub fn Demo() {\n  "
+    <> body
+    <> "\n}\n"
+  }
+  let allowed = fn(source) { document(badge, source) |> should.be_ok }
+  allowed(file(
+    "fn twice(n) {\n  return n * 2\n}\n",
+    "return <p>{twice(Math.max(1, 2))} {date_iso()} {can(\"x\") ? 1 : 2} {[1].map((i) => i + 1).join(\",\")}</p>",
+  ))
+  // A server function is never run here, so it may ask the app
+  allowed(file(
+    "/// @Server\npub fn save(x: Int) {\n  return call(\"save\", x)\n}\n",
+    "return <button onClick={() => save(1)}>x</button>",
+  ))
+  let refused = fn(component, source) {
+    let assert Error(why) = document(component, source)
+    bench.contains(
+      why,
+      "uses `call`, which asks the app's own code. Studio runs only demos that build a page",
+    )
+  }
+  refused(badge, file("", "return <p>{call(\"secret\")}</p>"))
+  refused(
+    badge,
+    file("", "let c = call\n  return <p>{c(\"sec\" + \"ret\")}</p>"),
+  )
+  refused(badge, file("", "return <p>{[\"secret\"].map(call)}</p>"))
+  // Behind functions of its own, in a default, in one that calls itself, and in the
+  // component instead of the demo
+  refused(
+    badge,
+    file(
+      "fn a() {\n  return b()\n}\n\nfn b(x = call(\"secret\")) {\n  return a() + x\n}\n",
+      "return <p>{a()}</p>",
+    ),
+  )
+  refused(
+    "module app/components\n\npub fn Badge(label: String) {\n  return <b>{call(\"secret\")}</b>\n}\n",
+    demo("return <p>x</p>"),
+  )
 }
 
 fn is_error(r: runtime.RenderSignal) -> Bool {
@@ -160,7 +193,7 @@ pub fn a_demo_that_does_not_work_says_why_test() {
   ssr.register_fn("app_secret", fn(_) { JStr("s3cret") })
   bench.contains(
     why(demo("return <p>{call(\"app_secret\")}</p>"), usual),
-    "app_secret",
+    "The demo doesn't work: The demo uses `call`",
   )
 }
 
@@ -176,30 +209,25 @@ pub fn a_demo_that_goes_on_is_stopped_test() {
   |> should.equal("The demo was stopped: it made more than 100000 bytes")
 }
 
-/// Limits on a program that isn't as well-behaved as a page: test/lyn_stand_ins has some.
-pub fn time_output_and_what_is_left_running_test() {
+pub fn time_and_what_is_left_running_test() {
   use dir <- with_tmp
-  let in_folder = fn(function, time, output) {
+  string.starts_with(own_folder_of(dir), dir) |> should.be_true
+  let in_folder = fn(time, output) {
     let own = own_folder()
-    let answer = run(own, function, time, output)
+    let answer = run(own, time, output)
     ffi.rm_rf(own)
     answer
   }
-  string.starts_with(own_folder_of(dir), dir) |> should.be_true
-  // A function that isn't there: its Erlang says so and ends
-  let assert Ok(#(status, said)) =
-    in_folder("no_such_function", 20_000, 100_000)
-  status |> should.not_equal(0)
-  bench.contains(said, "no_such_function")
-  in_folder("no_such_function", 20_000, 10)
-  |> should.equal(Error("it made more than 10 bytes"))
-  in_folder("no_such_function", 1, 100_000)
-  |> should.equal(Error("it took longer than 0.0 seconds"))
+  in_folder(1, 100_000)
+  |> should.equal(Error("The demo was stopped: it took longer than 0.0 seconds"))
+  // Without its sources the other Erlang ends before it has said anything
+  let assert Error(why) = in_folder(20_000, 100_000)
+  bench.contains(why, "The demo doesn't work: ")
   // Nothing goes on running
   let #(_, all) = bench.run("ps", ["-A", "-o", "command="], 10_000)
   string.split(all, "\n")
   |> list.filter(fn(l) {
-    string.contains(l, "lyn@sandbox") && string.contains(l, ffi.cwd())
+    string.contains(l, "lyn_sandbox_ffi child") && string.contains(l, ffi.cwd())
   })
   |> should.equal([])
 }
@@ -223,53 +251,13 @@ pub fn its_environment_test() {
     !list.contains(
       [
         "HOME", "TMPDIR", "PATH", "ERL_CRASH_DUMP_BYTES", "LANG", "LC_ALL",
-        "LC_CTYPE", "TZ", "LD_LIBRARY_PATH", "SYSTEMROOT",
+        "LC_CTYPE", "TZ", "LD_LIBRARY_PATH", "SYSTEMROOT", "ROOTDIR", "BINDIR",
+        "EMU", "PROGNAME", "LYN_DEMO_MARK",
       ],
       e.0,
     )
   })
   |> should.equal([])
-}
-
-/// On macOS the system keeps it from connecting, writing and reading elsewhere, whatever
-/// its code does: tried with ordinary programs in place of Erlang.
-pub fn the_sandbox_of_macos_test() {
-  sandbox_command("/tmp/x", "linux") |> should.equal([])
-  let dir = bench.folder("sandbox \"é", [])
-  let outside = ffi.cwd() <> "/build/bench/outside.txt"
-  ffi.write_file_utf8(outside, "kept") |> should.be_ok
-  case sandbox_command(dir, "darwin") {
-    [program, ..args] -> {
-      let sh = fn(script) {
-        bench.run(program, list.append(args, ["/bin/sh", "-c", script]), 20_000)
-      }
-      let in_dir = fn(name) { "'" <> dir <> "/" <> name <> "'" }
-      sh("echo yes > " <> in_dir("a.txt") <> " && cat " <> in_dir("a.txt"))
-      |> should.equal(#(0, "yes\n"))
-      { sh("echo no > '" <> outside <> "'").0 != 0 } |> should.be_true
-      { sh("cat '" <> outside <> "'").0 != 0 } |> should.be_true
-      { sh("cat '" <> ffi.cwd() <> "/gleam.toml'").0 != 0 } |> should.be_true
-      let handle = a_server()
-      let asks = fn(run: fn(String) -> #(Int, String)) {
-        run(
-          "curl -s -m 5 http://127.0.0.1:" <> int.to_string(handle.port) <> "/",
-        ).0
-      }
-      asks(sh) |> should.not_equal(0)
-      asks(fn(s) { bench.run("/bin/sh", ["-c", s], 20_000) }) |> should.equal(0)
-      server.stop(handle)
-    }
-    [] -> Nil
-  }
-  ffi.read_file_utf8(outside) |> should.equal(Ok("kept"))
-  ffi.rm_rf(outside)
-  ffi.rm_rf(dir)
-}
-
-fn a_server() -> server.ServerHandle {
-  let assert Ok(handle) =
-    server.start("127.0.0.1", 0, fn(_) { http.response_text("ok", 200) })
-  handle
 }
 
 /// The same demo twice at once: one after the other.
@@ -295,6 +283,12 @@ fn github(url: String) -> Result(#(Int, BitArray), String) {
     _, "badge.lyngl" -> Ok(#(200, <<badge:utf8>>))
     _, "badge.demo.lyngl" ->
       Ok(#(200, <<demo("return <Badge label=\"new\" />"):utf8>>))
+    _, "throws.lyngl" ->
+      Ok(
+        #(200, <<
+          demo("let x = null\n  return <p>before {x.toUpperCase()}</p>"):utf8,
+        >>),
+      )
     _, "broken.lyngl" -> Ok(#(200, <<"pub fn Demo() { return <p> }">>))
     _, _ -> Ok(#(404, <<>>))
   }
@@ -358,6 +352,12 @@ pub fn a_demo_is_a_frame_of_studio_test() {
     "?file=badge.lyngl&demo=broken.lyngl",
     500,
     "The demo doesn't work: demo.lyngl:",
+  )
+  // One that compiles and fails while it renders
+  refused(
+    "?file=badge.lyngl&demo=throws.lyngl",
+    500,
+    "The demo doesn't work: demo.lyngl, Demo: .toUpperCase()",
   )
   list.each(sandbox.headers, fn(h) {
     http.response_header(page, h.0) |> should.equal(h.1)

@@ -541,6 +541,7 @@ pub fn when_github_has_trouble_test() {
   says(Ok(#(429, <<>>)), "Try again later")
   says(Ok(#(500, <<>>)), "to a commit (HTTP 500)")
   says(Ok(#(301, <<>>)), "has moved on GitHub")
+  says(Ok(#(404, <<>>)), "GitHub has no public repository some/parts. Check")
   says(Ok(#(200, <<"<html>">>)), "Could not resolve some/parts@main")
   says(Ok(#(200, <<"{\"sha\": 5}">>)), "Could not resolve")
   says(Ok(#(200, <<"{\"sha\": \"../../x\"}">>)), "Could not resolve")
@@ -554,6 +555,25 @@ pub fn when_github_has_trouble_test() {
   })
   bench.contains(bench.error_of(listed(b)), "Could not query GitHub repository")
   ffi.file_exists(b.dir <> "/lyn-ui.lock.json") |> should.be_false
+}
+
+/// The library that Studio offers first isn't there yet: said in words, not as GitHub's
+/// 404 nor as a repository that only has nothing in it.
+pub fn the_library_that_is_not_there_yet_test() {
+  use b, _ <- with([])
+  ui_kit.set_fetch(always(Ok(#(404, <<"{\"message\": \"Not Found\"}">>))))
+  list.each(["ui/remote", "ui/remote?refresh=1"], fn(path) {
+    let answer = bench.studio(b, path, JNull)
+    answer.0 |> should.equal(400)
+    bench.contains(
+      bench.error_of(answer),
+      "There is no online library of components for Gleam yet: github.com/lynjsx/gleam-components doesn't exist",
+    )
+    string.contains(bench.error_of(answer), "404") |> should.be_false
+  })
+  // Once it is there, the next look finds it
+  github([], nothing_else)
+  bench.studio(b, "ui/remote", JNull).0 |> should.equal(200)
 }
 
 /// What is asked for goes into an address: only an owner and a name, a branch, a file.

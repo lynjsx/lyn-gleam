@@ -2,6 +2,7 @@
 //// it hides values. The cases are lyn-php's (tests/ProfilerTest.php), as far as SQLite has
 //// them.
 
+import gleam/bit_array
 import gleam/dict
 import gleam/int
 import gleam/list
@@ -309,7 +310,11 @@ pub fn what_can_not_be_read_test() {
 /// Statements that are built to be slow: a request waits for its profile.
 pub fn any_statement_is_read_in_under_a_second_test() {
   let fill = fn(start: String, part: String) {
-    start <> string.repeat(part, 190_000 / string.byte_size(part))
+    start
+    <> string.repeat(
+      part,
+      190_000 / bit_array.byte_size(bit_array.from_string(part)),
+    )
   }
   [
     fill("", "("),

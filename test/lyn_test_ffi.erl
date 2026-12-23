@@ -1,7 +1,7 @@
 %% Helpers for tests that need more than one process or a raw socket.
 -module(lyn_test_ffi).
 -export([failing/1, leave_running/2, kill_me/0, own_vm/0, bytes/2, local/1, chmod/2, parse_local/1, outcome/2, command/4, stop_listening/1,
-         sandbox_command/2, sandbox_environment/1,
+         sandbox_environment/1,
          after_all/2, run/3, raw/2, raw_to/3, own_address/0, raw_parts/3, in_parallel/2, crash_in_process/1, silent_connections/2, close_all/1, lsp_in_vm/1,
          fake_stdio/1, stdio_contents/1]).
 
@@ -41,13 +41,9 @@ outcome(Root, Task) ->
     #{<<"status">> := Status} = lyn_run_now_ffi:outcome(Root, Task),
     Status.
 
-%% What lyn_sandbox_ffi puts before a command (nothing: no system sandbox here), and the environment it gives
-sandbox_command(Dir, System) ->
-    Own = lyn_sandbox_ffi:sandboxed(unicode:characters_to_list(Dir), {unix, binary_to_atom(System)}, []),
-    [unicode:characters_to_binary(A) || A <- Own].
-
+%% The environment that lyn_sandbox_ffi gives
 sandbox_environment(Dir) ->
-    Given = maps:from_list([{N, V} || {N, V} <- lyn_sandbox_ffi:environment(unicode:characters_to_list(Dir))]),
+    Given = maps:from_list([{N, V} || {N, V} <- lyn_sandbox_ffi:environment(unicode:characters_to_list(Dir), "a mark")]),
     [{unicode:characters_to_binary(N), unicode:characters_to_binary(V)}
      || {N, V} <- maps:to_list(maps:merge(maps:from_list(os:env()), Given)), V =/= false].
 

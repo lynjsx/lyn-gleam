@@ -23,6 +23,7 @@ import lyn/graph
 import lyn/html
 import lyn/json.{type JVal, JArr, JBool, JInt, JNull, JObj, JStr}
 import lyn/lang
+import lyn/port_info
 import lyn/project
 
 pub type KitPart {
@@ -1143,7 +1144,8 @@ fn resolve_commit(
         "https://api.github.com/repos/" <> repo <> "/commits/" <> branch,
       ))
       case status {
-        404 | 409 | 422 -> Ok(Error(Nil))
+        404 -> Error(no_repository(repo))
+        409 | 422 -> Ok(Error(Nil))
         301 | 302 | 307 | 308 ->
           Error(repo <> " has moved on GitHub: use its current owner/name")
         200 ->
@@ -1166,6 +1168,18 @@ fn resolve_commit(
           ))
       }
     }
+  }
+}
+
+/// (GitHub says the same of one that others may not see)
+fn no_repository(repo: String) -> String {
+  case repo == port_info.components_repo {
+    True ->
+      "There is no online library of components for Gleam yet: github.com/"
+      <> repo
+      <> " doesn't exist. Name another repository to see its components, or take those of the built-in UI kit"
+    False ->
+      "GitHub has no public repository " <> repo <> ". Check its owner and name"
   }
 }
 
