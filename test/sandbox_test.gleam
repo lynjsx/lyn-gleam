@@ -357,7 +357,7 @@ pub fn a_demo_is_a_frame_of_studio_test() {
   refused(
     "?file=badge.lyngl&demo=throws.lyngl",
     500,
-    "The demo doesn't work: demo.lyngl, Demo: .toUpperCase()",
+    "The demo doesn't work: demo.lyngl, Demo: Can't call .toUpperCase() on null",
   )
   list.each(sandbox.headers, fn(h) {
     http.response_header(page, h.0) |> should.equal(h.1)

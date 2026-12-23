@@ -233,11 +233,21 @@ const elsewhere = [
   "/\t\\evil.example", "https:evil.example", "HTTPS:/evil.example",
   "java\tscript:alert(1)", "javascript:alert(1)", "data:text/html,x",
   "/a\u{0000}b", " //evil.example", "", "   ",
+  // (not left for the browser to trim)
+  " /inside", "\t/inside", "\n/inside", "\u{0000}/inside", "\u{000b}/inside",
 ]
 
 /// `/<tab>/evil.example`: a page or an endpoint that sends visitors on to an address they
 /// gave must not send them to another site.
 pub fn a_redirect_stays_at_this_site_test() {
+  list.each(elsewhere, fn(to) {
+    #(to, result.is_error(html.safe_redirect_location(to)))
+    |> should.equal(#(to, True))
+  })
+  list.each(
+    ["/", "/a//b", "/é 😀?q=a:b", "next/page", "?page=2", "#top"],
+    fn(to) { html.safe_redirect_location(to) |> should.equal(Ok(to)) },
+  )
   let files = [
     #(
       "ui/pages/go.lyngl",
@@ -280,14 +290,6 @@ pub fn h08_h09_h10_http_and_static_guards_test() {
   should.be_error(html.safe_redirect_location("https://evil.com/phish"))
   should.be_error(html.safe_redirect_location("//evil.com/phish"))
   should.be_ok(html.safe_redirect_location("/dashboard?tab=1"))
-  list.each(elsewhere, fn(to) {
-    #(to, result.is_error(html.safe_redirect_location(to)))
-    |> should.equal(#(to, True))
-  })
-  list.each(
-    ["/", "/a//b", "/é 😀?q=a:b", "next/page", "?page=2", "#top"],
-    fn(to) { html.safe_redirect_location(to) |> should.equal(Ok(to)) },
-  )
 
   let tmp_pub = "/tmp/lyn-gleam-pub-" <> crypto.random_hex(4)
   let _ = ffi.mkdir_p(tmp_pub)

@@ -36,7 +36,17 @@ pub fn safe_redirect_location(loc: String) -> Result(String, String) {
     )
   {
     True -> Error("Unsafe redirect location blocked (H-09): " <> trimmed)
-    False -> Ok(trimmed)
+    False -> starts_plainly(loc, trimmed)
+  }
+}
+
+/// With a blank or a control character before it, an address isn't one that this app wrote
+/// down: refused, although a browser would leave them out.
+fn starts_plainly(loc: String, trimmed: String) -> Result(String, String) {
+  case string.starts_with(loc, trimmed) {
+    True -> Ok(trimmed)
+    False ->
+      Error("Unsafe redirect location blocked (H-09): it starts with a blank")
   }
 }
 
