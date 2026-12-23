@@ -983,12 +983,12 @@ fn signed_in(v: Visit, user: JVal, kind: Kind) -> Response {
   http.response_json(JObj([#("ok", JBool(True)), #("user", shown(user))]), 200)
 }
 
-/// Where the console of v0.3.1 and before kept how somebody signed in.
+/// Where the console of v0.3.2 and before kept how somebody signed in.
 const old_mark_key = "_lyn_admin"
 
 /// A session that began with the quick sign-in is the app's sign-in too, so all of it ends
 /// as soon as the visitor couldn't make it any more: elsewhere, or once something else
-/// decides who gets in. Those of v0.3.1 and before end as well, unless a password was given.
+/// decides who gets in. Those of v0.3.2 and before end as well, unless a password was given.
 pub fn end_quick_session(cfg: AdminConfig, req: Request) -> Nil {
   let quick = case auth.session_get_str(mark_key, "") {
     "quick:" <> _ -> !{ is_loopback_dev(cfg) && is_at_localhost(req) }

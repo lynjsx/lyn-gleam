@@ -489,7 +489,7 @@ pub fn a_quick_session_stays_at_this_computer_test() {
   auth.session_put("_auth_user", person("9", "admin"))
   inside(tc, []) |> should.equal(401)
 
-  // v0.3.1 wrote down who signed in without a password, v0.3.0 kept only the account's id
+  // v0.3.2 and v0.3.1 wrote down who signed in without a password, v0.3.0 kept only the account's id
   list.each(["quick:1", "1"], fn(mark) {
     let tc = signed_in()
     auth.session_put("_lyn_admin", JStr(mark))
