@@ -18,6 +18,7 @@ import lyn/lang.{type CompileError}
 import lyn/middleware
 import lyn/routing.{type RouteTable, RouteTable}
 import lyn/rpc
+import lyn/source_file
 import lyn/ssr
 
 pub type ProjectConfig =
@@ -71,7 +72,7 @@ pub fn resolve_path(root: String, rel: String) -> String {
   config.resolve(root, rel)
 }
 
-/// Recursively discover all `*.lyngl` files under configured source dirs.
+/// The source files in the configured folders and those below them.
 pub fn discover_lyngl_files(cfg: ProjectConfig) -> List(String) {
   let dirs =
     list.map(cfg.sources, fn(s) { resolve_path(cfg.root_dir, s) })
@@ -82,20 +83,20 @@ pub fn discover_lyngl_files(cfg: ProjectConfig) -> List(String) {
     False -> [pages_abs, ..dirs]
   }
   all_dirs
-  |> list.flat_map(fn(d) { walk_lyngl([d], []) })
+  |> list.flat_map(fn(d) { walk_sources([d], []) })
   |> list.unique
   |> list.sort(string.compare)
 }
 
-fn walk_lyngl(queue: List(String), acc: List(String)) -> List(String) {
+fn walk_sources(queue: List(String), acc: List(String)) -> List(String) {
   case queue {
     [] -> acc
     [dir, ..rest] ->
       case ffi.is_dir(dir) {
-        False -> walk_lyngl(rest, acc)
+        False -> walk_sources(rest, acc)
         True ->
           case ffi.list_dir(dir) {
-            Error(_) -> walk_lyngl(rest, acc)
+            Error(_) -> walk_sources(rest, acc)
             Ok(names) -> {
               let #(nq, na) =
                 list.fold(names, #(rest, acc), fn(st, name) {
@@ -115,7 +116,7 @@ fn walk_lyngl(queue: List(String), acc: List(String)) -> List(String) {
                       case ffi.is_dir(full) {
                         True -> #(list.append(q, [full]), a)
                         False ->
-                          case string.ends_with(name, ".lyngl") {
+                          case source_file.is(name) {
                             True -> #(q, [full, ..a])
                             False -> st
                           }
@@ -123,7 +124,7 @@ fn walk_lyngl(queue: List(String), acc: List(String)) -> List(String) {
                     }
                   }
                 })
-              walk_lyngl(nq, na)
+              walk_sources(nq, na)
             }
           }
       }
@@ -179,7 +180,7 @@ fn compile_with(
         list.reverse(sources),
         known(cfg),
       ))
-      case idle_guards(cfg, compiled) {
+      case list.append(idle_guards(cfg, compiled), crowded(cfg, compiled)) {
         [] -> Ok(compiled)
         errs -> Error(errs)
       }
@@ -208,12 +209,78 @@ pub fn check_new(
   case
     compiler.compile_all(list.append(others, [#(file, source)]), known(cfg))
   {
-    Ok(_) -> Ok(Nil)
-    Error(errs) ->
-      case list.filter(errs, fn(e) { e.file == file }) {
-        [] -> Ok(Nil)
-        own -> Error(own)
+    Ok(compiled) -> own_mistakes(crowded(cfg, compiled), file)
+    Error(errs) -> own_mistakes(errs, file)
+  }
+}
+
+fn own_mistakes(
+  errs: List(CompileError),
+  file: String,
+) -> Result(Nil, List(CompileError)) {
+  case list.filter(errs, fn(e) { e.file == file }) {
+    [] -> Ok(Nil)
+    own -> Error(own)
+  }
+}
+
+/// Two pages at one address, two layouts or two pages for what isn't found in one folder:
+/// only one of them would ever be shown. Each error names both files.
+fn crowded(
+  cfg: ProjectConfig,
+  files: List(CompiledFile),
+) -> List(CompileError) {
+  let pages = resolve_path(cfg.root_dir, cfg.pages_dir)
+  let places =
+    list.flat_map(files, fn(f) {
+      let is_page = is_page_file(f.file, pages)
+      let rel = rel_path(f.file, pages)
+      use c, i <- list.index_map(f.components)
+      let types = list.map(c.params, fn(p) { #(p.name, p.param_type) })
+      let addresses = case c.routes, is_page && i == 0 {
+        [], True -> [routing.file_path_to_pattern(rel)]
+        routes, _ -> routes
       }
+      let of_folder = case i == 0 && !is_page && is_under_dir(f.file, pages) {
+        False -> []
+        True ->
+          case string.lowercase(basename_no_ext(rel)) {
+            "layout" -> [
+              #("layout in " <> parent_dir(rel), fn(first) {
+                "This folder has a layout already: " <> first
+              }),
+            ]
+            "not_found" | "notfound" | "404" -> [
+              #("404 in " <> parent_dir(rel), fn(first) {
+                "This folder has a page for what isn't found already: " <> first
+              }),
+            ]
+            _ -> []
+          }
+      }
+      list.map(addresses, fn(a) {
+        #(routing.shape(a, types), fn(first) {
+          c.name
+          <> " has the address "
+          <> routing.normalize_pattern(a)
+          <> ", and so has the page in "
+          <> first
+        })
+      })
+      |> list.append(of_folder)
+      |> list.map(fn(place) { #(place.0, #(f.file, c.name, c.line, place.1)) })
+    })
+    |> list.flatten
+  use #(place, #(file, name, line, says)) <- list.filter_map(places)
+  case list.key_find(places, place) {
+    Ok(#(first_file, first, _, _)) if first != name || first_file != file ->
+      Ok(lang.CompileError(
+        file,
+        line,
+        1,
+        says(rel_path(first_file, cfg.root_dir)),
+      ))
+    _ -> Error(Nil)
   }
 }
 
@@ -273,7 +340,7 @@ fn known(cfg: ProjectConfig) -> compiler.Known {
       list.flatten([
         // those of the pages are found while compiling
         rpc.all()
-          |> list.filter(fn(r) { !string.ends_with(r.source_file, ".lyngl") })
+          |> list.filter(fn(r) { !source_file.is(r.source_file) })
           |> list.map(fn(r) { r.name }),
         named("rpc\\w*\\(\\s*\"([A-Za-z0-9_]+)\""),
         named("RpcSpec\\(\\s*(?:name:\\s*)?\"([A-Za-z0-9_]+)\""),
@@ -452,14 +519,7 @@ pub fn rel_path(file: String, dir: String) -> String {
 }
 
 pub fn basename_no_ext(path: String) -> String {
-  let name = case string.split(path, "/") |> list.reverse {
-    [last, ..] -> last
-    [] -> path
-  }
-  case string.ends_with(name, ".lyngl") {
-    True -> string.drop_end(name, 6)
-    False -> name
-  }
+  source_file.name(path)
 }
 
 pub fn parent_dir(rel: String) -> String {

@@ -13,6 +13,9 @@
 | `not_found.lyngl` | shown for what isn't there |
 | `_draft.lyngl` | no URL |
 
+Each address has one page. Two files for the same one (`about.lyngl` and `about/index.lyngl`, `[id].lyngl` and `[slug].lyngl`), two
+layouts or two pages for what isn't there in one folder are an error that names both files.
+
 The page is the first component of the file. `@Route` gives it another address:
 
 ```gleam

@@ -48,6 +48,7 @@ import lyn/project.{type ProjectConfig}
 import lyn/rbac
 import lyn/routing.{type EndpointRoute, type RouteTable, CatchAllSeg, ParamSeg}
 import lyn/rpc.{type RpcSpec, ParamSpec}
+import lyn/source_file
 import lyn/visitor
 
 pub type AdminGroup {
@@ -1212,7 +1213,7 @@ fn schema(v: Visit) -> Answer {
   ok([
     #("title", JStr(title(v))),
     #("prefix", JStr(v.cfg.prefix)),
-    #("framework", port_info.framework()),
+    #("framework", port_info.framework(v.project.extension)),
     #("features", dev_json.strings(port_info.admin_features)),
     #("text", port_info.admin_text()),
     #("rpcPath", JStr("/_lyn/rpc")),
@@ -1452,7 +1453,7 @@ fn functions(v: Visit) -> List(admin_item.Function) {
   let own = admin_item.functions(v.project.root_dir)
   let in_gleam =
     rpc.all()
-    |> list.filter(fn(s) { !string.ends_with(s.source_file, ".lyngl") })
+    |> list.filter(fn(s) { !source_file.is(s.source_file) })
     |> list.map(fn(s) { admin_item.Function(s, None, "", 0, True) })
   list.append(own, in_gleam)
 }
@@ -1511,16 +1512,12 @@ fn function_item(v: Visit, f: admin_item.Function) -> Result(Item, Nil) {
 
 /// A name that begins with `admin_`, a file called admin, or a guard for admins.
 fn is_admin_function(f: admin_item.Function) -> Bool {
-  let file =
-    string.split(f.spec.source_file, "/")
-    |> list.last
-    |> result.unwrap("")
-    |> string.lowercase
+  let file = source_file.name(f.spec.source_file) |> string.lowercase
   let guards = list.append(f.spec.attrs.abilities, f.spec.attrs.permissions)
   string.starts_with(string.lowercase(f.spec.name), "admin_")
   || {
-    string.ends_with(file, ".lyngl")
-    && ffi.regex_match(file, "\\A(admin|admin_.*|.*_admin)\\.lyngl\\z")
+    source_file.is(f.spec.source_file)
+    && ffi.regex_match(file, "\\A(admin|admin_.*|.*_admin)\\z")
   }
   || list.any(guards, fn(g) { string.contains(string.lowercase(g), "admin") })
 }
@@ -2245,7 +2242,7 @@ fn permission_keys(v: Visit) -> List(#(String, JVal)) {
       let spec = f.spec
       list.append(
         // (those of `.lyngl` files are in the graph's list)
-        case string.ends_with(spec.source_file, ".lyngl") {
+        case source_file.is(spec.source_file) {
           True -> []
           False -> guards(spec.name, spec.attrs, spec.source_file)
         },

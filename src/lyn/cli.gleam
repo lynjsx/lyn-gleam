@@ -26,6 +26,7 @@ import lyn/project
 import lyn/rpc
 import lyn/scaffold
 import lyn/server
+import lyn/source_file
 import lyn/ui_kit
 
 /// What stands behind the command: words, and `--name value` or `--name=value`.
@@ -36,7 +37,7 @@ type Args {
 /// The flags with a value; every other one stands alone.
 const valued = [
   "--host", "--port", "-p", "--queue", "--fields", "--name", "--author",
-  "--version", "--description", "--tags", "--out",
+  "--version", "--description", "--tags", "--out", "--ext",
 ]
 
 fn read_args(args: List(String), read: Args) -> Args {
@@ -93,7 +94,7 @@ pub fn run(args: List(String)) -> Int {
       io.println("lyn-gleam " <> batteries.version)
       0
     }
-    "new", [dir, ..] -> cmd_new(dir)
+    "new", [dir, ..] -> cmd_new(dir, flag(a, "--ext", source_file.default))
     "check", _ -> cmd_check(dir)
     "list", _ -> cmd_list(dir)
     "build", _ -> cmd_build(dir)
@@ -146,7 +147,8 @@ fn print_help() -> Nil {
     "lyngl: the command line of lyn-gleam
 
   new <folder>                a new project: a page, a component, a server function
-  check [folder]              compile every .lyngl file and report what is wrong
+      --ext lgleam: its source files end in .lgleam, not in .lyngl
+  check [folder]              compile every source file (.lyngl, .lgleam) and report what is wrong
   list [folder]               pages, endpoints and server functions
   build [folder]              compile the app, its pages and the SQLite driver
   dev [folder]                development server: reloads, Studio at /_lyn/studio,
@@ -171,7 +173,7 @@ fn print_help() -> Nil {
   make:model Name             src/models/name.gleam
   ui:list                     components to copy into your project
   ui:add Name                 copies one; --force: also over the one that is there
-  ui:export <file.lyngl>      a component as a file for other projects
+  ui:export <file>            a component as a file for other projects
       --name, --version, --author, --description, --tags a,b, --out file
   ui:install <file>           installs such a file; --force
   split:plan [folder]         which server functions belong to which service
@@ -211,7 +213,11 @@ fn named(name: String, run: fn(String) -> Int) -> Int {
   }
 }
 
-fn cmd_new(dir: String) -> Int {
+fn cmd_new(dir: String, extension: String) -> Int {
+  use <- bool.lazy_guard(
+    !list.contains(source_file.extensions, extension),
+    fn() { wrong("--ext must be lyngl or lgleam") },
+  )
   let root = case string.starts_with(dir, "/") {
     True -> dir
     False -> ffi.cwd() <> "/" <> dir
@@ -224,7 +230,7 @@ fn cmd_new(dir: String) -> Int {
         path -> path
       }
     }
-  case scaffold.new_project(root, framework) {
+  case scaffold.new_project(root, framework, extension) {
     Error(e) -> wrong(e)
     Ok(files) -> {
       list.each(files, fn(f) { made(root <> "/" <> f) })
@@ -253,7 +259,7 @@ fn cmd_check(dir: String) -> Int {
       io.println(
         "OK: Checked "
         <> int.to_string(files)
-        <> " .lyngl files ("
+        <> " source files ("
         <> int.to_string(comps)
         <> " components), 0 errors.",
       )
@@ -541,7 +547,11 @@ fn cmd_make_page(name: String, dir: String) -> Int {
     wrong("lyn.json has \"pages\": false: there is no folder for pages")
   })
   create(
-    config.resolve(cfg.root_dir, cfg.pages_dir) <> "/" <> slug <> ".lyngl",
+    source_file.target(
+      config.resolve(cfg.root_dir, cfg.pages_dir),
+      slug,
+      cfg.extension,
+    ),
     "module app/pages\n\npub fn "
       <> capital(name)
       <> "() {\n  Page.title(\""
@@ -560,7 +570,7 @@ fn cmd_make_component(name: String, dir: String) -> Int {
   use slug <- named(name)
   use cfg <- with_project(dir)
   create(
-    ui_kit.components_dir(cfg) <> "/" <> slug <> ".lyngl",
+    source_file.target(ui_kit.components_dir(cfg), slug, cfg.extension),
     "module app/components\n\n/// <"
       <> capital(name)
       <> " label=\"…\" />\npub fn "
@@ -663,8 +673,7 @@ fn cmd_ui_export(file: String, args: Args) -> Int {
   case bundle {
     Error(e) -> wrong(e)
     Ok(bundle) -> {
-      let usual =
-        ffi.regex_replace_all(file, "\\.lyngl\\z", "") <> ".lyn-ui.json"
+      let usual = source_file.without_extension(file) <> ".lyn-ui.json"
       let out = flag(args, "--out", usual)
       case ffi.write_file_utf8(out, json.encode_pretty(bundle) <> "\n") {
         Ok(_) -> made(out)

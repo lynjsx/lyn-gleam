@@ -38,15 +38,18 @@ pub fn without_a_file_everything_is_standard_test() {
   #(cfg.migrations_dir, cfg.port, cfg.name, config.admin_title(cfg))
   |> should.equal(#("database/migrations", 8080, "", "Lyn Admin"))
   // The same as in the file that `lyngl new` writes
-  let #(new, said) = of_text(config.standard_file("Shop \"x\" </script>"))
+  let #(new, said) =
+    of_text(config.standard_file("Shop \"x\" </script>", "lgleam"))
   said |> should.equal([])
   new.name |> should.equal("Shop \"x\" </script>")
+  #(cfg.extension, new.extension) |> should.equal(#("lyngl", "lgleam"))
   config.ProjectConfig(
     ..new,
     root_dir: cfg.root_dir,
     name: "",
     bootstrap: "",
     database: "",
+    extension: "lyngl",
   )
   |> should.equal(cfg)
   // The standard bootstrap counts also when lyn.json doesn't name it
@@ -98,6 +101,9 @@ pub fn wrong_values_are_named_test() {
       #("pages", "true", text, False),
       #("pages", "\"\"", filled, False),
       #("components", "7", text, False),
+      #("extension", "\".lgleam\"", "\"lyngl\" or \"lgleam\"", False),
+      #("extension", "\"LGLEAM\"", "\"lyngl\" or \"lgleam\"", False),
+      #("extension", "5", "\"lyngl\" or \"lgleam\"", False),
       #("public", "{}", text, False),
       #("cache", "\"a\\u0000b\"", filled, False),
       #("navigation", "\"turbo\"", "\"spa\" or \"mpa\"", False),

@@ -13,6 +13,7 @@ import gleam/string
 import lyn/env
 import lyn/ffi
 import lyn/json.{type JVal, JArr, JBool, JInt, JNull, JObj, JStr}
+import lyn/source_file
 
 pub type ProjectConfig {
   ProjectConfig(
@@ -23,6 +24,8 @@ pub type ProjectConfig {
     /// "" for none.
     pages_dir: String,
     components_dir: String,
+    /// What the generators write: "lyngl" or "lgleam". Both are read, side by side.
+    extension: String,
     public_dir: String,
     cache_dir: String,
     /// "spa" or "mpa".
@@ -98,6 +101,15 @@ pub fn load(folder: String) -> ProjectConfig {
   }
   let bootstrap = bootstrap_key(root, raw)
   let components = text_key(raw, "components", "ui/components")
+  let extension = case json.get(raw, "extension") {
+    JNull -> Good(source_file.default)
+    JStr(e) ->
+      case list.contains(source_file.extensions, e) {
+        True -> Good(e)
+        False -> wrong_extension()
+      }
+    _ -> wrong_extension()
+  }
   let public = text_key(raw, "public", "public")
   let cache = text_key(raw, "cache", ".lyn-cache")
   let database = text_key(raw, "database", "")
@@ -108,6 +120,7 @@ pub fn load(folder: String) -> ProjectConfig {
         problem(name),
         problem(pages),
         problem(components),
+        problem(extension),
         problem(public),
         problem(cache),
         problem(navigation),
@@ -129,6 +142,7 @@ pub fn load(folder: String) -> ProjectConfig {
     sources: value(sources),
     pages_dir: value(pages),
     components_dir: value(components),
+    extension: value(extension),
     public_dir: value(public),
     cache_dir: value(cache),
     navigation: value(navigation),
@@ -183,6 +197,10 @@ fn text_key(raw: JVal, key: String, default: String) -> Key(String) {
   }
 }
 
+fn wrong_extension() -> Key(String) {
+  Wrong("extension", "\"lyngl\" or \"lgleam\"", source_file.default)
+}
+
 fn app_name(key: String, v: JVal) -> Key(String) {
   case v {
     JStr(s) ->
@@ -202,17 +220,17 @@ fn folder_name(v: JVal) -> Result(String, Nil) {
 }
 
 fn default_sources(root: String) -> List(String) {
-  // .lyngl files in src/ are read as they were before ui/ was the only default
-  case has_lyngl(root <> "/src") {
+  // source files in src/ are read as they were before ui/ was the only default
+  case has_sources(root <> "/src") {
     True -> ["ui", "src"]
     False -> ["ui"]
   }
 }
 
-fn has_lyngl(dir: String) -> Bool {
+fn has_sources(dir: String) -> Bool {
   result.unwrap(ffi.list_dir(dir), [])
   |> list.any(fn(name) {
-    string.ends_with(name, ".lyngl") || has_lyngl(dir <> "/" <> name)
+    source_file.is(name) || has_sources(dir <> "/" <> name)
   })
 }
 
@@ -314,12 +332,13 @@ pub fn admin_title(cfg: ProjectConfig) -> String {
 }
 
 /// lyn.json as `lyngl new` writes it.
-pub fn standard_file(name: String) -> String {
+pub fn standard_file(name: String, extension: String) -> String {
   "{
   \"name\": " <> json.encode(JStr(name)) <> ",
   \"sources\": [\"ui\"],
   \"pages\": \"ui/pages\",
   \"components\": \"ui/components\",
+  \"extension\": \"" <> extension <> "\",
   \"public\": \"public\",
   \"cache\": \".lyn-cache\",
   \"navigation\": \"spa\",

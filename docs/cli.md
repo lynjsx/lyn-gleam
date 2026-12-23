@@ -4,10 +4,11 @@
 
 ```bash
 lyngl new hello                       # a new app: the standard folders, a page, a component with a server function
+lyngl new hello --ext=lgleam         # the same with .lgleam files (see Project Structure)
 lyngl dev hello                       # development: reloads, Studio, the Admin Console, source maps
 lyngl dev hello --port 3000           # (lyn.json's "port" without it)
 lyngl serve hello --host 0.0.0.0      # production
-lyngl check hello                     # compiles every .lyngl file, reports what is wrong
+lyngl check hello                     # compiles every source file, reports what is wrong
 lyngl list hello                      # pages, endpoints, server functions
 lyngl build hello                     # compiles the app, its pages and the SQLite driver
 lyngl test hello                      # gleam test

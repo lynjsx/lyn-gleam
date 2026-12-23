@@ -13,6 +13,7 @@ import lyn/html
 import lyn/http.{type Request, type Response}
 import lyn/json.{type JVal, JBool, JObj, JStr}
 import lyn/mask
+import lyn/source_file
 import lyn/visitor
 
 pub type HmrState {
@@ -84,7 +85,8 @@ fn scan_walk(
 }
 
 pub fn hmr_fingerprint(hmr: HmrState) -> JVal {
-  let code_entries = scan_fingerprint(hmr.root_dir, ["lyngl", "gleam"])
+  let code_entries =
+    scan_fingerprint(hmr.root_dir, ["gleam", ..source_file.extensions])
   let css_entries = scan_fingerprint(hmr.public_dir, ["css"])
   let code_hash =
     string.slice(crypto.sha256_hex(string.join(code_entries, "\n")), 0, 16)

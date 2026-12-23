@@ -168,7 +168,7 @@ pub fn is_live() -> Bool {
 
 ```bash
 lyngl check hello
-# OK: Checked 3 .lyngl files (3 components), 0 errors.
+# OK: Checked 3 source files (3 components), 0 errors.
 ```
 
 `lyngl check` finds mistakes in markup, unknown names, guards that nobody defined, and code the browser can't run. Gleam's own compiler checks

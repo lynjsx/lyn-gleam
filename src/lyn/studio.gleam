@@ -44,6 +44,7 @@ import lyn/routing.{type RouteTable}
 import lyn/rpc.{type RouteAttrs}
 import lyn/sandbox
 import lyn/service
+import lyn/source_file
 import lyn/sql_guard
 import lyn/ui_kit
 import lyn/visitor
@@ -438,7 +439,7 @@ fn overview(c: Context) -> Result(Response, Refused) {
           }),
         ),
       ),
-      #("framework", port_info.framework()),
+      #("framework", port_info.framework(c.project.extension)),
       #("features", dev_json.strings(port_info.studio_features())),
       #("text", port_info.studio_text()),
     ]),
@@ -1552,10 +1553,7 @@ fn demo(c: Context) -> Result(Response, Refused) {
     ))
     // (the demo as it is at the component's commit, wherever the branch points by now)
     use demo <- result.try(previewed(c, demo, component.commit))
-    let title =
-      result.unwrap(list.last(string.split(file, "/")), file)
-      |> string.replace(".lyngl", "")
-      |> string.append(" Demo")
+    let title = source_file.name(file) <> " Demo"
     sandbox.render(component.source, demo.source, title, sandbox.usual)
     |> result.map_error(failed)
   }
@@ -1688,7 +1686,7 @@ fn export(c: Context) -> Result(Response, Refused) {
     file == ""
       || string.contains(file, "..")
       || string.contains(file, "\u{0000}"),
-    Error(bad("Valid project .lyngl file is required")),
+    Error(bad("A source file of the project is required")),
   )
   let path = c.project.root_dir <> "/" <> file
   use <- bool.guard(
@@ -1696,7 +1694,7 @@ fn export(c: Context) -> Result(Response, Refused) {
       || ffi.is_symlink(path),
     Error(Refused(
       404,
-      "Only .lyngl files inside configured project sources can be exported",
+      "Only source files (.lyngl, .lgleam) inside configured project sources can be exported",
     )),
   )
   use bundle <- result.try(kit(ui_kit.export(path, given)))

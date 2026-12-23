@@ -1,6 +1,6 @@
 # Components
 
-A component is a function whose name starts with a capital. It lives in a `.lyngl` file and returns markup.
+A component is a function whose name starts with a capital. It lives in a `.lyngl` file (or `.lgleam`, which is [the same](project-structure.md#file-extensions)) and returns markup.
 
 ```gleam
 // ui/components/price.lyngl

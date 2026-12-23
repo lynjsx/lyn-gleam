@@ -134,7 +134,7 @@ pub fn checking_and_listing_test() {
       "module app/components\n\n/// @Server\npub fn cmd_hello(name: String) -> String {\n  return name\n}\n\n/// @Server\n/// @Service(\"billing\")\npub fn cmd_pay() -> Int {\n  return 1\n}\n",
     ),
   ])
-  says(["check", dir], ["OK: Checked 2 .lyngl files (1 components), 0 errors."])
+  says(["check", dir], ["OK: Checked 2 source files (1 components), 0 errors."])
   says(["list", dir], ["PAGE  / -> ", "=== Endpoints (", "RPC   cmd_hello"])
   says(["split:plan", dir], ["[monolith]", "[billing] cmd_pay"])
   says(["build", dir], ["Built 1 pages into " <> dir <> "/.lyn-cache"])

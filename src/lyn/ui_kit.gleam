@@ -25,6 +25,7 @@ import lyn/json.{type JVal, JArr, JBool, JInt, JNull, JObj, JStr}
 import lyn/lang
 import lyn/port_info
 import lyn/project
+import lyn/source_file
 
 pub type KitPart {
   KitPart(
@@ -124,7 +125,7 @@ pub fn kit_part(name: String) -> Result(KitPart, Nil) {
 /// Whether the project has a file for this component.
 pub fn is_installed(cfg: ProjectConfig, name: String) -> Bool {
   let there = fn(file) {
-    ffi.is_file(components_dir(cfg) <> "/" <> file <> ".lyngl")
+    result.is_ok(source_file.existing(components_dir(cfg), file))
   }
   case kit_part(name), file_name(name) {
     Ok(part), _ -> there(part.file)
@@ -281,7 +282,7 @@ fn write_component(
   cfg: ProjectConfig,
   overwrite: Bool,
 ) -> Result(String, String) {
-  let path = components_dir(cfg) <> "/" <> file <> ".lyngl"
+  let path = source_file.target(components_dir(cfg), file, cfg.extension)
   let shown = project.rel_path(path, cfg.root_dir)
   use _ <- result.try(case ffi.bin_size(<<source:utf8>>) > max_source {
     True ->
@@ -1008,7 +1009,7 @@ pub fn remote_install(
     True -> Ok(Nil)
     False ->
       Error(
-        "Only .lyngl or .lyn-ui.json component files can be installed: '"
+        "Only .lyngl, .lgleam or .lyn-ui.json component files can be installed: '"
         <> file
         <> "'",
       )
@@ -1244,7 +1245,7 @@ fn is_safe_path(path: String) -> Bool {
 
 fn is_component_file(path: String) -> Bool {
   is_safe_path(path)
-  && { string.ends_with(path, ".lyngl") || string.ends_with(path, bundle_ext) }
+  && { source_file.is(path) || string.ends_with(path, bundle_ext) }
 }
 
 fn is_asset_file(path: String) -> Bool {

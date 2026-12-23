@@ -16,6 +16,7 @@ import lyn/http.{type Request, type Response}
 import lyn/json.{type JVal, JBool, JFloat, JInt, JObj, JStr}
 import lyn/rpc.{type ParamSpec, type RouteAttrs}
 import lyn/runtime
+import lyn/source_file
 import lyn/trace
 
 pub type Segment {
@@ -82,6 +83,26 @@ pub fn normalize_pattern(pat: String) -> String {
   }
 }
 
+/// The same text for two patterns that match the same addresses: `/posts/[id]` and
+/// `/posts/[slug]`. (With another type, `/posts/{id}` with an Int, only some match.)
+pub fn shape(pattern: String, param_types: List(#(String, String))) -> String {
+  parse_segments(normalize_pattern(pattern), param_types)
+  |> list.map(fn(segment) {
+    case segment {
+      LiteralSeg(text) -> "/" <> text
+      ParamSeg(_, param_type) ->
+        case string.lowercase(param_type) {
+          "int" | "integer" -> "/{int}"
+          "float" | "double" -> "/{float}"
+          "bool" | "boolean" -> "/{bool}"
+          _ -> "/{}"
+        }
+      CatchAllSeg(_) -> "/{...}"
+    }
+  })
+  |> string.concat
+}
+
 pub fn parse_segments(
   pattern: String,
   param_types: List(#(String, String)),
@@ -145,10 +166,7 @@ fn specificity_key(segs: List(Segment), pat: String) -> String {
 }
 
 pub fn file_path_to_pattern(rel_path: String) -> String {
-  let no_ext = case string.ends_with(rel_path, ".lyngl") {
-    True -> string.slice(rel_path, 0, string.length(rel_path) - 6)
-    False -> rel_path
-  }
+  let no_ext = source_file.without_extension(rel_path)
   let segs =
     no_ext
     |> string.split("/")

@@ -16,6 +16,7 @@ import lyn/json.{JStr}
 pub fn new_project(
   folder: String,
   framework: String,
+  extension: String,
 ) -> Result(List(String), String) {
   use <- bool.guard(
     ffi.file_exists(folder) && !ffi.is_dir(folder),
@@ -29,13 +30,13 @@ pub fn new_project(
   let files =
     list.append(
       [
-        #("lyn.json", config.standard_file(name)),
+        #("lyn.json", config.standard_file(name, extension)),
         #(".gitignore", gitignore),
         #("gleam.toml", gleam_toml(package_name(folder), framework)),
         #("src/boot.gleam", boot),
-        #("ui/pages/layout.lyngl", layout),
-        #("ui/pages/index.lyngl", index),
-        #("ui/components/greeter.lyngl", greeter),
+        #("ui/pages/layout." <> extension, layout),
+        #("ui/pages/index." <> extension, index),
+        #("ui/components/greeter." <> extension, greeter),
         #("public/app.css", css),
         #("database/migrations/.gitkeep", ""),
       ],

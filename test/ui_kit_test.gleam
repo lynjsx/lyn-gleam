@@ -678,7 +678,11 @@ pub fn what_is_installed_is_what_was_looked_at_test() {
   }
   let file = #("file", JStr("badge.lyngl"))
   refused([], 400, "Component file is required")
-  refused([#("file", JStr("a.md"))], 400, "Only .lyngl or .lyn-ui.json")
+  refused(
+    [#("file", JStr("a.md"))],
+    400,
+    "Only .lyngl, .lgleam or .lyn-ui.json",
+  )
   refused([#("file", JStr("gone.lyngl"))], 400, "Could not fetch gone.lyngl")
   refused([#("file", JStr("broken.lyn-ui.json"))], 400, "not a JSON object")
   refused([file], 400, "already exists")

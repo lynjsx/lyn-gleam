@@ -25,8 +25,21 @@ my-app/
 └── test/                 optional: gleam test
 ```
 
-Other folders under `ui/` are yours: `ui/admin/` for functions of the Admin Console, `ui/billing/` for a team's feature. Every `.lyngl`
+Other folders under `ui/` are yours: `ui/admin/` for functions of the Admin Console, `ui/billing/` for a team's feature. Every source
 file under a source folder belongs to the project.
+
+## File extensions
+
+A source file ends in `.lyngl` or in `.lgleam`: `card.lyngl` and `card.lgleam` are the same kind of file. Use the one you like, or both in
+one project; components, pages, layouts and hot reloading work across them. To switch, rename the files: nothing in them changes, and
+addresses stay the same (`ui/pages/about.lgleam` is still `/about`).
+
+`"extension"` in lyn.json says which one the generators write (`lyngl make:page`, `make:component`, `make:crud`, `ui:add`, `ui:install`,
+Studio's UI kit). `lyngl new my-app --ext=lgleam` starts an app with it. A component can't be in two files, so having `Card` in both
+`card.lyngl` and `card.lgleam` is an error that names both files; the generators refuse or replace the file that is there, whichever
+extension it has.
+
+Every Lyn port has two extensions: its own `.lyn…` one, and `l` with the language's (`.lphp`, `.lpy`, `.lgo`).
 
 ## lyn.json
 
@@ -36,6 +49,7 @@ file under a source folder belongs to the project.
   "sources": ["ui"],
   "pages": "ui/pages",
   "components": "ui/components",
+  "extension": "lyngl",
   "public": "public",
   "cache": ".lyn-cache",
   "navigation": "spa",
@@ -57,9 +71,10 @@ Keys Lyn doesn't know are ignored. lyn.json may be saved with Windows line endin
 | Key | Meaning | Default |
 | --- | --- | --- |
 | `name` | The app's name: the Admin Console's title (`<name> Admin`) | none (`Lyn Admin`) |
-| `sources` | The source folders. A `.lyngl` file names its module itself, so this is a list; an object (`{"ui": "…"}`, as ports with namespaces write it) is read as its keys | `["ui"]`, and `"src"` when it has `.lyngl` files |
+| `sources` | The source folders. A source file names its module itself, so this is a list; an object (`{"ui": "…"}`, as ports with namespaces write it) is read as its keys | `["ui"]`, and `"src"` when it has source files |
 | `pages` | The pages folder; `false` for none | `ui/pages` |
 | `components` | The components folder: where `lyngl ui:add`, Studio's UI kit and the generators put components | `ui/components` |
+| `extension` | What the generators write: `"lyngl"` or `"lgleam"`. Both are read, whatever it says: [File extensions](#file-extensions) | `lyngl` |
 | `public` | Static files, served as they are (never dotfiles) | `public` |
 | `cache` | Compiled files, sign-ins, and what [Studio](studio.md#what-is-kept-for-these-pages) keeps while developing | `.lyn-cache` |
 | `navigation` | `"spa"`: links load the next page in the background and keep shared layouts alive; `"mpa"`: every link loads a whole page | `"spa"` |
@@ -84,7 +99,7 @@ Projects made before this layout keep working unchanged:
 - `"boot_module": "my_app"` still names the bootstrap, and `"title"` the app.
 - `migrations/` is still read when there is no `database/migrations/`, and `data/` when there is no `database/` (what `env.data_dir`
   gives).
-- `.lyngl` files in `src/` are still found when `sources` isn't set.
+- Source files in `src/` are still found when `sources` isn't set.
 - Each older name prints one line that says the new one, once per start: `lyn.json: "title" is now "name"`,
   `lyn.json: "boot_module": "my_app" is now "bootstrap": "src/my_app.gleam"`,
   `The migrations folder is now database/migrations (migrations/ is still read)`. With both names in lyn.json, the new one counts.

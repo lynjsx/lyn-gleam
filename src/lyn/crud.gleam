@@ -18,6 +18,7 @@ import lyn/db.{type Column}
 import lyn/ffi
 import lyn/json.{JStr}
 import lyn/project.{type ProjectConfig}
+import lyn/source_file
 
 pub type Options {
   Options(
@@ -119,7 +120,11 @@ pub fn generate(
   })
   let slug = slug_of(table)
   let file =
-    config.resolve(cfg.root_dir, cfg.pages_dir) <> "/" <> slug <> ".lyngl"
+    source_file.target(
+      config.resolve(cfg.root_dir, cfg.pages_dir),
+      slug,
+      cfg.extension,
+    )
   let shown = project.rel_path(file, cfg.root_dir)
   use <- bool.guard(
     ffi.file_exists(file) && !options.overwrite,

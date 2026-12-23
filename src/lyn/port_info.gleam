@@ -38,22 +38,22 @@ pub const admin_features = [
   "csv.export",
 ]
 
-pub fn framework() -> JVal {
+pub fn framework(extension: String) -> JVal {
   JObj([
     #("name", JStr("Lyn Gleam")),
     #("id", JStr("lyn-gleam")),
     #("lang", JStr("gleam")),
     #("version", JStr(batteries.version)),
-    #("fileExt", JStr(".lyngl")),
+    #("fileExt", JStr("." <> extension)),
     #("runtime", JStr("Erlang/OTP")),
     #("runtimeVersion", JStr(ffi.otp_release())),
     #("componentsRepo", JStr(components_repo)),
     #(
       "keywords",
       dev_json.strings([
-        "lyngl", "gleam", "pub", "fn", "let", "case", "use", "import", "module",
-        "type", "const", "assert", "panic", "todo", "as", "Ok", "Error", "Nil",
-        "True", "False",
+        "lyngl", "lgleam", "gleam", "pub", "fn", "let", "case", "use", "import",
+        "module", "type", "const", "assert", "panic", "todo", "as", "Ok",
+        "Error", "Nil", "True", "False",
       ]),
     ),
   ])
