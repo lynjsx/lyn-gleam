@@ -45,6 +45,8 @@ pub type ComponentEntry {
     nested_js: String,
     parts: List(String),
     has_state: Bool,
+    /// It has live values, or a component inside it has
+    shows_live: Bool,
   )
 }
 
@@ -328,6 +330,7 @@ const comp_inter_key = "comp:interactive"
 const comp_live_key = "comp:live"
 
 pub fn page_begin_request(path: String, host: String) -> Nil {
+  batteries.live_new_page()
   ffi.pdict_put(page_path_key, path)
   ffi.pdict_put(page_host_key, host)
   ffi.pdict_put(page_title_key, "")
@@ -465,7 +468,7 @@ pub fn ctx_live(
   rpc_name: String,
   rpc_args: List(JVal),
 ) -> RenderCtx {
-  let cur = batteries.live_current_cursor()
+  let cur = batteries.live_page_cursor()
   let spec =
     JObj([
       #("channels", JArr(list.map(channels, fn(c) { JStr(c) }))),
@@ -539,6 +542,14 @@ pub fn render_component(
       ffi.pdict_put(comp_seq_key, next_seq)
       let pe_id = "p" <> int.to_string(next_seq)
       let ctx0 = ctx_new(comp_name, pe_id)
+      // (before any of its code: what it reads may be a live value further in)
+      case entry.shows_live {
+        True -> {
+          let _ = batteries.live_page_cursor()
+          Nil
+        }
+        False -> Nil
+      }
       let #(sig, final_ctx) = entry.renderer(props, ctx0)
       case sig {
         RenderRedirect(_, _) | RenderNotFound(_) | RenderError(_) -> sig

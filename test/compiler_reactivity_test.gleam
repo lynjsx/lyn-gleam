@@ -208,6 +208,7 @@ pub fn mark_of_the_root_element_test() {
       nested_js: "",
       parts: [],
       has_state: False,
+      shows_live: False,
     ))
     let assert runtime.RenderOk(out) = runtime.render_component("RootMark", [])
     out

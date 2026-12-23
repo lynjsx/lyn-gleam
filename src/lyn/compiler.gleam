@@ -37,6 +37,8 @@ pub type CompiledComponent {
     mode: ssr.Mode,
     is_interactive: Bool,
     has_state: Bool,
+    /// It has live values, or a component inside it has
+    shows_live: Bool,
     minified_js: String,
     source_map: String,
     /// Its form inside markup that the browser renders, or why it has none
@@ -150,10 +152,46 @@ pub fn compile_all(
         })
       let compiled = list.reverse(compiled)
       case list.flatten([twice, errs, link(compiled)]) {
-        [] -> Ok(compiled)
+        [] -> Ok(with_live(compiled))
         errs -> Error(list.unique(errs))
       }
     }
+  }
+}
+
+fn declares_live(s: Stmt) -> Bool {
+  case s {
+    lang.Let(_, Call(Name("live", _), _, _), _) -> True
+    lang.If(_, yes, no, _) ->
+      list.any(yes, declares_live) || list.any(no, declares_live)
+    _ -> False
+  }
+}
+
+/// Marks the components that show one with live values, however far inside.
+fn with_live(files: List(CompiledFile)) -> List(CompiledFile) {
+  let live_ones = fn(files: List(CompiledFile)) {
+    list.flat_map(files, fn(f) { f.components })
+    |> list.filter(fn(c) { c.shows_live })
+    |> list.map(fn(c) { c.name })
+  }
+  let live = live_ones(files)
+  let marked =
+    list.map(files, fn(f) {
+      let components =
+        list.map(f.components, fn(c) {
+          CompiledComponent(
+            ..c,
+            shows_live: c.shows_live
+              || list.any(c.uses, fn(u) { list.contains(live, u.name) }),
+          )
+        })
+      CompiledFile(..f, components: components)
+    })
+  // (until no more are found: a component may show itself)
+  case live_ones(marked) == live {
+    True -> files
+    False -> with_live(marked)
   }
 }
 
@@ -1995,6 +2033,7 @@ fn component(
     mode: mode,
     is_interactive: is_interactive,
     has_state: p.states != [],
+    shows_live: list.any(setup, declares_live),
     minified_js: minified_js,
     source_map: "",
     nested_js: nested_js,
@@ -2883,6 +2922,7 @@ pub fn register_compiled_file(
       nested_js: result.unwrap(comp.nested_js, ""),
       parts: list.unique(list.map(comp.uses, fn(u) { u.name })),
       has_state: comp.has_state,
+      shows_live: comp.shows_live,
     ))
     let ptypes = list.map(comp.params, fn(p) { #(p.name, p.param_type) })
     list.fold(comp.routes, tbl, fn(t, r) {

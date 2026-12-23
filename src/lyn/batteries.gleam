@@ -1931,10 +1931,15 @@ const live_mem_key = "live:mem_events"
 
 const live_seq_key = "live:mem_seq"
 
+/// Events in memory up to this number are gone: they were an earlier program's, or are
+/// too many ago.
+const live_gone_key = "live:mem_gone"
+
 pub fn live_reset() -> Nil {
   ffi.kv_put(live_guards_key, [])
   ffi.kv_put(live_mem_key, [])
-  ffi.kv_put(live_seq_key, 0)
+  ffi.kv_del(live_seq_key)
+  ffi.kv_del(live_gone_key)
 }
 
 pub fn live_channel(
@@ -2021,6 +2026,9 @@ fn live_ensure_table() -> Nil {
   }
 }
 
+/// The number of the newest event. Numbers never start over while pages are open, not in
+/// a new process or with a new database either: a page ignores those it is past. So each
+/// is at least the clock's milliseconds.
 pub fn live_current_cursor() -> Int {
   case db.is_connected() {
     // (0 when there is no table yet: looking makes none)
@@ -2029,10 +2037,43 @@ pub fn live_current_cursor() -> Int {
     False ->
       case ffi.kv_get(live_seq_key) {
         Ok(v) -> ffi.unsafe_coerce(v)
-        Error(_) -> 0
+        Error(_) -> in_turn("live", live_first_number)
       }
   }
 }
+
+/// (Inside `in_turn("live")`.)
+fn live_first_number() -> Int {
+  case ffi.kv_get(live_seq_key) {
+    Ok(v) -> ffi.unsafe_coerce(v)
+    Error(_) -> {
+      let now = ffi.now_ms()
+      ffi.kv_put(live_gone_key, now)
+      ffi.kv_put(live_seq_key, now)
+      now
+    }
+  }
+}
+
+/// How far a page with live values is: the newest event when the request began to work
+/// them out. A change that comes while a value is being read is news to the page then.
+/// Asked once for a request, by its first component that shows a live value.
+pub fn live_page_cursor() -> Int {
+  case ffi.pdict_get(live_page_key) {
+    Ok(v) -> ffi.unsafe_coerce(v)
+    Error(_) -> {
+      let cursor = live_current_cursor()
+      ffi.pdict_put(live_page_key, cursor)
+      cursor
+    }
+  }
+}
+
+pub fn live_new_page() -> Nil {
+  ffi.pdict_del(live_page_key)
+}
+
+const live_page_key = "live:page_cursor"
 
 /// Tells those who listen on a channel. Returns the event's number, 0 when it couldn't be
 /// kept: `live_try_publish` says why.
@@ -2055,8 +2096,14 @@ pub fn live_try_publish(
       live_ensure_table()
       use id <- result.map(
         db.insert_get_id(
-          "INSERT INTO _lyn_live_events (channel, event, payload, created_at) VALUES (?, ?, ?, ?)",
-          [JStr(channel), JStr(event), JStr(raw_p), JInt(ffi.now_sec())],
+          "INSERT INTO _lyn_live_events (id, channel, event, payload, created_at) VALUES (MAX(?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM sqlite_sequence WHERE name = '_lyn_live_events')), ?, ?, ?, ?)",
+          [
+            JInt(ffi.now_ms()),
+            JStr(channel),
+            JStr(event),
+            JStr(raw_p),
+            JInt(ffi.now_sec()),
+          ],
         ),
       )
       let _ = case id % 200 {
@@ -2068,7 +2115,7 @@ pub fn live_try_publish(
     False -> {
       // (one at a time: of two events at once, one would be lost)
       use <- in_turn("live")
-      let next = live_current_cursor() + 1
+      let next = int.max(live_first_number() + 1, ffi.now_ms())
       let ev =
         JObj([
           #("id", JInt(next)),
@@ -2077,10 +2124,13 @@ pub fn live_try_publish(
           #("payload", payload),
         ])
       // the last ones are enough for those who listen
-      ffi.kv_put(
-        live_mem_key,
-        list.take([#(ev, ffi.now_sec()), ..live_kept()], 1000),
-      )
+      let #(kept, dropped) =
+        list.split([#(ev, ffi.now_sec()), ..live_kept()], 1000)
+      case dropped {
+        [last, ..] -> ffi.kv_put(live_gone_key, json.get_int(last.0, "id", 0))
+        [] -> Nil
+      }
+      ffi.kv_put(live_mem_key, kept)
       ffi.kv_put(live_seq_key, next)
       Ok(next)
     }
@@ -2281,21 +2331,20 @@ pub fn live_handle(req: Request) -> Response {
                     JInt(newest),
                     ..list.map(channels, fn(c) { JStr(c) })
                   ]
-                  let rows = case
+                  let read =
                     db.query(
                       "SELECT * FROM _lyn_live_events WHERE id > ? AND id <= ? AND channel IN ("
                         <> phs
                         <> ") ORDER BY id ASC LIMIT 100",
                       params,
                     )
-                  {
-                    Ok(rs) -> rs
-                    Error(_) -> []
-                  }
-                  // when there are more than 100, the next request goes on from here
-                  let cur = case list.length(rows), list.last(rows) {
-                    100, Ok(r) -> json.get_int(r, "id", newest)
-                    _, _ -> newest
+                  let rows = result.unwrap(read, [])
+                  let cur = case read, list.length(rows), list.last(rows) {
+                    // what couldn't be read is still to come
+                    Error(_), _, _ -> since
+                    // when there are more than 100, the next request goes on from here
+                    _, 100, Ok(r) -> json.get_int(r, "id", newest)
+                    _, _, _ -> newest
                   }
                   let evs =
                     list.map(rows, fn(r) {
@@ -2329,7 +2378,24 @@ pub fn live_handle(req: Request) -> Response {
                       list.contains(channels, json.get_str(e, "channel", ""))
                     })
                     |> list.reverse
-                  #(cur, evs)
+                  let gone: Int = case ffi.kv_get(live_gone_key) {
+                    Ok(v) -> ffi.unsafe_coerce(v)
+                    Error(_) -> 0
+                  }
+                  // a page from before a restart may have missed any change
+                  let missed = case since > 0 && since < gone {
+                    False -> []
+                    True ->
+                      list.map(channels, fn(c) {
+                        JObj([
+                          #("id", JInt(gone)),
+                          #("channel", JStr(c)),
+                          #("event", JStr("update")),
+                          #("payload", JNull),
+                        ])
+                      })
+                  }
+                  #(cur, list.append(missed, evs))
                 }
               }
               let accept = string.lowercase(http.header(req, "accept", ""))
