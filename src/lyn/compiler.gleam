@@ -9,8 +9,9 @@ import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 import lyn/admin_item.{type Options}
-import lyn/env
+import lyn/dev
 import lyn/ffi
+import lyn/http.{type Request}
 import lyn/json.{type JVal, JArr, JInt, JNull, JObj, JStr}
 import lyn/lang.{
   type CompileError, type Def, type Expr, type Node, type Stmt, Assign, Attr,
@@ -22,6 +23,7 @@ import lyn/routing.{type RouteTable}
 import lyn/rpc.{type ParamSpec, type RouteAttrs, ParamSpec, RouteAttrs}
 import lyn/runtime.{ComponentEntry}
 import lyn/ssr
+import lyn/trace
 
 pub type CompiledComponent {
   CompiledComponent(
@@ -61,6 +63,7 @@ pub type CompiledServerFn {
     body: List(Stmt),
     attrs: RouteAttrs,
     file: String,
+    source: String,
     line: Int,
     /// What `@Admin(...)` says, when it is there
     admin: Option(Options),
@@ -259,6 +262,7 @@ fn compile_file(
                   d.body,
                   attrs,
                   f.path,
+                  f.source,
                   line,
                   notes.admin,
                   d.doc,
@@ -1839,27 +1843,10 @@ fn works(p: Plan, defines: List(String), s: Stmt, reads: List(String)) -> Plan {
         ..p,
         scope: with(p.scope, defines, ServerOnly),
         server_choice: case returns, p.server_choice {
-          True, Error(_) -> Ok(stmt_at(s))
+          True, Error(_) -> Ok(lang.stmt_at(s))
           _, c -> c
         },
       )
-  }
-}
-
-fn stmt_at(s: Stmt) -> Int {
-  case s {
-    lang.If(_, _, _, at)
-    | lang.ForOf(_, _, _, at)
-    | lang.While(_, _, at)
-    | lang.For(_, _, _, _, at)
-    | lang.Let(_, _, at)
-    | lang.Do(_, at)
-    | lang.Return(_, at)
-    | lang.Throw(_, at)
-    | lang.Fn(_, _, _, at)
-    | lang.Head(_, _, at)
-    | lang.Try(_, _, _, _, at) -> at
-    lang.Break | lang.Continue -> 0
   }
 }
 
@@ -2841,7 +2828,7 @@ fn rpc_spec(sfn: CompiledServerFn) -> rpc.RpcSpec {
     params: sfn.params,
     attrs: sfn.attrs,
     source_file: sfn.file,
-    handler: fn(args, _req) {
+    handler: fn(args, req) {
       ffi.attempt(fn() {
         ssr.run_function(
           sfn.helpers,
@@ -2850,7 +2837,7 @@ fn rpc_spec(sfn: CompiledServerFn) -> rpc.RpcSpec {
           with_defaults(sfn.params, args),
         )
       })
-      |> result.map_error(fn(m) { #(500, failure(sfn, m)) })
+      |> result.map_error(fn(m) { #(500, failure(sfn, m, req)) })
     },
   )
 }
@@ -2891,6 +2878,7 @@ pub fn register_compiled_file(
       nested: fn(props, ctx) {
         let #(env, ctx) = bound(comp, props, ctx)
         ssr.render_inside(comp.helpers, comp.setup, comp.view, env, ctx)
+        |> placed(comp)
       },
       nested_js: result.unwrap(comp.nested_js, ""),
       parts: list.unique(list.map(comp.uses, fn(u) { u.name })),
@@ -2912,14 +2900,36 @@ pub fn register_compiled_file(
   })
 }
 
-/// What went wrong is for the log, and while developing for the page too.
-fn failure(sfn: CompiledServerFn, message: String) -> String {
-  ffi.write_stderr(
-    "[lyn] " <> sfn.name <> " failed: " <> sfn.file <> ": " <> message <> "\n",
-  )
-  case env.is_production() {
-    True -> "Something went wrong"
-    False -> sfn.name <> ": " <> message
+/// What went wrong is for the log, and while developing for the developer at this
+/// computer.
+fn failure(sfn: CompiledServerFn, message: String, req: Request) -> String {
+  let message =
+    sfn.name <> ": " <> where(sfn.file, sfn.source) <> ": " <> dev.told(message)
+  ffi.write_stderr("[lyn] a server function failed: " <> message <> "\n")
+  trace.failed(message)
+  case dev.is_developer(req) {
+    True -> message
+    False -> dev.says_nothing
+  }
+}
+
+/// The file and line of what the server ran last in this file.
+fn where(file: String, source: String) -> String {
+  file <> ":" <> int.to_string(lang.line_of(source, ssr.place()))
+}
+
+fn placed(
+  rendered: #(runtime.RenderSignal, runtime.RenderCtx),
+  comp: CompiledComponent,
+) -> #(runtime.RenderSignal, runtime.RenderCtx) {
+  case rendered {
+    #(runtime.RenderError(m), ctx) -> #(
+      runtime.RenderError(
+        where(comp.file, comp.source) <> ", " <> short(comp.name) <> ": " <> m,
+      ),
+      ctx,
+    )
+    _ -> rendered
   }
 }
 
@@ -2958,20 +2968,6 @@ pub fn render_compiled_component(
   ctx0: runtime.RenderCtx,
 ) -> #(runtime.RenderSignal, runtime.RenderCtx) {
   let #(env, ctx) = bound(comp, props, ctx0)
-  let #(signal, ctx) =
-    ssr.render_component(
-      comp.helpers,
-      comp.setup,
-      comp.view,
-      comp.mode,
-      env,
-      ctx,
-    )
-  case signal {
-    runtime.RenderError(m) -> #(
-      runtime.RenderError(comp.file <> ", " <> short(comp.name) <> ": " <> m),
-      ctx,
-    )
-    _ -> #(signal, ctx)
-  }
+  ssr.render_component(comp.helpers, comp.setup, comp.view, comp.mode, env, ctx)
+  |> placed(comp)
 }

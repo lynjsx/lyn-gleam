@@ -319,7 +319,8 @@ pub fn call(
             Ok(v) -> {
               let done: Result(JVal, #(Int, String)) = ffi.unsafe_coerce(v)
               result.map_error(done, fn(e) {
-                case e.0 >= 500 {
+                // (a function of a `.lyngl` file said more itself: `e.1` is for the visitor)
+                case e.0 >= 500 && trace.error() == Error(Nil) {
                   True -> trace.failed(spec.name <> ": " <> e.1)
                   False -> Nil
                 }

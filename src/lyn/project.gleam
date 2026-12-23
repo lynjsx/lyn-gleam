@@ -314,7 +314,9 @@ pub fn refresh(
 ) -> Result(#(RouteTable, Bool), List(CompileError)) {
   let files = discover_lyngl_files(cfg)
   // a component's attributes matter to the files that use it, so files compile together
-  let stamp = list.map(files, fn(f) { #(f, ffi.file_mtime(f)) })
+  // (the size: a file's time has whole seconds, and an editor saves twice in one)
+  let stamp =
+    list.map(files, fn(f) { #(f, ffi.file_mtime(f), ffi.file_size(f)) })
   let key = mtime_prefix <> proj_id
   let same = case force, ffi.kv_get(key) {
     False, Ok(v) -> ffi.unsafe_coerce(v) == stamp

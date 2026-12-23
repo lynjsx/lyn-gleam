@@ -68,6 +68,20 @@ fn elsewhere() -> List(Headers) {
     #("Forwarded", "for=\"127.0.0.1\"203.0.113.9"),
     #("Forwarded", "for=\"\" 203.0.113.9"),
     #("Forwarded", "for=\",\""),
+    #("Forwarded", "for=\"127.0.0.1"),
+    #("Forwarded", "for=127.0.0.1;ext=\"a, for=203.0.113.9"),
+    // no pairs, a separator that is missing, no address
+    #("Forwarded", "garbage"),
+    #("Forwarded", "127.0.0.1"),
+    #("Forwarded", "for"),
+    #("Forwarded", "for="),
+    #("Forwarded", "for=\"\""),
+    #("Forwarded", "for=127.0.0.1, for=\" \""),
+    #("Forwarded", "proto=https for=203.0.113.9"),
+    // names that a service gives them
+    #("Fastly-Client-IP", "203.0.113.9"),
+    #("X-Envoy-Real-Ip", "203.0.113.9"),
+    #("DO-Connecting-IP", "203.0.113.9"),
     // a tunnel that asks for localhost, and says which name the visitor used
     #("X-Forwarded-Host", "abc.example-tunnel.dev"),
     #("X-Forwarded-Host", "localhost, abc.example-tunnel.dev"),
@@ -103,9 +117,13 @@ fn here() -> List(Headers) {
     [#("Forwarded", "for=\"[::1]:4711\";proto=http;by=203.0.113.1")],
     [#("Forwarded", "for=127.0.0.1;host=\"localhost:80\", host=[::1]")],
     [
+      #("Forwarded", "For = \"127.0.0.1\" ; proto=http , for=127.0.0.1"),
+    ],
+    [#("Forwarded", "")],
+    [
       #(
         "Forwarded",
-        "For = \"127.0.0.1\" ; proto=http , for=127.0.0.1, for=\"\"",
+        "ext=\"a\\\"b, for=203.0.113.9\";FOR = \"127.0.0.\\1\" , ,for=\"[::1]:80\";by=203.0.113.9;",
       ),
     ],
     [#("Forwarded", "proto=http"), #("Via", "1.1 Caddy")],

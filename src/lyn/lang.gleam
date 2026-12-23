@@ -152,6 +152,24 @@ fn take_type(src: String) -> Result(#(String, String), Nil)
 @external(erlang, "lyn_lang_ffi", "line_of")
 pub fn line_of(source: String, at: Int) -> Int
 
+/// Where a statement stands, or 0 when that isn't kept.
+pub fn stmt_at(s: Stmt) -> Int {
+  case s {
+    If(_, _, _, at)
+    | ForOf(_, _, _, at)
+    | While(_, _, at)
+    | For(_, _, _, _, at)
+    | Let(_, _, at)
+    | Do(_, at)
+    | Return(_, at)
+    | Throw(_, at)
+    | Fn(_, _, _, at)
+    | Head(_, _, at)
+    | Try(_, _, _, _, at) -> at
+    Break | Continue -> 0
+  }
+}
+
 /// A number as JavaScript writes it.
 @external(erlang, "lyn_lang_ffi", "js_number")
 pub fn js_number(n: Float) -> String

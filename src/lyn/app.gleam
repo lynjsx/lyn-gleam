@@ -23,6 +23,7 @@ import lyn/html
 import lyn/http.{type Request, type Response}
 import lyn/json.{type JVal, JBool, JObj, JStr}
 import lyn/lang.{type CompileError}
+import lyn/mask
 import lyn/middleware.{type Middleware}
 import lyn/permissions
 import lyn/profiler
@@ -388,8 +389,19 @@ pub fn handle(app_id: String, req: Request) -> Response {
       case ffi.attempt(answer) {
         Ok(res) -> res
         Error(message) -> {
+          let message = dev.told(message)
+          ffi.write_stderr(
+            "[lyn] "
+            <> req.method
+            <> " "
+            <> mask.secrets(req.path)
+            <> " failed: "
+            <> message
+            <> "\n",
+          )
           trace.failed(message)
-          failed_response(st, req, path, message, nonce)
+          dev.failed(req, message, db.captured_queries())
+          |> middleware.apply_security_headers(req, nonce)
         }
       }
   }
@@ -414,28 +426,6 @@ fn is_tool_path(st: AppState, path: String) -> Bool {
 
 fn is_under(path: String, prefix: String) -> Bool {
   prefix != "" && { path == prefix || string.starts_with(path, prefix <> "/") }
-}
-
-fn failed_response(
-  st: AppState,
-  req: Request,
-  path: String,
-  message: String,
-  nonce: String,
-) -> Response {
-  let wants_json =
-    path == st.rpc_path
-    || string.starts_with(path, "/_lyn/")
-    || string.starts_with(path, "/api/")
-  let res = case wants_json {
-    True ->
-      http.response_json(
-        JObj([#("ok", JBool(False)), #("error", JStr(message))]),
-        500,
-      )
-    False -> dev.render_error_page(message, req, db.captured_queries())
-  }
-  middleware.apply_security_headers(res, req, nonce)
 }
 
 fn dispatch_inner(
@@ -549,11 +539,7 @@ fn dispatch_app_core(
                   // 5e. Hot mode: changed `.lyngl` files compile again; errors are shown
                   let #(st, errors) = up_to_date(st0)
                   use <- bool.lazy_guard(errors != [], fn() {
-                    dev.render_error_page(
-                      project.format_compile_errors(errors),
-                      req,
-                      [],
-                    )
+                    dev.failed(req, project.format_compile_errors(errors), [])
                   })
                   // 5f. REST Endpoints
                   case routing.handle_endpoint(st.routes, req) {

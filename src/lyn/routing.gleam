@@ -7,7 +7,8 @@ import gleam/list
 import gleam/order
 import gleam/string
 import lyn/auth
-import lyn/env
+import lyn/db
+import lyn/dev
 import lyn/ffi
 import lyn/guard
 import lyn/html
@@ -575,7 +576,7 @@ pub fn render_page(
           True -> render_not_found(tbl, req, hmr_path, rpc_path, csp_nonce)
           False -> http.response_text("404 Not Found", 404)
         }
-      runtime.RenderError(msg) -> render_failed(comp_name, msg)
+      runtime.RenderError(msg) -> render_failed(req, comp_name, msg)
       runtime.RenderOk(page_html) -> {
         let page_title = runtime.page_get_title()
         let inner_slot = case list.last(layouts) {
@@ -588,7 +589,7 @@ pub fn render_page(
           <> "\">"
           <> page_html
           <> "</lyn-slot>"
-        case wrap_layouts(list.reverse(layouts), body0, []) {
+        case wrap_layouts(req, list.reverse(layouts), body0, []) {
           Error(resp) -> resp
           Ok(#(final_body, chain)) -> {
             let final_title = case page_title != "" {
@@ -618,18 +619,15 @@ pub fn render_page(
   })
 }
 
-/// The details are for the log, and for the developer's browser while developing.
-fn render_failed(component: String, msg: String) -> Response {
-  ffi.write_stderr("[lyn] " <> component <> " failed: " <> msg <> "\n")
-  trace.failed(component <> ": " <> msg)
-  case env.is_production() {
-    True -> http.response_text("Internal Server Error", 500)
-    False ->
-      http.response_text("Render error in " <> component <> ": " <> msg, 500)
-  }
+fn render_failed(req: Request, component: String, msg: String) -> Response {
+  let message = "Render error in " <> component <> ": " <> dev.told(msg)
+  ffi.write_stderr("[lyn] " <> message <> "\n")
+  trace.failed(message)
+  dev.failed(req, message, db.captured_queries())
 }
 
 fn wrap_layouts(
+  req: Request,
   rev_layouts: List(String),
   body: String,
   chain: List(String),
@@ -638,7 +636,7 @@ fn wrap_layouts(
     [] -> Ok(#(body, chain))
     [lay_name, ..rest] ->
       case runtime.component_get(lay_name) {
-        Error(_) -> wrap_layouts(rest, body, chain)
+        Error(_) -> wrap_layouts(req, rest, body, chain)
         Ok(_) ->
           case runtime.render_component(lay_name, [#("children", JStr(body))]) {
             runtime.RenderOk(wrapped) -> {
@@ -651,12 +649,12 @@ fn wrap_layouts(
                   <> "</lyn-slot>"
                 [] -> wrapped
               }
-              wrap_layouts(rest, next_body, [lay_name, ..chain])
+              wrap_layouts(req, rest, next_body, [lay_name, ..chain])
             }
             runtime.RenderRedirect(loc, st) ->
               Error(http.response_redirect(loc, st))
             runtime.RenderNotFound(m) -> Error(http.response_text(m, 404))
-            runtime.RenderError(m) -> Error(render_failed(lay_name, m))
+            runtime.RenderError(m) -> Error(render_failed(req, lay_name, m))
           }
       }
   }

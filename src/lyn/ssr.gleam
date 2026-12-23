@@ -52,6 +52,24 @@ pub fn call_registered_fn(name: String, args: List(JVal)) -> JVal {
   }
 }
 
+// --- Where it is ---
+
+const place_key = "render:place"
+
+/// What runs next stands here in the file (as `lyn/lang` keeps places), for the line that
+/// an error names.
+fn here(at: Int) -> Nil {
+  ffi.pdict_put(place_key, at)
+}
+
+/// Where the last thing that ran stands: after an error, what caused it.
+pub fn place() -> Int {
+  case ffi.pdict_get(place_key) {
+    Ok(v) -> ffi.unsafe_coerce(v)
+    Error(_) -> 0
+  }
+}
+
 /// Ends the rendering: the visitor gets the error page, the log gets the message.
 fn stop(message: String) -> a {
   panic as message
@@ -332,20 +350,33 @@ pub fn eval(e: Expr, env: Env) -> Val {
   case e {
     Lit(v) -> from_json(v)
     Undefined -> VUndef
-    Name(n, _) ->
+    Name(n, at) ->
       case dict.get(env, n) {
         Ok(v) -> v
-        Error(_) -> named_fn(n)
+        Error(_) -> {
+          here(at)
+          named_fn(n)
+        }
       }
-    Member(of, name, maybe, _) ->
+    Member(of, name, maybe, at) ->
       case eval(of, env), maybe {
         VUndef, True | VNull, True -> VUndef
-        v, _ -> property(v, name)
+        v, _ -> {
+          here(at)
+          property(v, name)
+        }
       }
-    Index(of, i, _) -> indexed(eval(of, env), eval(i, env))
-    Call(f, args, _) -> call(f, args, env)
-    New(_, _, _) | Assign(_, _, _, _) | Step(_, _, _, _) ->
+    Index(of, i, at) -> {
+      let v = eval(of, env)
+      let i = eval(i, env)
+      here(at)
+      indexed(v, i)
+    }
+    Call(f, args, at) -> call(f, args, env, at)
+    New(_, _, at) | Assign(_, _, _, at) | Step(_, _, _, at) -> {
+      here(at)
       stop("This can't run while the page is rendered")
+    }
     Fun(ps, body, _) ->
       VFun(fn(args) {
         let env = bind(ps, args, env)
@@ -489,29 +520,38 @@ fn indexed(v: Val, i: Val) -> Val {
   }
 }
 
-fn call(f: Expr, args: List(Expr), env: Env) -> Val {
+fn call(f: Expr, args: List(Expr), env: Env, at: Int) -> Val {
   case f {
     Member(Name("Page", _), "path", _, _) -> VStr(runtime.page_path())
     Member(Name(of, _), name, _, _) ->
       case dict.has_key(env, of) {
-        False -> library(of, name, list_of(args, env))
+        False -> {
+          let args = list_of(args, env)
+          here(at)
+          library(of, name, args)
+        }
         True -> method_call(f, args, env)
       }
     Member(_, _, _, _) -> method_call(f, args, env)
-    _ ->
-      case eval(f, env) {
-        VFun(run) -> run(list_of(args, env))
+    _ -> {
+      let run = eval(f, env)
+      let args = list_of(args, env)
+      here(at)
+      case run {
+        VFun(run) -> run(args)
         _ -> stop("This isn't a function")
       }
+    }
   }
 }
 
 fn method_call(f: Expr, args: List(Expr), env: Env) -> Val {
-  let assert Member(of, name, maybe, _) = f
+  let assert Member(of, name, maybe, at) = f
   case eval(of, env), maybe {
     VNull, True | VUndef, True -> VUndef
     v, _ -> {
       let args = list_of(args, env)
+      here(at)
       case v {
         VObj(_) | VJson(JObj(_)) ->
           case property(v, name) {
@@ -1040,6 +1080,18 @@ fn run_block(b: List(Stmt), env: Env) -> Flow {
 }
 
 fn run_one(s: Stmt, env: Env) -> Flow {
+  let at = lang.stmt_at(s)
+  // (0: a loop's step, which has no place of its own)
+  case at {
+    0 -> Nil
+    _ -> here(at)
+  }
+  // (what an expression ran may stand elsewhere)
+  let value = fn(e) {
+    let v = eval(e, env)
+    here(at)
+    v
+  }
   case s {
     lang.Let(n, e, _) -> Next(dict.insert(env, n, declared(n, e, env)))
     lang.Do(Assign(op, Name(n, _), e, _), _) -> {
@@ -1074,8 +1126,11 @@ fn run_one(s: Stmt, env: Env) -> Flow {
         operate(string.slice(op, 0, 1), from_number(to_number(old)), VInt(1)),
       ))
     }
-    lang.Do(Call(Member(Name("Page", _), name, _, _), args, _), _) ->
-      page_call(name, list_of(args, env), env)
+    lang.Do(Call(Member(Name("Page", _), name, _, _), args, _), _) -> {
+      let args = list_of(args, env)
+      here(at)
+      page_call(name, args, env)
+    }
     lang.Do(Call(Name("context_set", _), args, _), _) ->
       case list_of(args, env) {
         [k, v, ..] -> {
@@ -1095,7 +1150,7 @@ fn run_one(s: Stmt, env: Env) -> Flow {
       }
     lang.Return(Ok(e), _) -> Gave(eval(e, env))
     lang.Return(Error(_), _) -> Gave(VUndef)
-    lang.ForOf(n, e, body, _) -> loop_over(n, items(eval(e, env)), body, env)
+    lang.ForOf(n, e, body, _) -> loop_over(n, items(value(e)), body, env)
     lang.While(c, body, _) -> loop_while(c, body, [], env, 0)
     lang.For(first, c, step, body, _) ->
       case run(first, env) {
@@ -1105,8 +1160,8 @@ fn run_one(s: Stmt, env: Env) -> Flow {
     lang.Break -> Left(env, False)
     lang.Continue -> Left(env, True)
     lang.Fn(_, _, _, _) -> Next(env)
-    lang.Head(kind, e, _) -> page_call(kind, [eval(e, env)], env)
-    lang.Throw(e, _) -> stop(text(eval(e, env)))
+    lang.Head(kind, e, _) -> page_call(kind, [value(e)], env)
+    lang.Throw(e, _) -> stop(text(value(e)))
     lang.Try(_, _, _, _, _) -> stop("`try` can't run while rendering")
   }
 }
@@ -1293,14 +1348,24 @@ pub fn render_inside(
 ) -> #(RenderSignal, RenderCtx) {
   let outer = ctx()
   set_ctx(ctx0)
-  let signal = case run(setup, dict.merge(helpers, dict.from_list(props))) {
-    Stopped(signal) -> signal
-    Gave(v) -> RenderOk(child(v))
-    Next(env) | Left(env, _) -> RenderOk(render(view, env))
-  }
+  let outcome =
+    ffi.attempt(fn() {
+      case run(setup, dict.merge(helpers, dict.from_list(props))) {
+        Stopped(signal) -> signal
+        Gave(v) -> RenderOk(child(v))
+        Next(env) | Left(env, _) -> RenderOk(render(view, env))
+      }
+    })
   let last = ctx()
   set_ctx(outer)
-  #(signal, last)
+  // (here and not further out: the place is one of this component's file)
+  #(
+    case outcome {
+      Ok(signal) -> signal
+      Error(message) -> RenderError(message)
+    },
+    last,
+  )
 }
 
 const nested_key = "render:nested"
@@ -1333,17 +1398,20 @@ fn child(v: Val) -> String {
 pub fn render(node: Node, env: Env) -> String {
   case node {
     Text(t) -> html.escape(t)
-    Hole(e, _) -> child(eval(e, env))
+    Hole(e, at) -> {
+      here(at)
+      child(eval(e, env))
+    }
     Fragment(kids) -> render_all(kids, env)
     Element(tag, attrs, kids, _) ->
       case permitted(attrs) {
         False -> ""
         True -> tagged(tag, attrs, env, "", fn() { render_all(kids, env) })
       }
-    Part(name, attrs, kids, _) ->
+    Part(name, attrs, kids, at) ->
       case permitted(attrs) {
         False -> ""
-        True -> render_part(name, attrs, kids, env)
+        True -> render_part(name, attrs, kids, env, at)
       }
   }
 }
@@ -1368,7 +1436,10 @@ fn attr_value(
 ) -> Result(Val, Nil) {
   list.find_map(attrs, fn(a) {
     case a {
-      Attr(n, Value(e), _) if n == name -> Ok(eval(e, env))
+      Attr(n, Value(e), at) if n == name -> {
+        here(at)
+        Ok(eval(e, env))
+      }
       Attr(n, Plain(s), _) if n == name -> Ok(VStr(s))
       _ -> Error(Nil)
     }
@@ -1455,7 +1526,10 @@ fn attrs_html(attrs: List(lang.Attr), env: Env) -> String {
       _, Value(e) ->
         case lang.is_event(a.name) {
           True -> ""
-          False -> html.attribute(a.name, to_json(eval(e, env)))
+          False -> {
+            here(a.at)
+            html.attribute(a.name, to_json(eval(e, env)))
+          }
         }
     }
   })
@@ -1477,7 +1551,10 @@ fn part_props(
         n, Value(e) ->
           case lang.is_event(n) {
             True -> Ok(#(n, VFun(fn(_) { VUndef })))
-            False -> Ok(#(n, eval(e, env)))
+            False -> {
+              here(a.at)
+              Ok(#(n, eval(e, env)))
+            }
           }
       }
     })
@@ -1492,6 +1569,7 @@ fn render_part(
   attrs: List(lang.Attr),
   kids: List(Node),
   env: Env,
+  at: Int,
 ) -> String {
   let props = part_props(attrs, kids, env)
   let kept =
@@ -1505,6 +1583,7 @@ fn render_part(
     True -> runtime.render_nested(name, kept)
     False -> runtime.render_component(name, kept)
   }
+  here(at)
   case signal {
     RenderOk(s) -> s
     RenderError(m) -> stop(m)
@@ -1538,7 +1617,8 @@ fn fine(
 ) -> #(String, Seq) {
   case node {
     Text(t) -> #(html.escape(t), seq)
-    Hole(e, _) ->
+    Hole(e, at) -> {
+      here(at)
       case reads(lang.names(e), states) {
         False -> #(child(eval(e, env)), seq)
         True -> #(
@@ -1552,6 +1632,7 @@ fn fine(
           #(seq.0, seq.1 + 1),
         )
       }
+    }
     Fragment(kids) -> in_turn(kids, states, env, seq, fine)
     Element(tag, attrs, kids, _) ->
       case permitted(attrs) {

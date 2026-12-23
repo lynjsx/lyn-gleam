@@ -18,11 +18,10 @@ import lyn/ffi
 import lyn/http.{type Request}
 
 /// How the names of the headers end in which tunnels and proxies pass on the visitor's
-/// address (X-Forwarded-For, X-Original-Forwarded-For…). `Forwarded` and
+/// address (X-Forwarded-For, X-Original-Forwarded-For, Fastly-Client-IP…). `Forwarded` and
 /// `X-Forwarded-Host` are read apart.
 const address_headers = [
-  "forwarded-for", "x-real-ip", "cf-connecting-ip", "true-client-ip",
-  "x-client-ip", "x-cluster-client-ip", "fly-client-ip",
+  "forwarded-for", "real-ip", "connecting-ip", "client-ip",
 ]
 
 /// Whether a request comes from this computer.
@@ -46,9 +45,7 @@ pub fn remote_header(req: Request) -> Result(String, Nil) {
     // X_Forwarded_For is X-Forwarded-For to many servers
     let name = ffi.regex_replace_all(string.lowercase(h.0), "[^a-z0-9]", "-")
     let remote = case name {
-      "forwarded" ->
-        list.any(forwarded(h.1, "for"), is_remote_hop)
-        || list.any(forwarded(h.1, "host"), is_other_host(_, req))
+      "forwarded" -> is_forwarded_elsewhere(h.1, req)
       // a tunnel that asks for localhost here says in this one which name the visitor used
       "x-forwarded-host" ->
         list.any(string.split(h.1, ","), is_other_host(_, req))
@@ -74,21 +71,41 @@ pub fn reason(req: Request) -> String {
   }
 }
 
-/// The `for=` or `host=` values of a Forwarded header (RFC 7239), each up to the next
-/// separator, in quotes or not: whatever else stands there makes the address unreadable.
-fn forwarded(value: String, wanted: String) -> List(String) {
-  string.replace(value, ";", ",")
-  |> string.split(",")
-  |> list.filter_map(fn(pair) {
-    case string.split_once(pair, "=") {
-      Ok(#(key, hop)) ->
-        case string.lowercase(string.trim(key)) == wanted {
-          True -> Ok(hop)
-          False -> Error(Nil)
-        }
-      Error(_) -> Error(Nil)
-    }
-  })
+/// One `name=value` of a Forwarded header (RFC 7239), up to the next separator or the end.
+const forwarded_pair =
+  "([\\w!#$%&'*+.^`|~-]++)[ \\t]*+=[ \\t]*+(\"(?:[^\"\\\\]|\\\\.)*+\"|[^\\s;,\"\\\\]++)[ \\t]*+(?=[;,]|\\z)"
+
+/// Whether a Forwarded header names an address or a host elsewhere, or can't be read:
+/// `garbage`, `for=127.0.0.1 evil` or a quote left open could be what a visitor sent to
+/// hide what the proxy added after it.
+fn is_forwarded_elsewhere(value: String, req: Request) -> Bool {
+  let readable =
+    ffi.regex_match(
+      value,
+      "\\A(?:[ \\t;,]*+" <> forwarded_pair <> ")*+[ \\t;,]*+\\z",
+    )
+  let pairs =
+    ffi.regex_find_all(value, "\\G[ \\t;,]*+" <> forwarded_pair)
+    |> list.filter_map(fn(groups) {
+      case groups {
+        [name, given] ->
+          Ok(#(
+            string.lowercase(name),
+            ffi.regex_replace_all(given, "\\\\(.)", "\\1"),
+          ))
+        _ -> Error(Nil)
+      }
+    })
+  use <- bool.guard(!readable, True)
+  use pair <- list.any(pairs)
+  case pair.0 {
+    // (an empty one hides an address just as "unknown" does)
+    "for" ->
+      string.trim(string.replace(pair.1, "\"", "")) == ""
+      || is_remote_hop(pair.1)
+    "host" -> is_other_host(pair.1, req)
+    _ -> False
+  }
 }
 
 /// One address, maybe with a port and in quotes: 192.0.2.1, 192.0.2.1:4711,
