@@ -1,6 +1,7 @@
 //// SQLite: values, transactions between processes, refused statements.
 
 import gleam/list
+import gleam/result
 import gleam/string
 import gleeunit/should
 import lyn/db
@@ -151,4 +152,33 @@ pub fn many_writers_at_once_test() {
   // Each one counted what was there before it: no two saw the same number
   db.scalar_int("SELECT COUNT(DISTINCT v / 1000) FROM t", [], 0)
   |> should.equal(40)
+}
+
+/// SQLite ends the whole transaction itself after some errors. The rollback that fails then
+/// isn't what the caller hears of.
+pub fn the_error_that_ended_a_transaction_is_told_test() {
+  db.connect("sqlite::memory:") |> should.be_ok
+  let assert Ok(_) =
+    db.execute("CREATE TABLE once (id INTEGER PRIMARY KEY)", [])
+  let twice = fn() {
+    use _ <- result.try(db.execute("INSERT INTO once VALUES (1)", []))
+    db.execute("INSERT OR ROLLBACK INTO once VALUES (1)", [])
+  }
+  let assert Error(why) = db.transaction(twice)
+  string.contains(why, "UNIQUE constraint failed: once.id") |> should.be_true
+  let assert Error(why) = db.transaction(fn() { db.transaction(twice) })
+  string.contains(why, "UNIQUE constraint failed: once.id") |> should.be_true
+  // a crash after it is told too, and the next transaction is one of its own
+  let assert Error(why) =
+    ffi.attempt(fn() {
+      db.transaction(fn() {
+        let _ = db.transaction(twice)
+        panic as "the body's own"
+      })
+    })
+  string.contains(why, "the body's own") |> should.be_true
+  db.scalar_int("SELECT COUNT(*) FROM once", [], -1) |> should.equal(0)
+  let assert Ok(_) =
+    db.transaction(fn() { db.execute("INSERT INTO once VALUES (1)", []) })
+  db.scalar_int("SELECT COUNT(*) FROM once", [], -1) |> should.equal(1)
 }

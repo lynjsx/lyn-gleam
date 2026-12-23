@@ -121,6 +121,9 @@ pub fn Basket() {
 }
 ```
 
+What a visitor typed or chose in an `<input>` or `<textarea>` before the page's JavaScript ran stays when it starts. The next render of that
+markup shows the state again, so give the field a handler that stores what it holds. A `<select>` shows the state from the start.
+
 | Declaration | |
 | --- | --- |
 | `let n = state(0)` | A value of this component, in the browser |

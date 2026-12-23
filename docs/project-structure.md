@@ -114,3 +114,8 @@ Nothing has to change. To use the standard layout:
 
 What else is new since 0.3: `LYN_STUDIO_HOSTS` is the name for `LYN_ALLOWED_HOSTS`, which is still read, and the
 [Admin Console](admin.md) checks the host name in development also when it has a password: put a tunnel's name into `LYN_ADMIN_HOSTS`.
+
+**Text typed before the page has started.** What a visitor typed or chose in an `<input>` (also a checkbox or a radio button) or a
+`<textarea>` before the page's JavaScript ran, or what the browser filled in after a reload, now stays in markup that the browser renders
+again, when the server wrote the field for the value the state has. The state doesn't know it until an event reports it. A `<textarea>` with
+a `value` inside a condition or a list was empty as soon as the page had loaded; it keeps its text now.
