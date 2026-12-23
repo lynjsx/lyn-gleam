@@ -19,8 +19,10 @@ import gleam/bool
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/order
 import gleam/result
 import gleam/string
+import lyn/activity
 import lyn/auth
 import lyn/batteries
 import lyn/config
@@ -33,6 +35,7 @@ import lyn/graph
 import lyn/html
 import lyn/http.{type Request, type Response}
 import lyn/json.{type JVal, JArr, JBool, JFloat, JInt, JNull, JObj, JStr}
+import lyn/mask
 import lyn/middleware.{type Middleware}
 import lyn/port_info
 import lyn/profiler
@@ -133,13 +136,16 @@ pub fn handle(
 ) -> Response {
   case refuse(cfg, req) {
     Error(why) -> error(403, why)
-    Ok(_) ->
+    Ok(_) -> {
+      // (somebody uses Studio: what its Activity tab shows is kept for another day)
+      activity.renew(project_cfg)
       case html.canonical_path(req.path) {
         "/_lyn/studio" | "/_lyn/studio/" -> page_response(req)
         "/_lyn/studio/api/" <> action ->
           answer(action, Context(cfg, project_cfg, routes, req))
         _ -> http.response_text("Not Found", 404)
       }
+    }
   }
 }
 
@@ -170,7 +176,9 @@ fn ok(v: JVal) -> Result(Response, Refused) {
 }
 
 fn error(status: Int, message: String) -> Response {
-  http.response_json(JObj([#("error", JStr(message))]), status)
+  // (every message, a refusal's too: a database or a mail server repeats the address and
+  // the password that it was given)
+  http.response_json(JObj([#("error", JStr(mask.message(message)))]), status)
 }
 
 fn private(res: Response) -> Response {
@@ -195,8 +203,8 @@ type Handler =
 
 type Action {
   Read(Handler)
-  /// Code from GitHub is fetched (and the demo runs it), so a GET of another site must
-  /// not reach it: an `<img>` on any page can send one to 127.0.0.1
+  /// Not for a GET of another site: an `<img>` on any page can send one to 127.0.0.1.
+  /// Code from GitHub is fetched, and what the app sent to people is shown
   Call(Handler)
   Mutation(Handler)
   Frame(Handler)
@@ -223,6 +231,18 @@ fn action_of(name: String) -> Result(Action, Nil) {
     "queue/work" -> Ok(Mutation(queue_work))
     "queue/retry" -> Ok(Mutation(queue_retry))
     "queue/forget" -> Ok(Mutation(queue_forget))
+    "live" -> Ok(Call(live))
+    "live/send" -> Ok(Mutation(live_send))
+    "schedules" -> Ok(Read(schedules))
+    "schedules/run" -> Ok(Mutation(run_task))
+    // (no mail is kept in production, and the feature isn't listed there)
+    "mail" | "mail/" <> _ ->
+      case env.is_production(), name {
+        False, "mail" -> Ok(Call(mails))
+        False, "mail/message" -> Ok(Call(mail_message))
+        False, "mail/clear" -> Ok(Mutation(clear_mails))
+        _, _ -> Error(Nil)
+      }
     "cache" -> Ok(Read(cache))
     "cache/forget" -> Ok(Mutation(cache_forget))
     "cache/flush" ->
@@ -371,10 +391,12 @@ fn overview(c: Context) -> Result(Response, Refused) {
     list.count(entries, fn(e) {
       json.get_int(e, "status", 200) >= 500 || json.get(e, "error") != JNull
     })
-  let connected = db.is_configured()
-  let tables = case connected {
-    True -> result.unwrap(db.tables(), [])
-    False -> []
+  // This is the first thing the page asks for: a database that can't be reached must not
+  // hide the rest of Studio
+  let configured = db.is_configured()
+  let tables = case configured {
+    True -> db.tables()
+    False -> Error("")
   }
   let number = fn(items: List(a)) { JInt(list.length(items)) }
   ok(
@@ -388,12 +410,12 @@ fn overview(c: Context) -> Result(Response, Refused) {
       #("pagesCount", number(c.routes.pages)),
       #("endpointsCount", number(c.routes.endpoints)),
       #("serverFunctionsCount", number(rpc.all_names())),
-      #("dbConnected", JBool(connected)),
-      #("dbDriver", case connected {
+      #("dbConnected", JBool(result.is_ok(tables))),
+      #("dbDriver", case configured {
         True -> JStr("sqlite")
         False -> JNull
       }),
-      #("tablesCount", number(tables)),
+      #("tablesCount", number(result.unwrap(tables, []))),
       #("recentRequests", number(entries)),
       #("recentErrors", JInt(failed)),
       #("lastCompile", profiler.last_compile(c.cfg.profiler_id)),
@@ -411,7 +433,7 @@ fn overview(c: Context) -> Result(Response, Refused) {
         ),
       ),
       #("framework", port_info.framework()),
-      #("features", dev_json.strings(port_info.studio_features)),
+      #("features", dev_json.strings(port_info.studio_features())),
       #("text", port_info.studio_text()),
     ]),
   )
@@ -741,6 +763,32 @@ fn need_db() -> Result(Nil, Refused) {
   }
 }
 
+/// This port has one connection, `default`; the page may name it.
+fn known_connection(name: String) -> Result(Nil, Refused) {
+  case name {
+    "" | "default" -> Ok(Nil)
+    _ ->
+      Error(Refused(
+        404,
+        "No connection is called \"" <> string.slice(name, 0, 100) <> "\"",
+      ))
+  }
+}
+
+fn on_connection(c: Context) -> Result(Nil, Refused) {
+  known_connection(http.query_param(c.req, "connection", ""))
+}
+
+/// The body of a mutation of the database: its connection is looked at before anything
+/// else, then whether there is a database.
+fn db_body(c: Context) -> Result(JVal, Refused) {
+  use body <- result.try(dev_json.body(c.req))
+  use name <- result.try(dev_json.text(body, "connection"))
+  use _ <- result.try(known_connection(name))
+  use _ <- result.map(need_db())
+  body
+}
+
 fn column_json(c: db.Column) -> JVal {
   JObj([
     #("name", JStr(c.name)),
@@ -769,7 +817,8 @@ fn count(table: String) -> Result(Int, String) {
   }
 }
 
-fn tables(_: Context) -> Result(Response, Refused) {
+fn tables(c: Context) -> Result(Response, Refused) {
+  use _ <- result.try(on_connection(c))
   case db.is_configured() {
     False -> ok(JObj([#("connected", JBool(False)), #("tables", JArr([]))]))
     True -> {
@@ -805,12 +854,13 @@ fn table_json(name: String) -> JVal {
         #("name", JStr(name)),
         #("rows", JNull),
         #("columns", JArr([])),
-        #("error", JStr(why)),
+        #("error", JStr(mask.message(why))),
       ])
   }
 }
 
 fn rows(c: Context) -> Result(Response, Refused) {
+  use _ <- result.try(on_connection(c))
   use _ <- result.try(need_db())
   let table = http.query_param(c.req, "table", "")
   use names <- result.try(db.tables() |> result.map_error(failed))
@@ -825,11 +875,11 @@ fn rows(c: Context) -> Result(Response, Refused) {
     )
   }
   let per_page = int.clamp(number("perPage", 25), 1, 100)
-  use total <- result.try(count(table) |> result.map_error(bad))
+  use total <- result.try(count(table) |> result.map_error(failed))
   let last = int.max(1, { total + per_page - 1 } / per_page)
   // (a page past the end is empty; SQLite's numbers have 64 bits)
   let page = int.clamp(number("page", 1), 1, 1_000_000_000_000)
-  use columns <- result.try(db.columns(table) |> result.map_error(bad))
+  use columns <- result.try(db.columns(table) |> result.map_error(failed))
   use #(items, _) <- result.try(
     db.read(
       "SELECT * FROM "
@@ -841,7 +891,7 @@ fn rows(c: Context) -> Result(Response, Refused) {
       per_page,
       read_ms,
     )
-    |> result.map_error(bad),
+    |> result.map_error(failed),
   )
   ok(
     JObj([
@@ -857,8 +907,7 @@ fn rows(c: Context) -> Result(Response, Refused) {
 }
 
 fn run_query(c: Context) -> Result(Response, Refused) {
-  use _ <- result.try(need_db())
-  use body <- result.try(dev_json.body(c.req))
+  use body <- result.try(db_body(c))
   use sql <- result.try(dev_json.needed(
     body,
     "sql",
@@ -871,7 +920,7 @@ fn run_query(c: Context) -> Result(Response, Refused) {
   case sql_guard.check(sql), write {
     Ok(_), _ -> {
       use #(rows, count) <- result.try(
-        db.read(sql, 200, read_ms) |> result.map_error(bad),
+        db.read(sql, 200, read_ms) |> result.map_error(failed),
       )
       ok(
         JObj([
@@ -891,7 +940,7 @@ fn run_query(c: Context) -> Result(Response, Refused) {
       ))
     Error(_), True -> {
       use #(changed, _) <- result.try(
-        db.execute(sql, []) |> result.map_error(bad),
+        db.execute(sql, []) |> result.map_error(failed),
       )
       ok(
         JObj([
@@ -930,6 +979,7 @@ fn migration_list(c: Context) -> Result(JVal, Refused) {
 }
 
 fn migrations(c: Context) -> Result(Response, Refused) {
+  use _ <- result.try(on_connection(c))
   case db.is_configured() {
     False -> ok(JObj([#("connected", JBool(False)), #("migrations", JArr([]))]))
     True -> {
@@ -950,7 +1000,7 @@ fn change_schema(
   run: fn(List(#(String, String, String))) -> Result(List(String), String),
   key: String,
 ) -> Result(Response, Refused) {
-  use _ <- result.try(need_db())
+  use _ <- result.try(db_body(c))
   use done <- result.try(
     // (one at a time: of two at once, the second finds nothing left to do)
     ffi.locked("lyn:migrations", fn() {
@@ -978,13 +1028,35 @@ fn rollback(c: Context) -> Result(Response, Refused) {
 
 // --- Queue and cache ---
 
+/// After a mutation: makes the queue's tables when there were none.
 fn stats() -> Result(JVal, Refused) {
   batteries.queue_stats() |> result.map_error(failed)
 }
 
+/// What a job says of itself or of why it failed, without secrets. (Whole: a trace is
+/// long.)
+fn unsaid(record: JVal, keys: List(String)) -> JVal {
+  use v, key <- list.fold(keys, record)
+  case json.get(v, key) {
+    JStr(text) -> json.set(v, key, JStr(mask.secrets(text)))
+    _ -> v
+  }
+}
+
 fn queue(_: Context) -> Result(Response, Refused) {
   let connected = db.is_configured()
-  let there = connected && db.has_table("_lyn_jobs")
+  // (looking makes no tables)
+  use there <- result.try(
+    case connected {
+      False -> Ok(False)
+      True -> {
+        use jobs <- result.try(db.is_there("_lyn_jobs"))
+        use progress <- result.map(db.is_there("_lyn_job_progress"))
+        jobs && progress
+      }
+    }
+    |> result.map_error(failed),
+  )
   use #(stats, jobs, waiting, progress) <- result.try(case connected, there {
     False, _ -> Ok(#(JNull, [], [], []))
     True, False ->
@@ -1003,7 +1075,9 @@ fn queue(_: Context) -> Result(Response, Refused) {
         ),
       )
     True, True -> {
-      use stats <- result.try(stats())
+      use stats <- result.try(
+        batteries.queue_counts() |> result.map_error(failed),
+      )
       use jobs <- result.try(
         batteries.queue_jobs(50) |> result.map_error(failed),
       )
@@ -1021,16 +1095,20 @@ fn queue(_: Context) -> Result(Response, Refused) {
       #("connected", JBool(connected)),
       #("initialized", JBool(there)),
       #("stats", stats),
-      #("jobs", JArr(list.map(jobs, dev_json.cell))),
-      #("failed", JArr(list.map(waiting, dev_json.cell))),
-      #("progress", JArr(list.map(progress, dev_json.cell))),
+      #("jobs", told_jobs(jobs, ["lastError"])),
+      #("failed", told_jobs(waiting, ["error_message", "trace"])),
+      #("progress", told_jobs(progress, ["message", "error"])),
     ]),
   )
 }
 
+fn told_jobs(records: List(JVal), secret: List(String)) -> JVal {
+  JArr(list.map(records, fn(r) { dev_json.cell(unsaid(r, secret)) }))
+}
+
 fn queue_work(c: Context) -> Result(Response, Refused) {
-  use _ <- result.try(need_db())
   use body <- result.try(dev_json.body(c.req))
+  use _ <- result.try(need_db())
   use named <- result.try(dev_json.text(body, "queue"))
   use most <- result.try(dev_json.number(body, "maxJobs", 25, 1, 100))
   let named =
@@ -1041,15 +1119,17 @@ fn queue_work(c: Context) -> Result(Response, Refused) {
     [] -> batteries.queue_names() |> result.map_error(failed)
     _ -> Ok(named)
   })
-  let ran = batteries.queue_work_some(queues, most)
+  use ran <- result.try(
+    batteries.queue_try_work(queues, most) |> result.map_error(failed),
+  )
   use stats <- result.try(stats())
   ok(JObj([#("ok", JBool(True)), #("processed", JInt(ran)), #("stats", stats)]))
 }
 
 /// The failed job that is meant: an id, or 0 for all of them.
 fn failed_jobs(c: Context) -> Result(Int, Refused) {
-  use _ <- result.try(need_db())
   use body <- result.try(dev_json.body(c.req))
+  use _ <- result.try(need_db())
   use all <- result.try(dev_json.flag(body, "all"))
   use id <- result.try(dev_json.row_id(body, "id"))
   case all, id {
@@ -1108,7 +1188,7 @@ fn queue_forget(c: Context) -> Result(Response, Refused) {
 fn cache(_: Context) -> Result(Response, Refused) {
   let #(listed, entries, problem) = case batteries.cache_entries(200) {
     Ok(entries) -> #(True, entries, JNull)
-    Error(why) -> #(False, [], JStr(why))
+    Error(why) -> #(False, [], JStr(mask.message(why)))
   }
   ok(
     JObj([
@@ -1147,6 +1227,222 @@ fn cache_forget(c: Context) -> Result(Response, Refused) {
         ]),
       )
   }
+}
+
+// --- Activity: live channels, scheduled tasks, mail ---
+
+/// What is kept of a payload's JSON text here.
+const payload_bytes = 8192
+
+const max_payload = 65_536
+
+fn live(_: Context) -> Result(Response, Refused) {
+  let transport = batteries.live_transport()
+  let found = {
+    use events <- result.try(batteries.live_events(50))
+    use seen <- result.map(batteries.live_seen_channels(1000))
+    #(events, seen)
+  }
+  let registered = batteries.live_patterns()
+  let #(events, seen, problem) = case found {
+    Ok(#(events, seen)) -> #(
+      JArr(list.map(events, live_event)),
+      list.filter(seen, fn(name) { !list.contains(registered, name) }),
+      JNull,
+    )
+    Error(why) -> #(JNull, [], JStr(mask.message(why)))
+  }
+  let channel = fn(name, pattern) {
+    JObj([
+      #("name", JStr(name)),
+      #("pattern", JBool(pattern)),
+      // (every page asks again and again, or has a stream that ends: nobody is counted)
+      #("subscribers", JNull),
+    ])
+  }
+  ok(
+    JObj([
+      #("transport", JStr(transport)),
+      #("scope", case transport {
+        "database" -> JStr("shared")
+        _ -> JStr("process")
+      }),
+      #("history", JStr("all")),
+      #("payloads", JBool(True)),
+      #("error", problem),
+      #(
+        "channels",
+        JArr(
+          list.append(
+            list.map(registered, fn(name) {
+              channel(name, batteries.live_is_pattern(name))
+            }),
+            list.map(seen, channel(_, False)),
+          )
+          |> list.take(200),
+        ),
+      ),
+      #("events", events),
+    ]),
+  )
+}
+
+fn live_event(e: batteries.LiveEvent) -> JVal {
+  JObj([
+    #("id", JInt(e.id)),
+    #("channel", JStr(e.channel)),
+    #("event", JStr(e.event)),
+    #("payload", JStr(mask.start(e.payload, payload_bytes).0)),
+    #("createdAt", JInt(e.created_at)),
+  ])
+}
+
+/// Published as the app does it, so the pages that listen get it.
+fn live_send(c: Context) -> Result(Response, Refused) {
+  use body <- result.try(dev_json.body(c.req))
+  use channel <- result.try(dev_json.trimmed(body, "channel"))
+  use payload <- result.try(dev_json.text(body, "payload"))
+  use <- bool.guard(channel == "", Error(bad("A channel is required")))
+  use <- bool.guard(
+    batteries.live_is_pattern(channel),
+    Error(Refused(
+      422,
+      "\""
+        <> string.slice(channel, 0, 100)
+        <> "\" stands for many channels: write the name of one",
+    )),
+  )
+  use <- bool.guard(
+    ffi.bin_size(<<payload:utf8>>) > max_payload,
+    Error(Refused(422, "\"payload\" is longer than 64 KiB")),
+  )
+  use value <- result.try(case string.trim(payload) {
+    "" -> Ok(JNull)
+    text ->
+      json.parse(text)
+      |> result.replace_error(Refused(422, "\"payload\" isn't valid JSON"))
+  })
+  use _ <- result.try(
+    batteries.live_try_publish(channel, "update", value)
+    |> result.map_error(failed),
+  )
+  ok(
+    JObj([
+      #("ok", JBool(True)),
+      #("registered", JBool(batteries.live_is_registered(channel))),
+    ]),
+  )
+}
+
+fn schedules(c: Context) -> Result(Response, Refused) {
+  let tasks = batteries.schedule_list()
+  // What is known of runs is in Studio's own files, which production doesn't have
+  let known = case env.is_production() {
+    True -> list.map(tasks, fn(_) { #(JNull, JNull) })
+    False ->
+      activity.runs(activity.dir(c.project), list.map(tasks, fn(t) { t.name }))
+  }
+  let shared = !env.is_production() && activity.tells_runs()
+  let now = ffi.now_sec()
+  ok(
+    JObj([
+      #("scope", case shared {
+        True -> JStr("shared")
+        False -> JStr("process")
+      }),
+      #(
+        "tasks",
+        JArr(
+          list.map2(tasks, known, fn(t, k) {
+            JObj([
+              #("id", JStr(t.name)),
+              #("name", JStr(t.name)),
+              #("description", case t.description {
+                "" -> JNull
+                text -> JStr(text)
+              }),
+              #("expression", JStr(t.expression)),
+              // (the clock of this computer, which has no name here)
+              #("timezone", JNull),
+              // (a time that can't be read stops the app where it registers the task)
+              #("problem", JNull),
+              #("nextRun", case batteries.cron_next(t.expression, now) {
+                Ok(at) -> JInt(at)
+                Error(_) -> JNull
+              }),
+              #("running", k.0),
+              #("lastRun", k.1),
+            ])
+          }),
+        ),
+      ),
+    ]),
+  )
+}
+
+/// How long the page waits for the end of a task.
+const run_ms = 30_000
+
+/// An error besides Erlang's: None for how long it took when that isn't known.
+@external(erlang, "lyn_run_now_ffi", "run")
+fn run_now(
+  root: String,
+  task: String,
+  wait_ms: Int,
+) -> #(String, Option(Float), String)
+
+fn run_task(c: Context) -> Result(Response, Refused) {
+  use body <- result.try(dev_json.body(c.req))
+  use id <- result.try(asked_id(body))
+  use <- bool.guard(
+    !list.any(batteries.schedule_list(), fn(t) { t.name == id }),
+    Error(Refused(404, "No task has this id")),
+  )
+  let #(status, ms, error) = run_now(c.project.root_dir, id, run_ms)
+  ok(
+    JObj([
+      #("ok", JBool(status == "ran" || status == "running")),
+      #("status", JStr(status)),
+      #("durationMs", case ms {
+        Some(n) -> JFloat(n)
+        None -> JNull
+      }),
+      #("error", case error {
+        "" -> JNull
+        why -> JStr(mask.message(why))
+      }),
+    ]),
+  )
+}
+
+fn asked_id(body: JVal) -> Result(String, Refused) {
+  use id <- result.try(dev_json.id(body, "id"))
+  dev_json.id_text(id) |> result.replace_error(bad("An id is required"))
+}
+
+fn mails(c: Context) -> Result(Response, Refused) {
+  ok(
+    JObj([
+      #("scope", JStr("shared")),
+      #("messages", JArr(activity.mails(activity.dir(c.project)))),
+    ]),
+  )
+}
+
+fn mail_message(c: Context) -> Result(Response, Refused) {
+  case http.query_param(c.req, "id", "") {
+    "" -> Error(bad("An id is required"))
+    id ->
+      case activity.mail(activity.dir(c.project), id) {
+        Ok(message) -> ok(message)
+        Error(_) -> Error(Refused(404, "This mail is no longer kept"))
+      }
+  }
+}
+
+fn clear_mails(c: Context) -> Result(Response, Refused) {
+  activity.clear_mails(activity.dir(c.project))
+  ok(JObj([#("ok", JBool(True))]))
 }
 
 // --- UI kit, shared components, CRUD generator ---
@@ -1257,7 +1553,8 @@ fn demo(c: Context) -> Result(Response, Refused) {
   }
   let res = case made {
     Ok(page) -> http.response_html(page, 200)
-    Error(Refused(status, message)) -> http.response_text(message, status)
+    Error(Refused(status, message)) ->
+      http.response_text(mask.message(message), status)
   }
   Ok(list.fold(sandbox.headers, res, fn(r, h) { http.set_header(r, h.0, h.1) }))
 }
@@ -1431,10 +1728,34 @@ fn diagnostics(c: Context) -> Result(Response, Refused) {
     Error(errors) ->
       list.map(errors, fn(e) { problem(e.message, e.file, e.line, e.col) })
   }
+  let problems = list.append(settings, code)
+  let files =
+    project.discover_lyngl_files(c.project)
+    |> list.map(project.rel_path(_, c.project.root_dir))
   ok(
     JObj([
-      #("files", JInt(list.length(project.discover_lyngl_files(c.project)))),
-      #("problems", JArr(list.append(settings, code))),
+      #("files", JInt(list.length(files))),
+      #("checked", JArr(checked(files, problems))),
+      #("problems", JArr(problems)),
     ]),
   )
+}
+
+/// Each file with the number of its problems, and any other that a problem names
+/// (lyn.json): most problems first, then by name.
+fn checked(files: List(String), problems: List(JVal)) -> List(JVal) {
+  let named = list.map(problems, json.get_str(_, "file", ""))
+  list.unique(list.append(files, named))
+  |> list.map(fn(file) { #(file, list.count(named, fn(n) { n == file })) })
+  |> list.sort(fn(a, b) {
+    int.compare(b.1, a.1) |> order.break_tie(string.compare(a.0, b.0))
+  })
+  |> list.map(fn(f) {
+    JObj([
+      #("file", JStr(f.0)),
+      #("errors", JInt(f.1)),
+      // (the compiler gives none)
+      #("warnings", JInt(0)),
+    ])
+  })
 }

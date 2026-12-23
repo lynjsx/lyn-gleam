@@ -240,6 +240,14 @@ static void handle_open(sqlite3 **db_ptr, const uint8_t *req, size_t len) {
         sqlite3_exec(*db_ptr, "PRAGMA journal_mode = WAL;", NULL, NULL, &errmsg);
         if (errmsg) { sqlite3_free(errmsg); errmsg = NULL; }
     }
+    /* SQLite looks at the file only now: one that is no database isn't kept open, so that the next request tries again */
+    rc = sqlite3_exec(*db_ptr, "PRAGMA schema_version;", NULL, NULL, NULL);
+    if (rc != SQLITE_OK && (rc & 0xff) != SQLITE_BUSY && (rc & 0xff) != SQLITE_LOCKED) {
+        send_error(rc, sqlite3_errmsg(*db_ptr));
+        sqlite3_close(*db_ptr);
+        *db_ptr = NULL;
+        return;
+    }
     send_empty_ok(*db_ptr, sqlite3_total_changes(*db_ptr));
 }
 

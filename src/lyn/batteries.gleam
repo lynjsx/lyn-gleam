@@ -8,10 +8,13 @@
 //// 7. Signed calls between services
 //// 8. UI kit and editor server
 
+import gleam/dynamic.{type Dynamic}
 import gleam/int
 import gleam/list
+import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
+import lyn/activity
 import lyn/auth
 import lyn/crypto
 import lyn/db
@@ -20,6 +23,7 @@ import lyn/ffi
 import lyn/html
 import lyn/http.{type Request, type Response}
 import lyn/json.{type JVal, JArr, JBool, JInt, JNull, JObj, JStr}
+import lyn/mask
 
 // ============================================================================
 // 1. Cache
@@ -812,6 +816,14 @@ pub fn mail_send(
         text,
       )
   }
+  // (Studio shows it; a mail that a test only keeps isn't one)
+  case driver, env.get("SMTP_HOST", ""), sent {
+    Kept, _, _ -> Nil
+    LogFile(_), _, _ -> note_mail(to, subject, body, "log", sent, text)
+    ByEnv, "", Ok(_) -> note_mail(to, subject, body, "memory", sent, text)
+    ByEnv, "", Error(_) -> note_mail(to, subject, body, "none", sent, text)
+    _, _, _ -> note_mail(to, subject, body, "smtp", sent, text)
+  }
   use _ <- result.map(sent)
   let kept = case driver, env.get("SMTP_HOST", "") {
     Kept, _ -> True
@@ -833,6 +845,22 @@ pub fn mail_send(
     }
   }
   text
+}
+
+fn note_mail(
+  to: String,
+  subject: String,
+  body: String,
+  transport: String,
+  sent: Result(Nil, String),
+  message: String,
+) -> Nil {
+  let error = case sent {
+    Ok(_) -> ""
+    Error("") -> "The mail wasn't sent"
+    Error(why) -> why
+  }
+  activity.add_mail(mail_from(), to, subject, body, transport, error, message)
 }
 
 fn by_smtp(s: Smtp, to: String, text: String) -> Result(Nil, String) {
@@ -1088,38 +1116,39 @@ const lease_sec = 300
 /// Runs the jobs that wait, at most `max_jobs` (0: all). Returns how many ran.
 pub fn queue_work(queue_name: String, max_jobs: Int) -> Int {
   queue_ensure_tables()
-  do_queue_work(queue_name, max_jobs, 0)
+  do_queue_work(queue_name, max_jobs, 0).0
 }
 
 /// One statement takes the job, so two workers never take the same one. A job whose
 /// worker died is taken again when its lease is over.
-fn claim(queue_name: String, lease: String) -> Result(JVal, Nil) {
+fn claim(queue_name: String, lease: String) -> Result(JVal, String) {
   let now = JInt(ffi.now_sec())
-  case
-    db.query_one(
-      "UPDATE _lyn_jobs SET status = 'running', attempts = attempts + 1, reserved_at = ?, reserved_by = ? WHERE id = (SELECT id FROM _lyn_jobs WHERE queue = ? AND ((status = 'pending' AND available_at <= ?) OR (status = 'running' AND reserved_at < ?)) ORDER BY priority DESC, id ASC LIMIT 1) RETURNING *",
-      [
-        now,
-        JStr(lease),
-        JStr(queue_name),
-        now,
-        JInt(ffi.now_sec() - lease_sec),
-      ],
-    )
-  {
-    Ok(JNull) | Error(_) -> Error(Nil)
-    Ok(job) -> Ok(job)
-  }
+  db.query_one(
+    "UPDATE _lyn_jobs SET status = 'running', attempts = attempts + 1, reserved_at = ?, reserved_by = ? WHERE id = (SELECT id FROM _lyn_jobs WHERE queue = ? AND ((status = 'pending' AND available_at <= ?) OR (status = 'running' AND reserved_at < ?)) ORDER BY priority DESC, id ASC LIMIT 1) RETURNING *",
+    [
+      now,
+      JStr(lease),
+      JStr(queue_name),
+      now,
+      JInt(ffi.now_sec() - lease_sec),
+    ],
+  )
 }
 
-fn do_queue_work(queue_name: String, max_jobs: Int, ran: Int) -> Int {
+/// How many ran, and why the last one couldn't be taken ("" when none waits).
+fn do_queue_work(
+  queue_name: String,
+  max_jobs: Int,
+  ran: Int,
+) -> #(Int, String) {
   let lease = crypto.random_hex(16)
   let job = case max_jobs > 0 && ran >= max_jobs {
-    True -> Error(Nil)
+    True -> Ok(JNull)
     False -> claim(queue_name, lease)
   }
   case job {
-    Error(_) -> ran
+    Error(why) -> #(ran, why)
+    Ok(JNull) -> #(ran, "")
     Ok(job) -> {
       run_job(job, lease)
       do_queue_work(queue_name, max_jobs, ran + 1)
@@ -1160,12 +1189,18 @@ fn run_job(job: JVal, lease: String) -> Nil {
         "running",
         JNull,
       )
-      case ffi.attempt(fn() { run(payload, jid) }) {
+      // (what ends the job's process doesn't end the worker)
+      let ended =
+        alone(fn() {
+          ffi.pdict_put(key, lease)
+          run(payload, jid)
+        })
+      case ended {
         Ok(Ok(res)) -> Ok(res)
         Ok(Error(e)) -> Error(#(e, True))
         Error(crash) -> {
           ffi.write_stderr(
-            "[lyn] Job " <> name <> " stopped: " <> crash <> "\n",
+            "[lyn] Job " <> name <> " stopped: " <> mask.message(crash) <> "\n",
           )
           Error(#("The job stopped with an error" <> trace_mark <> crash, True))
         }
@@ -1296,6 +1331,11 @@ const waiting = "status = 'pending'"
 /// run, and those that failed.
 pub fn queue_stats() -> Result(JVal, String) {
   queue_ensure_tables()
+  queue_counts()
+}
+
+/// As queue_stats, for a queue whose tables are there: it makes none.
+pub fn queue_counts() -> Result(JVal, String) {
   let now = JInt(ffi.now_sec())
   use pending <- result.try(count(waiting <> " AND available_at <= ?", [now]))
   use delayed <- result.try(count(waiting <> " AND available_at > ?", [now]))
@@ -1371,7 +1411,7 @@ pub fn queue_jobs(limit: Int) -> Result(List(JVal), String) {
 pub fn queue_failed_jobs(limit: Int) -> Result(List(JVal), String) {
   use rows <- result.map(
     db.query(
-      "SELECT j.*, COALESCE(p.updated_at, j.reserved_at, j.created_at) AS failed_at FROM _lyn_jobs j LEFT JOIN _lyn_job_progress p ON p.job_id = j.id WHERE j.status = 'failed' ORDER BY j.id DESC LIMIT ?",
+      "SELECT j.*, COALESCE(p.updated_at, j.reserved_at, j.created_at) AS failed_at FROM _lyn_jobs j LEFT JOIN _lyn_job_progress p ON p.job_id = j.id WHERE j.status = 'failed' ORDER BY failed_at DESC, j.id DESC LIMIT ?",
       [JInt(limit)],
     ),
   )
@@ -1486,6 +1526,23 @@ pub fn queue_work_some(queues: List(String), max_jobs: Int) -> Int {
   }
 }
 
+/// As queue_work_some, but says when the database doesn't answer.
+pub fn queue_try_work(
+  queues: List(String),
+  max_jobs: Int,
+) -> Result(Int, String) {
+  queue_ensure_tables()
+  use ran, queue <- list.try_fold(queues, 0)
+  case ran < max_jobs {
+    False -> Ok(ran)
+    True ->
+      case do_queue_work(queue, max_jobs - ran, 0) {
+        #(n, "") -> Ok(ran + n)
+        #(_, why) -> Error(why)
+      }
+  }
+}
+
 // ============================================================================
 // 5. Scheduler
 // ============================================================================
@@ -1550,14 +1607,59 @@ pub fn schedule_run_all() -> Int {
   list.length(tasks)
 }
 
-fn run_task(t: CronTask) -> Nil {
-  case ffi.attempt(t.run) {
-    Ok(_) -> Nil
-    Error(e) ->
+/// How a run of a task ended. `error` is empty when it ran to its end; `duration_ms` is
+/// None when it never began.
+pub type ScheduleRun {
+  ScheduleRun(ran: Bool, duration_ms: Option(Float), error: String)
+}
+
+/// Runs one task now, whatever its time. An error: there is none of this name.
+pub fn schedule_run_one(name: String) -> Result(ScheduleRun, Nil) {
+  use task <- result.map(list.find(schedule_list(), fn(t) { t.name == name }))
+  run_task(task)
+}
+
+/// Each task runs in a process of its own: one that ends its process, or leaves a
+/// transaction open, takes nothing along.
+@external(erlang, "lyn_beam_ffi", "alone")
+fn alone(body: fn() -> a) -> Result(a, String)
+
+fn run_task(t: CronTask) -> ScheduleRun {
+  let note = activity.run_started(t.name)
+  let started = ffi.now_us()
+  let outcome = alone(t.run)
+  let ms = Some(int.to_float({ ffi.now_us() - started } / 10) /. 100.0)
+  let run = case outcome {
+    Ok(_) -> ScheduleRun(True, ms, "")
+    Error(why) -> ScheduleRun(False, ms, or_failed(mask.message(why)))
+  }
+  ended(t, note, run)
+}
+
+fn or_failed(why: String) -> String {
+  case why {
+    "" -> "The task failed"
+    _ -> why
+  }
+}
+
+/// A task that couldn't begin has failed, and the others of its minute still run.
+fn not_run(t: CronTask, why: String) -> ScheduleRun {
+  let note = activity.run_started(t.name)
+  ended(t, note, ScheduleRun(False, None, or_failed(mask.message(why))))
+}
+
+fn ended(t: CronTask, note: Dynamic, run: ScheduleRun) -> ScheduleRun {
+  case run.ran {
+    True -> Nil
+    False ->
       ffi.write_stderr(
-        "[lyn] Scheduled task " <> t.name <> " stopped: " <> e <> "\n",
+        "[lyn] Scheduled task " <> t.name <> " failed: " <> run.error <> "\n",
       )
   }
+  let names = list.map(schedule_list(), fn(t) { t.name })
+  activity.run_ended(note, run.ran, run.duration_ms, run.error, names)
+  run
 }
 
 @external(erlang, "lyn_service_ffi", "local_time")
@@ -1565,40 +1667,52 @@ fn local_time() -> #(Int, Int, Int, Int, Int, Int)
 
 /// Runs the tasks whose time is this minute, each once, however many servers ask.
 /// Call it every minute (`lyngl schedule:run` from cron, or `lyngl schedule:work`).
+/// Returns the names of those that ran, also when one stopped with an error.
 pub fn schedule_run_due() -> List(String) {
   let #(y, mo, d, h, mi, dow) = local_time()
   let minute = string.join(list.map([y, mo, d, h, mi], int.to_string), "-")
   schedule_list()
   |> list.filter(fn(t) { cron_matches(t.expression, mi, h, d, mo, dow) })
-  |> list.filter(fn(t) { first_to_run(t.name, minute) })
-  |> list.map(fn(t) {
-    run_task(t)
-    t.name
+  |> list.filter_map(fn(t) {
+    case first_to_run(t.name, minute) {
+      Ok(True) -> {
+        run_task(t)
+        Ok(t.name)
+      }
+      Ok(False) -> Error(Nil)
+      Error(why) -> {
+        not_run(t, "It can't be told whether another server runs it: " <> why)
+        Error(Nil)
+      }
+    }
   })
 }
 
 @external(erlang, "lyn_service_ffi", "kv_add")
 fn kv_add(key: String, val: a) -> Bool
 
-fn first_to_run(name: String, minute: String) -> Bool {
+fn first_to_run(name: String, minute: String) -> Result(Bool, String) {
   case db.is_connected() {
-    False -> kv_add("schedule:ran:" <> name <> ":" <> minute, True)
+    False -> Ok(kv_add("schedule:ran:" <> name <> ":" <> minute, True))
     True -> {
-      let _ =
+      use _ <- result.try(
         db.execute(
           "CREATE TABLE IF NOT EXISTS _lyn_schedule_runs (name TEXT NOT NULL, minute TEXT NOT NULL, ran_at INTEGER NOT NULL, PRIMARY KEY (name, minute))",
           [],
-        )
-      let _ =
+        ),
+      )
+      use _ <- result.try(
         db.execute("DELETE FROM _lyn_schedule_runs WHERE ran_at < ?", [
           JInt(ffi.now_sec() - 86_400),
-        ])
-      changed(
+        ]),
+      )
+      use done <- result.map(
         db.execute(
           "INSERT OR IGNORE INTO _lyn_schedule_runs (name, minute, ran_at) VALUES (?, ?, ?)",
           [JStr(name), JStr(minute), JInt(ffi.now_sec())],
         ),
       )
+      done.0 > 0
     }
   }
 }
@@ -1716,19 +1830,87 @@ pub fn cron_matches(
   weekday: Int,
 ) -> Bool {
   case cron_fields(expression) {
-    Ok([#(_, mi), #(_, h), #(any_day, d), #(_, mo), #(any_dow, dow)]) -> {
+    Ok(fields) ->
+      on_this_day(fields, day, month, weekday)
+      && list.contains(field_values(fields, 0), minute)
+      && list.contains(field_values(fields, 1), hour)
+    Error(_) -> False
+  }
+}
+
+fn on_this_day(
+  fields: List(#(Bool, List(Int))),
+  day: Int,
+  month: Int,
+  weekday: Int,
+) -> Bool {
+  case fields {
+    [_, _, #(any_day, d), #(_, mo), #(any_dow, dow)] -> {
       let on_day = list.contains(d, day)
       let on_dow =
         list.contains(dow, weekday) || { weekday == 0 && list.contains(dow, 7) }
-      list.contains(mi, minute)
-      && list.contains(h, hour)
-      && list.contains(mo, month)
+      list.contains(mo, month)
       && case any_day || any_dow {
         True -> on_day && on_dow
         False -> on_day || on_dow
       }
     }
     _ -> False
+  }
+}
+
+fn field_values(fields: List(#(Bool, List(Int))), at: Int) -> List(Int) {
+  list.drop(fields, at)
+  |> list.first
+  |> result.map(fn(f) { f.1 })
+  |> result.unwrap([])
+}
+
+@external(erlang, "lyn_service_ffi", "local_at")
+fn local_at(unix: Int) -> #(Int, Int, Int, Int, Int, Int)
+
+@external(erlang, "lyn_service_ffi", "day_after")
+fn day_after(year: Int, month: Int, day: Int) -> #(Int, Int, Int, Int)
+
+/// When a minute of the server's clock begins, in Unix seconds. An error for one that the
+/// clock leaves out in spring; of one that is there twice in autumn, the first.
+@external(erlang, "lyn_service_ffi", "local_to_unix")
+fn local_to_unix(y: Int, mo: Int, d: Int, h: Int, mi: Int) -> Result(Int, Nil)
+
+/// The next minute after `after` (Unix seconds) that a cron time stands for. An error when
+/// there is none within four years, or the time can't be read.
+pub fn cron_next(expression: String, after: Int) -> Result(Int, Nil) {
+  use fields <- result.try(cron_fields(expression) |> result.replace_error(Nil))
+  let #(y, mo, d, _, _, dow) = local_at(after)
+  let sorted = fn(at) { list.sort(field_values(fields, at), int.compare) }
+  next_day(fields, sorted(1), sorted(0), #(y, mo, d, dow), after, 1462)
+}
+
+fn next_day(
+  fields: List(#(Bool, List(Int))),
+  hours: List(Int),
+  minutes: List(Int),
+  day: #(Int, Int, Int, Int),
+  after: Int,
+  left: Int,
+) -> Result(Int, Nil) {
+  let #(y, mo, d, dow) = day
+  let found = case on_this_day(fields, d, mo, dow) {
+    False -> Error(Nil)
+    True -> {
+      use h <- list.find_map(hours)
+      use mi <- list.find_map(minutes)
+      case local_to_unix(y, mo, d, h, mi) {
+        Ok(at) if at > after -> Ok(at)
+        _ -> Error(Nil)
+      }
+    }
+  }
+  case found, left {
+    Ok(at), _ -> Ok(at)
+    _, 0 -> Error(Nil)
+    _, _ ->
+      next_day(fields, hours, minutes, day_after(y, mo, d), after, left - 1)
   }
 }
 
@@ -1759,15 +1941,18 @@ pub fn live_channel(
   pattern: String,
   guard: fn(JVal, List(#(String, String))) -> Bool,
 ) -> Nil {
-  let cur: List(LiveChannelGuard) = case ffi.kv_get(live_guards_key) {
-    Ok(v) -> ffi.unsafe_coerce(v)
-    Error(_) -> []
-  }
-  let filtered = list.filter(cur, fn(g) { g.pattern != pattern })
+  let filtered = list.filter(live_guards(), fn(g) { g.pattern != pattern })
   ffi.kv_put(
     live_guards_key,
     list.append(filtered, [LiveChannelGuard(pattern, guard)]),
   )
+}
+
+fn live_guards() -> List(LiveChannelGuard) {
+  case ffi.kv_get(live_guards_key) {
+    Ok(v) -> ffi.unsafe_coerce(v)
+    Error(_) -> []
+  }
 }
 
 fn match_channel_pattern(
@@ -1795,7 +1980,7 @@ fn match_ch_segs(
   case ps, cs {
     [], [] -> Ok(list.reverse(acc))
     [p, ..pt], [c, ..ct] ->
-      case string.starts_with(p, "{") && string.ends_with(p, "}") {
+      case is_param(p) {
         True -> {
           let name = string.slice(p, 1, string.length(p) - 2)
           match_ch_segs(pt, ct, [#(name, c), ..acc])
@@ -1812,11 +1997,7 @@ fn match_ch_segs(
 
 /// H-19: Deny-by-default channel authorization.
 pub fn live_can_subscribe(channel: String, u: JVal) -> Bool {
-  let guards: List(LiveChannelGuard) = case ffi.kv_get(live_guards_key) {
-    Ok(v) -> ffi.unsafe_coerce(v)
-    Error(_) -> []
-  }
-  list.any(guards, fn(g) {
+  list.any(live_guards(), fn(g) {
     case match_channel_pattern(g.pattern, channel) {
       // a guard that stops with an error opens nothing
       Ok(params) ->
@@ -1842,10 +2023,9 @@ fn live_ensure_table() -> Nil {
 
 pub fn live_current_cursor() -> Int {
   case db.is_connected() {
-    True -> {
-      live_ensure_table()
+    // (0 when there is no table yet: looking makes none)
+    True ->
       db.scalar_int("SELECT COALESCE(MAX(id), 0) FROM _lyn_live_events", [], 0)
-    }
     False ->
       case ffi.kv_get(live_seq_key) {
         Ok(v) -> ffi.unsafe_coerce(v)
@@ -1854,7 +2034,18 @@ pub fn live_current_cursor() -> Int {
   }
 }
 
+/// Tells those who listen on a channel. Returns the event's number, 0 when it couldn't be
+/// kept: `live_try_publish` says why.
 pub fn live_publish(channel: String, event: String, payload: JVal) -> Int {
+  live_try_publish(channel, event, payload) |> result.unwrap(0)
+}
+
+/// As live_publish, with the database's error.
+pub fn live_try_publish(
+  channel: String,
+  event: String,
+  payload: JVal,
+) -> Result(Int, String) {
   let raw_p = case payload {
     JNull -> ""
     v -> json.encode(v)
@@ -1862,29 +2053,22 @@ pub fn live_publish(channel: String, event: String, payload: JVal) -> Int {
   case db.is_connected() {
     True -> {
       live_ensure_table()
-      case
+      use id <- result.map(
         db.insert_get_id(
           "INSERT INTO _lyn_live_events (channel, event, payload, created_at) VALUES (?, ?, ?, ?)",
           [JStr(channel), JStr(event), JStr(raw_p), JInt(ffi.now_sec())],
-        )
-      {
-        Ok(id) -> {
-          let _ = case id % 200 {
-            0 -> live_prune(86_400)
-            _ -> 0
-          }
-          id
-        }
-        Error(_) -> 0
+        ),
+      )
+      let _ = case id % 200 {
+        0 -> live_prune(86_400)
+        _ -> 0
       }
+      id
     }
     False -> {
-      let seq: Int = case ffi.kv_get(live_seq_key) {
-        Ok(v) -> ffi.unsafe_coerce(v)
-        Error(_) -> 0
-      }
-      let next = seq + 1
-      ffi.kv_put(live_seq_key, next)
+      // (one at a time: of two events at once, one would be lost)
+      use <- in_turn("live")
+      let next = live_current_cursor() + 1
       let ev =
         JObj([
           #("id", JInt(next)),
@@ -1892,23 +2076,155 @@ pub fn live_publish(channel: String, event: String, payload: JVal) -> Int {
           #("event", JStr(event)),
           #("payload", payload),
         ])
-      let cur: List(JVal) = case ffi.kv_get(live_mem_key) {
-        Ok(v) -> ffi.unsafe_coerce(v)
-        Error(_) -> []
-      }
       // the last ones are enough for those who listen
-      let all = list.append(cur, [ev])
-      ffi.kv_put(live_mem_key, list.drop(all, list.length(all) - 1000))
-      next
+      ffi.kv_put(
+        live_mem_key,
+        list.take([#(ev, ffi.now_sec()), ..live_kept()], 1000),
+      )
+      ffi.kv_put(live_seq_key, next)
+      Ok(next)
     }
   }
+}
+
+@external(erlang, "lyn_beam_ffi", "locked")
+fn in_turn(name: String, body: fn() -> a) -> a
+
+/// The events in memory and when they came, newest first.
+fn live_kept() -> List(#(JVal, Int)) {
+  case ffi.kv_get(live_mem_key) {
+    Ok(v) -> ffi.unsafe_coerce(v)
+    Error(_) -> []
+  }
+}
+
+// --- What Studio shows of the live channels ---
+
+pub type LiveEvent {
+  /// `payload` is its JSON as text.
+  LiveEvent(
+    id: Int,
+    channel: String,
+    event: String,
+    payload: String,
+    created_at: Int,
+  )
+}
+
+/// "database" when the app has one, which all its servers share; else "memory".
+pub fn live_transport() -> String {
+  case db.is_connected() {
+    True -> "database"
+    False -> "memory"
+  }
+}
+
+/// The names and patterns that the app opened, in its order.
+pub fn live_patterns() -> List(String) {
+  list.map(live_guards(), fn(g) { g.pattern })
+}
+
+/// Whether a name stands for many channels: `orders:{id}`.
+pub fn live_is_pattern(name: String) -> Bool {
+  string.split(name, ":") |> list.any(is_param)
+}
+
+fn is_param(part: String) -> Bool {
+  string.starts_with(part, "{") && string.ends_with(part, "}")
+}
+
+/// Whether the app opened this channel to anybody.
+pub fn live_is_registered(channel: String) -> Bool {
+  list.any(live_patterns(), fn(p) {
+    result.is_ok(match_channel_pattern(p, channel))
+  })
+}
+
+/// The newest events, the last one first. Reading makes no table. Of a payload that is
+/// kept in the database only the first 8,193 characters are read.
+pub fn live_events(limit: Int) -> Result(List(LiveEvent), String) {
+  case db.is_connected() {
+    False ->
+      list.take(live_kept(), limit)
+      |> list.map(fn(e) {
+        let at = json.get(e.0, _)
+        LiveEvent(
+          json.get_int(e.0, "id", 0),
+          json.as_str(at("channel")),
+          json.as_str(at("event")),
+          json.encode(at("payload")),
+          e.1,
+        )
+      })
+      |> Ok
+    True -> {
+      use there <- result.try(live_table_is_there())
+      case there {
+        False -> Ok([])
+        True -> {
+          use rows <- result.map(
+            db.query(
+              "SELECT id, channel, event, substr(payload, 1, 8193) AS payload, created_at FROM _lyn_live_events ORDER BY id DESC LIMIT ?",
+              [JInt(limit)],
+            ),
+          )
+          use r <- list.map(rows)
+          LiveEvent(
+            json.get_int(r, "id", 0),
+            json.get_str(r, "channel", ""),
+            json.get_str(r, "event", ""),
+            case json.get_str(r, "payload", "") {
+              "" -> "null"
+              text -> text
+            },
+            json.get_int(r, "created_at", 0),
+          )
+        }
+      }
+    }
+  }
+}
+
+/// The channels of the newest `scanned` events, the one with the last event first.
+pub fn live_seen_channels(scanned: Int) -> Result(List(String), String) {
+  case db.is_connected() {
+    False ->
+      list.take(live_kept(), scanned)
+      |> list.map(fn(e) { json.get_str(e.0, "channel", "") })
+      |> list.unique
+      |> Ok
+    True -> {
+      use there <- result.try(live_table_is_there())
+      case there {
+        False -> Ok([])
+        True -> {
+          use rows <- result.map(
+            db.query(
+              "SELECT channel, MAX(id) AS last FROM (SELECT id, channel FROM _lyn_live_events ORDER BY id DESC LIMIT ?) GROUP BY channel ORDER BY last DESC",
+              [JInt(scanned)],
+            ),
+          )
+          list.map(rows, json.get_str(_, "channel", ""))
+        }
+      }
+    }
+  }
+}
+
+fn live_table_is_there() -> Result(Bool, String) {
+  use row <- result.map(
+    db.query_one(
+      "SELECT 1 AS there FROM sqlite_master WHERE type = 'table' AND name = '_lyn_live_events'",
+      [],
+    ),
+  )
+  row != JNull
 }
 
 pub fn live_prune(max_age_sec: Int) -> Int {
   case db.is_connected() {
     False -> 0
     True -> {
-      live_ensure_table()
       let cutoff = ffi.now_sec() - max_age_sec
       case
         db.execute("DELETE FROM _lyn_live_events WHERE created_at < ?", [
@@ -1958,7 +2274,6 @@ pub fn live_handle(req: Request) -> Response {
               }
               let #(cursor, events) = case db.is_connected() {
                 True -> {
-                  live_ensure_table()
                   let newest = live_current_cursor()
                   let phs = string.join(list.map(channels, fn(_) { "?" }), ",")
                   let params = [
@@ -2004,15 +2319,16 @@ pub fn live_handle(req: Request) -> Response {
                 }
                 False -> {
                   let cur = live_current_cursor()
-                  let all: List(JVal) = case ffi.kv_get(live_mem_key) {
-                    Ok(v) -> ffi.unsafe_coerce(v)
-                    Error(_) -> []
-                  }
                   let evs =
-                    list.filter(all, fn(e) {
+                    live_kept()
+                    |> list.map(fn(e) { e.0 })
+                    |> list.take_while(fn(e) {
                       json.get_int(e, "id", 0) > since
-                      && list.contains(channels, json.get_str(e, "channel", ""))
                     })
+                    |> list.filter(fn(e) {
+                      list.contains(channels, json.get_str(e, "channel", ""))
+                    })
+                    |> list.reverse
                   #(cur, evs)
                 }
               }

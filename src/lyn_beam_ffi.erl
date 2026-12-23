@@ -1,7 +1,7 @@
 -module(lyn_beam_ffi).
 -export([
     otp_release/0,
-    priv_dir/0,attempt/1,
+    priv_dir/0, attempt/1, alone/1,
     
     %% ETS global store & process-local request dictionary
     kv_get/1, kv_put/2, kv_del/1, kv_keys_prefix/1, kv_clear_prefix/1,
@@ -702,6 +702,8 @@ bin_from_utf8(Str) -> Str.
 
 latin1(Bin) -> unicode:characters_to_binary(Bin, latin1).
 
+%% (half of a pair, `\ud83d` in JSON: what a page sends when it cut a text inside an emoji)
+codepoint_to_utf8(Cp) when Cp >= 16#D800, Cp =< 16#DFFF -> <<16#FFFD/utf8>>;
 codepoint_to_utf8(Cp) ->
     try unicode:characters_to_binary([Cp], utf8)
     catch _:_ -> <<>>
@@ -756,6 +758,14 @@ attempt(Body) ->
     try {ok, Body()}
     catch
         Class:Reason:Stack -> {error, lyn_mask_ffi:failure(Class, Reason, Stack)}
+    end.
+
+%% As attempt/1, in a process of its own: what ends that one doesn't end this one
+alone(Body) ->
+    {Pid, Ref} = spawn_monitor(fun() -> exit({?MODULE, attempt(Body)}) end),
+    receive
+        {'DOWN', Ref, process, Pid, {?MODULE, Outcome}} -> Outcome;
+        {'DOWN', Ref, process, Pid, Why} -> {error, lyn_mask_ffi:failure(exit, Why, [])}
     end.
 
 %% The framework's own files, wherever it was started from.

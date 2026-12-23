@@ -196,12 +196,15 @@ pool(S = #{idle := Idle, busy := Busy, queue := Q}) ->
         {'DOWN', Mon, process, Pid, _} ->
             %% A borrower died: its transaction must not go on in other hands.
             case [C || {C, {P, M}} <- maps:to_list(Busy), P =:= Pid, M =:= Mon] of
+                %% (it may still be at a long statement: the others don't wait for that)
                 [Conn] ->
                     Conn ! {reset, self()},
-                    receive
-                        {Conn, reset} -> pool(serve(S#{idle := [Conn | Idle], busy := maps:remove(Conn, Busy)}));
-                        {'EXIT', Conn, _} -> pool(serve(S#{busy := maps:remove(Conn, Busy)}))
-                    end;
+                    pool(S#{busy := Busy#{Conn := {reset, Mon}}});
+                _ -> pool(S)
+            end;
+        {Conn, reset} ->
+            case Busy of
+                #{Conn := {reset, _}} -> pool(serve(S#{idle := [Conn | Idle], busy := maps:remove(Conn, Busy)}));
                 _ -> pool(S)
             end;
         {'EXIT', Conn, _} ->
@@ -340,43 +343,9 @@ build_driver() ->
                 false -> {error, text("LYN_SQLITE_PORT names ~ts, which doesn't exist", [P])}
             end;
         _ ->
-            Dir = filename:join(binary_to_list(lyn_beam_ffi:priv_dir()), "sqlite"),
-            Src = filename:join(Dir, "lyn_sqlite_port.c"),
-            Exe = filename:join(Dir, "lyn_sqlite_port"),
-            case up_to_date(Src, Exe) of
-                true -> {ok, Exe};
-                false -> compile(Src, Exe)
-            end
-    end.
-
-up_to_date(Src, Exe) ->
-    filelib:is_regular(Exe) andalso filelib:last_modified(Exe) >= filelib:last_modified(Src).
-
-compile(Src, Exe) ->
-    Cc = lists:search(fun(C) -> C =/= false end, [os:find_executable(N) || N <- ["cc", "gcc", "clang"]]),
-    case Cc of
-        false ->
-            {error, <<"SQLite needs a C compiler once, to build its driver: install cc and the SQLite headers (Debian: gcc libsqlite3-dev), or set LYN_SQLITE_PORT to a built driver">>};
-        {value, Bin} ->
-            Tmp = Exe ++ "." ++ os:getpid() ++ "." ++ integer_to_list(erlang:unique_integer([positive])),
-            Port = open_port({spawn_executable, Bin},
-                [{args, ["-O2", "-o", Tmp, Src, "-lsqlite3"]}, binary, exit_status, stderr_to_stdout, use_stdio]),
-            case collect(Port, <<>>) of
-                {0, _} ->
-                    case file:rename(Tmp, Exe) of
-                        ok -> {ok, Exe};
-                        {error, R} -> _ = file:delete(Tmp), {error, text("SQLite driver: ~p", [R])}
-                    end;
-                {_, Out} ->
-                    _ = file:delete(Tmp),
-                    {error, <<"The SQLite driver didn't compile (are the SQLite headers installed? Debian: libsqlite3-dev):\n", Out/binary>>}
-            end
-    end.
-
-collect(Port, Acc) ->
-    receive
-        {Port, {data, D}} -> collect(Port, <<Acc/binary, D/binary>>);
-        {Port, {exit_status, C}} -> {C, Acc}
+            lyn_native_ffi:built("sqlite/lyn_sqlite_port", ["-lsqlite3"],
+                <<"SQLite needs a C compiler once, to build its driver: install cc and the SQLite headers (Debian: gcc libsqlite3-dev), or set LYN_SQLITE_PORT to a built driver">>,
+                <<"The SQLite driver didn't compile (are the SQLite headers installed? Debian: libsqlite3-dev)">>)
     end.
 
 text(Format, Args) -> unicode:characters_to_binary(io_lib:format(Format, Args)).

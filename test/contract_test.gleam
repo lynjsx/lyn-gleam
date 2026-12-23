@@ -15,6 +15,7 @@ import gleam/option.{Some}
 import gleam/result
 import gleam/string
 import gleeunit/should
+import lyn/activity
 import lyn/admin
 import lyn/admin_item.{Field, Options}
 import lyn/app
@@ -31,6 +32,7 @@ import lyn/rpc
 import lyn/service
 import lyn/testing
 import lyn/ui_kit
+import tasks_app
 
 @external(erlang, "lyn_contract", "names")
 fn names(area: String) -> List(String)
@@ -145,13 +147,31 @@ fn page(b: Bench, area: String, says: List(#(String, String))) -> JVal {
   ])
 }
 
-fn open_pages(b: Bench, pages: JVal) -> Nil {
+/// Opens every view of the pages with these answers (test/js/pages.mjs), then again with
+/// the contract's own check of them (test/js/smoke.js, the same in every port).
+fn open_pages(b: Bench, area: String, says: List(#(String, String))) -> Nil {
+  let shown = page(b, area, says)
+  ffi.kv_put(kept_key <> area, shown)
   let file = b.dir <> "/answers.json"
-  ffi.write_file_utf8(file, json.encode(pages)) |> should.be_ok
-  let #(status, out) = bench.run("node", ["test/js/pages.mjs", file], 60_000)
+  let write = fn(v) {
+    ffi.write_file_utf8(file, json.encode(v)) |> should.be_ok
+  }
+  write(obj([#(area, shown)]))
+  node(["test/js/pages.mjs", file])
+  smoke(b, obj([#(area, json.get(shown, "answers"))]))
+}
+
+fn smoke(b: Bench, answers: JVal) -> Nil {
+  let file = b.dir <> "/smoke.json"
+  ffi.write_file_utf8(file, json.encode(answers)) |> should.be_ok
+  node(["test/js/smoke.js", file, "priv/ui"])
+}
+
+fn node(args: List(String)) -> Nil {
+  let #(status, out) = bench.run("node", args, 120_000)
   case status {
     0 -> io.print("\n" <> string.trim(out) <> " ")
-    _ -> panic as { "The pages with these answers:\n" <> out }
+    _ -> panic as { string.join(args, " ") <> ":\n" <> out }
   }
 }
 
@@ -161,7 +181,7 @@ fn files() -> List(#(String, String)) {
   [
     #(
       "lyn.json",
-      "{\"name\": \"Contract Shop\", \"database\": \"database/app.sqlite\"}",
+      "{\"name\": \"Contract Shop\", \"database\": \"database/app.sqlite\", \"bootstrap\": \"src/tasks_app.gleam\"}",
     ),
     #(".env", "CONTRACT_MODE=dev\nCONTRACT_TOKEN=abcdef123456\n"),
     #(
@@ -195,7 +215,7 @@ pub fn CartBadge() {
 }
 
 pub fn Card(title: String, count: Int = 0) {
-  return <div permission=\"cards.see\">{title} {count}</div>
+  return <div permission=\"cards.view\">{title} {count}</div>
 }
 ",
     ),
@@ -228,17 +248,38 @@ pub fn counts() {
 }
 ",
     ),
+    #(
+      "ui/admin/cards.lyngl",
+      "module app/admin
+
+/// @Admin(title: \"Import cards\", group: \"Cards\", type: \"import\", columns: [\"title\", \"n\"], order: 3, group_order: 1)
+pub fn import_cards(rows: List) {
+  return { added: rows.length }
+}
+
+/// @Admin(title: \"Save a card\", group: \"Cards\", type: \"action\", confirm: \"Sure?\", danger: true, order: 2, group_order: 1)
+pub fn save_card(title: String, copies: Int = 1) {
+  return { ok: true }
+}
+
+/// @Admin(title: \"Numbers\", group: \"Reports\", type: \"stats\", group_order: 3)
+pub fn numbers() {
+  return { cards: 2 }
+}
+",
+    ),
   ]
 }
 
 fn prepare(b: Bench) -> Nil {
   app.enable_studio(b.app) |> should.be_ok
   app.enable_admin(b.app, "")
+  tasks_app.install(b.dir)
   middleware.register_named("contract_open", fn(req, next) { next(req) })
   app.use_middleware(b.app, fn(req, next) { next(req) })
   auth.define_gate("contract_gate", fn(_, _) { True })
   service.register("billing", "http://127.0.0.1:9/_lyn/rpc", ["contract_"])
-  permissions.define_role("clerk", ["cards.see"])
+  permissions.define_role("clerk", ["cards.view"])
   permissions.define_role("admin", ["*"])
 
   let item = fn(_req, _params) { http.response_json(JObj([]), 200) }
@@ -252,6 +293,22 @@ fn prepare(b: Bench) -> Nil {
     rpc.RouteAttrs(..open, rate_limit: Ok(#(30, 60))),
     types,
     item,
+  )
+  app.add_endpoint(b.app, "GET", "/api/cards", "cards", open, [], fn(_, _) {
+    http.response_json(obj([#("items", JArr([]))]), 200)
+  })
+  admin.endpoint(
+    "GET",
+    "/api/cards",
+    Options(
+      ..admin_item.options,
+      title: "All cards",
+      group: "Cards",
+      group_order: Some(1),
+      panel_type: "table",
+      columns: ["title", "n"],
+      order: 1,
+    ),
   )
   app.add_endpoint(
     b.app,
@@ -271,7 +328,6 @@ fn prepare(b: Bench) -> Nil {
       group: "Notes",
       panel_type: "table",
       columns: ["id"],
-      confirm: "Sure?",
       fields: [
         #(
           "q",
@@ -291,7 +347,7 @@ fn prepare(b: Bench) -> Nil {
       ],
     ),
   )
-  batteries.queue_register("c_fails", fn(payload, _) {
+  batteries.queue_register("fails", fn(payload, _) {
     case json.get_int(payload, "n", 0) {
       1 -> panic as "on purpose"
       _ -> Error("on purpose")
@@ -307,7 +363,7 @@ fn prepare(b: Bench) -> Nil {
 const sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
 const badge =
-  "module app/components\n\npub fn Badge(label: String) {\n  return <span class=\"badge\">{label}</span>\n}\n"
+  "module app/components\n\npub fn StatusBadge(label: String) {\n  return <span class=\"badge\">{label}</span>\n}\n"
 
 fn github(url: String) -> Result(#(Int, BitArray), String) {
   let text = fn(s) { Ok(#(200, <<s:utf8>>)) }
@@ -323,17 +379,17 @@ fn github(url: String) -> Result(#(Int, BitArray), String) {
               "components",
               JArr([
                 obj([
-                  #("name", JStr("Badge")),
-                  #("file", JStr("badge.lyngl")),
+                  #("name", JStr("StatusBadge")),
+                  #("file", JStr("status_badge.lyngl")),
                   #("version", JStr("1.0.0")),
                   #("category", JStr("Display")),
                   #("description", JStr("A label")),
                   #("author", JStr("someone")),
                   #("website", JStr("https://example.com")),
                   #("tags", JArr([JStr("label")])),
-                  #("demo", JStr("badge.demo.lyngl")),
-                  #("docs", JStr("badge.md")),
-                  #("faq", JStr("badge.faq.md")),
+                  #("demo", JStr("status_badge.demo.lyngl")),
+                  #("docs", JStr("status_badge.md")),
+                  #("faq", JStr("status_badge.faq.md")),
                   #("image", JStr("badge.png")),
                   #("contributedAt", JStr("2026-01-01")),
                 ]),
@@ -342,11 +398,11 @@ fn github(url: String) -> Result(#(Int, BitArray), String) {
           ]),
         ),
       )
-    _, "badge.lyngl" -> text(badge)
-    _, "badge.md" | _, "badge.faq.md" -> text("# Badge\n")
-    _, "badge.demo.lyngl" ->
+    _, "status_badge.lyngl" -> text(badge)
+    _, "status_badge.md" | _, "status_badge.faq.md" -> text("# Badge\n")
+    _, "status_badge.demo.lyngl" ->
       text(
-        "module app/demos\nimport app/components.{Badge}\n\npub fn BadgeDemo() {\n  return <Badge label=\"new\" />\n}\n",
+        "module app/demos\nimport app/components.{StatusBadge}\n\npub fn BadgeDemo() {\n  return <StatusBadge label=\"new\" />\n}\n",
       )
     _, "kit.lyn-ui.json" ->
       text(
@@ -407,7 +463,7 @@ pub fn the_checker_finds_what_is_wrong_test() {
   |> should.equal([])
   studio("db/query", "{\"type\":\"other\",\"affected\":1,\"durationMs\":0.5}")
   |> should.not_equal([])
-  list.length(names("studio")) |> should.equal(33)
+  list.length(names("studio")) |> should.equal(46)
   list.length(names("admin")) |> should.equal(6)
 }
 
@@ -479,7 +535,7 @@ pub fn studio_answers_as_the_contract_says_test() {
     ["pagesCount", "endpointsCount", "recentRequests", "recentErrors"],
     get(o, _),
   )
-  |> should.equal([JInt(2), JInt(3), JInt(4), JInt(1)])
+  |> should.equal([JInt(2), JInt(4), JInt(4), JInt(1)])
   count(o, "env") |> should.equal(2)
   studio(b, "routes", JNull)
   let g = studio(b, "graph", JNull)
@@ -543,8 +599,8 @@ pub fn studio_answers_as_the_contract_says_test() {
     batteries.queue_dispatch(name, obj([#("n", JInt(n))]), "default", 0, "1")
     |> should.be_ok
   }
-  job("c_fails", 1)
-  let retried = job("c_fails", 2)
+  job("fails", 1)
+  let retried = job("fails", 2)
   job("c_works", 3)
   sql("UPDATE _lyn_jobs SET max_attempts = 1 WHERE id <> " <> itoa(retried))
   batteries.queue_dispatch_unique(
@@ -575,14 +631,50 @@ pub fn studio_answers_as_the_contract_says_test() {
   studio(b, "cache/forget", obj([#("key", JStr("contract:a"))]))
   studio(b, "cache/flush", empty)
 
+  // What the app does when nobody looks
+  activity.for_test(True)
+  activity.start(app.config(b.app))
+  batteries.live_channel("orders:{id}", fn(_, _) { True })
+  studio(b, "live/send", obj([#("channel", JStr("orders:7"))]))
+  studio(
+    b,
+    "live/send",
+    obj([
+      #("channel", JStr("news " <> evil)),
+      #("payload", JStr("{\"n\": " <> big <> "}")),
+    ]),
+  )
+  let live = studio(b, "live", JNull)
+  get(live, "events.0.payload")
+  |> should.equal(JStr("{\"n\":" <> big <> "}"))
+  // (`job:3` is told by the queue)
+  { count(live, "channels") >= 3 } |> should.be_true
+  batteries.schedule_call("described", "*/5 * * * *", evil, fn() { Nil })
+  studio(b, "schedules/run", id(JStr("works")))
+  |> get("status")
+  |> should.equal(JStr("ran"))
+  studio(b, "schedules/run", id(JStr("fails")))
+  |> get("status")
+  |> should.equal(JStr("failed"))
+  studio(b, "schedules", JNull)
+  batteries.mail_send("Bo <bo@example.com>", "Hello " <> evil, "Hi Bo")
+  |> should.be_ok
+  batteries.mail_use_smtp(batteries.Smtp("127.0.0.1", 1, "none", "", "", ""))
+  batteries.mail_send("a@example.com", "Lost", "x") |> should.be_error
+  let mails = studio(b, "mail", JNull)
+  count(mails, "messages") |> should.equal(2)
+  list.each(json.get_arr(mails, "messages"), fn(m) {
+    studio(b, "mail/message?id=" <> json.get_str(m, "id", ""), JNull)
+  })
+
   // The UI kit
   let from = [#("repo", JStr("someone/kit")), #("branch", JStr("main"))]
   let ask = "?repo=someone/kit&branch=main"
   count(studio(b, "ui/remote" <> ask, JNull), "items") |> should.equal(1)
   list.each(
     [
-      #("badge.lyngl", "lyn"),
-      #("badge.md", "markdown"),
+      #("status_badge.lyngl", "lyn"),
+      #("status_badge.md", "markdown"),
       #("kit.lyn-ui.json", "bundle"),
     ],
     fn(f) {
@@ -591,7 +683,11 @@ pub fn studio_answers_as_the_contract_says_test() {
       |> should.equal(JStr(f.1))
     },
   )
-  studio(b, "ui/remote/install", obj([#("file", JStr("badge.lyngl")), ..from]))
+  studio(
+    b,
+    "ui/remote/install",
+    obj([#("file", JStr("status_badge.lyngl")), ..from]),
+  )
   get(studio(b, "ui/remote" <> ask, JNull), "items.0.installed")
   |> should.equal(JBool(True))
   studio(b, "ui/catalog", JNull)
@@ -624,17 +720,26 @@ pub fn studio_answers_as_the_contract_says_test() {
   broken()
   { count(studio(b, "diagnostics", JNull), "problems") > 0 } |> should.be_true
   studio(b, "profiler/clear", empty)
+  studio(b, "mail/clear", empty)
 
-  // (`error` says what is wrong with a table or a cache; the rest is of other languages)
+  // (`error` says what is wrong with a table or a store; the rest is of other languages,
+  // or what this port doesn't have or can't know)
+  let others = ["db/connections.", "traces", "workflows"]
   unseen("studio")
+  |> list.filter(fn(f) { !list.any(others, string.starts_with(f, _)) })
   |> should.equal([
-    "cache.error", "db/tables.tables[].error",
-    "impersonation/stop.impersonatorId", "overview.phpVersion",
-    "routes.endpoints[].params[].byRef", "routes.endpoints[].params[].nullable",
-    "routes.endpoints[].params[].variadic",
+    "cache.error", "db/tables.tables[].error", "diagnostics.problems[].severity",
+    "impersonation/stop.impersonatorId", "live.channels[].subscribers",
+    "live.error", "mail/message.attachments[].bytes",
+    "mail/message.attachments[].name", "mail/message.attachments[].type",
+    "mail/message.html", "mail/message.replyTo", "migrations.runnable",
+    "overview.phpVersion", "routes.endpoints[].params[].byRef",
+    "routes.endpoints[].params[].nullable",
+    "routes.endpoints[].params[].variadic", "schedules.tasks[].problem",
+    "schedules.tasks[].timezone",
   ])
   let says = [
-    #("overview/summary", "6 .lyngl files"),
+    #("overview/summary", "7 .lyngl files"),
     #("overview/env", "CONTRACT_TOKEN"),
     #("overview/cache", "contract:a"),
     #("routes/pages", "/staff/{id}"),
@@ -647,13 +752,16 @@ pub fn studio_answers_as_the_contract_says_test() {
     #("db/table:notes", evil),
     #("db/migrations", "20260101000000_create_notes"),
     #("db/queue", "on purpose"),
+    #("activity/live", "news " <> evil),
+    #("activity/schedules", evil),
+    #("activity/mail", "Hello " <> evil),
     #("ui/catalog", "VirtualList"),
-    #("ui/remote", "Badge"),
+    #("ui/remote", "StatusBadge"),
     #("ui/export", "shop.lyngl"),
     #("profiler/all", "/boom"),
     #("diagnostics", "broken.lyngl"),
   ]
-  open_pages(b, obj([#("studio", page(b, "studio", says))]))
+  open_pages(b, "studio", says)
 }
 
 pub fn admin_answers_as_the_contract_says_test() {
@@ -665,6 +773,15 @@ pub fn admin_answers_as_the_contract_says_test() {
     Options(..admin_item.options, title: "Registered", fields: [
       #("a", admin_item.field),
     ]),
+    fn(_, _) { Ok(JNull) },
+  )
+  admin.add(
+    "rebuild",
+    Options(
+      ..admin_item.options,
+      title: "Rebuild the index",
+      group: "Maintenance",
+    ),
     fn(_, _) { Ok(JNull) },
   )
   bench.is(testing.get(b.tc, "/_lyn/admin"), 200)
@@ -687,7 +804,7 @@ pub fn admin_answers_as_the_contract_says_test() {
   )
   let editor = [
     #("name", JStr("Editor")),
-    #("permissions", JArr([JStr("custom.key"), JStr("cards.see")])),
+    #("permissions", JArr([JStr("custom.key"), JStr("cards.view")])),
     #("description", JStr("d")),
   ]
   let role = get(admin(b, "rbac/roles", obj(editor)), "role.id")
@@ -709,7 +826,7 @@ pub fn admin_answers_as_the_contract_says_test() {
   let all = admin(b, "rbac", JNull)
   get(all, "roles.0.groupCount") |> should.equal(JInt(1))
   get(all, "groups.0.memberIds.1") |> should.equal(JStr(big))
-  admin(b, "rbac/inspect?userId=1&check=cards.see", JNull)
+  admin(b, "rbac/inspect?userId=1&check=cards.view", JNull)
   admin(b, "rbac/inspect?userId=" <> big, JNull)
 
   // (these two have no shape in the contract)
@@ -738,7 +855,7 @@ pub fn admin_answers_as_the_contract_says_test() {
     #("rbac/permissions", "custom.key"),
     #("rbac/inspect", "al@example.com"),
   ]
-  open_pages(b, obj([#("admin", page(b, "admin", says))]))
+  open_pages(b, "admin", says)
 
   delete("rbac/groups", [#("id", group)])
   delete("rbac/roles", [#("id", role)])
@@ -751,6 +868,22 @@ pub fn admin_answers_as_the_contract_says_test() {
   |> should.equal(["schema.items[].params[].phpType", "schema.phpVersion"])
 }
 
+/// With the keyboard and a screen reader, and when an answer comes late: the cases of all
+/// ports (test/js/access.js) with what this one answered above.
+pub fn keyboard_and_screen_reader_test() {
+  let answers = fn(area) {
+    let assert Ok(shown) = ffi.kv_get(kept_key <> area)
+    #(area, ffi.unsafe_coerce(shown))
+  }
+  let file = bench.folder("access", []) <> "/answers.json"
+  ffi.write_file_utf8(
+    file,
+    json.encode(obj([answers("studio"), answers("admin")])),
+  )
+  |> should.be_ok
+  node(["test/js/access.mjs", file, "priv/ui"])
+}
+
 /// No database, queue, cache, `.env`, pages or components: every view answers, and looking
 /// makes nothing.
 pub fn an_empty_app_answers_too_test() {
@@ -758,12 +891,13 @@ pub fn an_empty_app_answers_too_test() {
     app.enable_studio(b.app) |> should.be_ok
     app.enable_admin(b.app, "")
   })
+  ffi.kv_del(kept_key)
   let answers =
     list.map(
       [
         "overview", "routes", "graph", "services", "middlewares",
         "impersonation", "db/tables", "migrations", "queue", "cache", "profiler",
-        "ui/catalog", "diagnostics",
+        "ui/catalog", "diagnostics", "live", "schedules", "mail",
       ],
       fn(action) { #(action, studio(b, action, JNull)) },
     )
@@ -779,8 +913,43 @@ pub fn an_empty_app_answers_too_test() {
   at("overview", "env") |> should.equal(JArr([]))
   admin(b, "schema", JNull)
   admin(b, "rbac", JNull) |> get("dbAvailable") |> should.equal(JBool(False))
+  // The pages of an app with nothing in it
+  ui_kit.set_fetch(github)
+  studio(b, "ui/remote?repo=someone/kit&branch=main", JNull)
+  list.each(
+    ["status_badge.lyngl", "status_badge.md", "status_badge.faq.md"],
+    fn(f) {
+      studio(
+        b,
+        "ui/remote/preview?file=" <> f <> "&repo=someone/kit&branch=" <> sha,
+        JNull,
+      )
+    },
+  )
+  let docs = bench.admin(b, "docs", JNull)
+  docs.0 |> should.equal(200)
+  let said_of = fn(area_actions: List(String)) {
+    obj(
+      list.filter(kept(), fn(k) { list.contains(area_actions, k.0) })
+      |> list.map(fn(k) { #(k.0, result.unwrap(json.parse(k.1), JNull)) }),
+    )
+  }
+  let consoles = ["schema", "rbac"]
+  smoke(
+    b,
+    obj([
+      #(
+        "studio",
+        said_of(
+          list.map(kept(), fn(k) { k.0 })
+          |> list.filter(fn(a) { !list.contains(consoles, a) }),
+        ),
+      ),
+      #("admin", json.set(said_of(consoles), "docs", docs.1)),
+    ]),
+  )
   ffi.list_dir(b.dir)
   |> result.unwrap([])
-  |> list.filter(fn(name) { name != ".lyn-cache" })
+  |> list.filter(fn(name) { name != ".lyn-cache" && name != "smoke.json" })
   |> should.equal(["lyn.json"])
 }

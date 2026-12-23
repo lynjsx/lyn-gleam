@@ -72,14 +72,15 @@ fn first(v: JVal, key: String) -> JVal {
 const reads = [
   "overview", "routes", "graph", "services", "middlewares", "impersonation",
   "db/tables", "migrations", "queue", "cache", "profiler", "ui/catalog",
-  "diagnostics", "schedule", "env",
+  "diagnostics", "schedules", "schedule", "env",
 ]
 
 const mutations = [
   "impersonation/start", "impersonation/stop", "env/reveal", "db/query",
   "migrations/run", "migrations/rollback", "queue/work", "queue/retry",
-  "queue/forget", "cache/forget", "cache/flush", "profiler/clear",
-  "ui/remote/install", "ui/add", "ui/crud", "ui/export", "ui/install",
+  "queue/forget", "cache/forget", "cache/flush", "profiler/clear", "live/send",
+  "schedules/run", "mail/clear", "ui/remote/install", "ui/add", "ui/crud",
+  "ui/export", "ui/install",
 ]
 
 // --- Who may ask ---
@@ -122,10 +123,14 @@ pub fn mutations_come_from_studios_own_page_test() {
   batteries.cache_get("kept") |> should.equal(Ok(JInt(1)))
 }
 
-/// Looking something up at GitHub is a call of Studio's page too, though it is a GET.
-pub fn github_is_asked_for_studio_only_test() {
+/// Looking something up at GitHub, and what the app sent to people, is a call of Studio's
+/// page too, though it is a GET.
+pub fn github_and_mail_are_for_studio_only_test() {
   use b <- with([], fn(_) { Nil })
-  use action <- list.each(["ui/remote", "ui/remote/preview?file=a.lyngl"])
+  use action <- list.each([
+    "ui/remote", "ui/remote/preview?file=a.lyngl", "live", "mail",
+    "mail/message?id=1",
+  ])
   let get = fn(headers) {
     testing.get_headers(b.tc, "/_lyn/studio/api/" <> action, headers).status
   }
@@ -534,7 +539,7 @@ pub fn a_table_that_cannot_be_read_test() {
   json.get(named("good"), "rows") |> should.equal(JInt(0))
   json.get(named("torn"), "rows") |> should.equal(JNull)
   { json.get_str(named("torn"), "error", "") != "" } |> should.be_true
-  bench.studio(b, "db/rows?table=torn", JNull).0 |> should.equal(400)
+  bench.studio(b, "db/rows?table=torn", JNull).0 |> should.equal(500)
 }
 
 pub fn the_sql_runner_test() {
@@ -565,10 +570,10 @@ pub fn the_sql_runner_test() {
   let done =
     run(JStr("DELETE FROM t WHERE id > 5"), [#("allowWrite", JBool(True))])
   json.get(done.1, "affected") |> should.equal(JInt(245))
-  refused(run(JStr("SELECT * FROM nope"), []), 400, "nope")
+  refused(run(JStr("SELECT * FROM nope"), []), 500, "nope")
   refused(
     run(JStr("INSERT INTO nope VALUES (1)"), [#("allowWrite", JBool(True))]),
-    400,
+    500,
     "nope",
   )
 }

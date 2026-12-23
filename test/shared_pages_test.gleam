@@ -9,6 +9,7 @@ import gleam/string
 import gleeunit/should
 import lyn/admin
 import lyn/app
+import lyn/env
 import lyn/ffi
 import lyn/json.{JArr, JNull, JObj, JStr}
 import lyn/port_info
@@ -155,7 +156,10 @@ pub fn the_pages_find_every_text_test() {
     })
     |> list.sort(string.compare)
   }
-  asked("studio.html") |> should.equal(given(port_info.studio_text()))
+  // (these are of features that only other ports have)
+  asked("studio.html")
+  |> list.filter(fn(t) { t != "tracesEmpty" && t != "workflowsEmpty" })
+  |> should.equal(given(port_info.studio_text()))
   asked("admin.html") |> should.equal(given(port_info.admin_text()))
 }
 
@@ -174,9 +178,24 @@ pub fn every_section_is_there_test() {
     })
   // (these tabs have no sections)
   let sorted = list.sort(_, string.compare)
-  sorted(["graph", "profiler", "diagnostics", ..sections])
-  |> should.equal(sorted(port_info.studio_features))
-  list.length(port_info.studio_features) |> should.equal(24)
+  let not_here = ["activity.traces", "activity.workflows", "db.connections"]
+  let all = [
+    "graph",
+    "profiler",
+    "diagnostics",
+    "diagnostics.files",
+    ..sections
+  ]
+  let ours = port_info.studio_features()
+  sorted(list.filter(all, fn(s) { !list.contains(not_here, s) }))
+  |> should.equal(sorted(ours))
+  list.length(ours) |> should.equal(28)
+  // No mail is kept in production
+  env.set_var("APP_ENV", "production")
+  let there = port_info.studio_features()
+  env.unset_var("APP_ENV")
+  list.filter(ours, fn(s) { !list.contains(there, s) })
+  |> should.equal(["activity.mail"])
 }
 
 pub fn a_value_is_never_read_as_a_placeholder_test() {

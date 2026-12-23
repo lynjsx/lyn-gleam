@@ -8,6 +8,7 @@ import gleam/list
 import gleam/option.{Some}
 import gleam/result
 import gleam/string
+import lyn/activity
 import lyn/admin.{type AdminConfig}
 import lyn/auth
 import lyn/batteries
@@ -616,7 +617,15 @@ pub fn serve(
 ) -> Result(ServerHandle, String) {
   case boot(app_id) {
     Error(e) -> Error(e)
-    Ok(_) -> server.start(host, port, fn(req) { handle(app_id, req) })
+    Ok(_) -> {
+      let st = load(app_id)
+      // (what Studio's Activity tab shows: mails and runs of tasks, in development only)
+      case st.studio_enabled {
+        True -> activity.start(st.config)
+        False -> activity.keep_in(st.config)
+      }
+      server.start(host, port, fn(req) { handle(app_id, req) })
+    }
   }
 }
 

@@ -1,6 +1,6 @@
 %% Helpers for tests that need more than one process or a raw socket.
 -module(lyn_test_ffi).
--export([failing/1, command/4, stop_listening/1,
+-export([failing/1, leave_running/2, kill_me/0, own_vm/0, bytes/2, local/1, chmod/2, parse_local/1, outcome/2, command/4, stop_listening/1,
          sandbox_command/2, sandbox_environment/1,
          after_all/2, run/3, raw/2, raw_to/3, own_address/0, raw_parts/3, in_parallel/2, crash_in_process/1, silent_connections/2, close_all/1, lsp_in_vm/1,
          fake_stdio/1, stdio_contents/1]).
@@ -12,6 +12,34 @@ failing(<<"badarg">>) -> binary_to_integer(<<"s3cret-argument">>);
 failing(<<"noproc">>) -> gen_server:call(nobody_has_this_name, {password, <<"s3cret-argument">>});
 failing(<<"exit">>) -> exit({{shutdown, 1}, {some, call, [<<"s3cret-argument">>]}});
 failing(<<"throw">>) -> throw({failed, [{m, f, [<<"s3cret-argument">>], []}]}).
+
+%% A program that goes on when this one has ended
+leave_running(Program, Args) ->
+    _ = open_port({spawn_executable, os:find_executable(binary_to_list(Program))}, [{args, Args}]),
+    nil.
+
+kill_me() -> exit(self(), kill), receive never -> nil end.
+
+own_vm() -> list_to_binary(os:getpid()).
+
+%% N bytes that are no text
+bytes(Byte, N) -> binary:copy(<<Byte>>, N).
+
+local(Unix) ->
+    {{Y, Mo, D}, {H, Mi, _}} = calendar:system_time_to_local_time(Unix, second),
+    {Y, Mo, D, H, Mi}.
+
+chmod(File, Mode) -> file:change_mode(File, Mode), nil.
+
+parse_local(<<Y:4/binary, "-", Mo:2/binary, "-", D:2/binary, " ", H:2/binary, ":", Mi:2/binary, ":", S:2/binary>>) ->
+    [Y1, Mo1, D1, H1, Mi1, S1] = [binary_to_integer(N) || N <- [Y, Mo, D, H, Mi, S]],
+    {ok, Minute} = lyn_service_ffi:local_to_unix(Y1, Mo1, D1, H1, Mi1),
+    {ok, Minute + S1}.
+
+%% (in this program: what the Erlang that Run now starts does)
+outcome(Root, Task) ->
+    #{<<"status">> := Status} = lyn_run_now_ffi:outcome(Root, Task),
+    Status.
 
 %% What lyn_sandbox_ffi puts before a command (nothing: no system sandbox here), and the environment it gives
 sandbox_command(Dir, System) ->

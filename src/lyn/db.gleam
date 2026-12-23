@@ -176,15 +176,16 @@ pub fn tables() -> Result(List(String), String) {
 }
 
 pub fn has_table(name: String) -> Bool {
-  case
-    look(
-      "SELECT 1 AS found FROM sqlite_master WHERE type IN ('table', 'view') AND name = "
-      <> quote_text(name),
-    )
-  {
-    Ok([_, ..]) -> True
-    _ -> False
-  }
+  is_there(name) |> result.unwrap(False)
+}
+
+/// As has_table, with the error of a database that can't be read.
+pub fn is_there(table: String) -> Result(Bool, String) {
+  look(
+    "SELECT 1 AS found FROM sqlite_master WHERE type IN ('table', 'view') AND name = "
+    <> quote_text(table),
+  )
+  |> result.map(fn(found) { found != [] })
 }
 
 /// A table's columns; none when there is no such table.
@@ -691,10 +692,8 @@ pub fn migrate(
   case ensure_migrations_table() {
     Error(e) -> Error(e)
     Ok(_) -> {
-      let applied = case query("SELECT name FROM _lyn_migrations", []) {
-        Ok(rows) -> list.map(rows, fn(r) { json.get_str(r, "name", "") })
-        Error(_) -> []
-      }
+      use rows <- result.try(query("SELECT name FROM _lyn_migrations", []))
+      let applied = list.map(rows, fn(r) { json.get_str(r, "name", "") })
       let next_batch =
         scalar_int("SELECT COALESCE(MAX(batch), 0) FROM _lyn_migrations", [], 0)
         + 1
@@ -736,7 +735,9 @@ fn is_applied(name: String) -> Bool {
 pub fn migration_status(
   migrations: List(#(String, String, String)),
 ) -> Result(List(#(String, Result(#(Int, Int), Nil))), String) {
-  use rows <- result.map(case is_connected() && has_table("_lyn_migrations") {
+  // (no table yet: all of them wait. Looking makes none)
+  use there <- result.try(is_there("_lyn_migrations"))
+  use rows <- result.map(case there {
     False -> Ok([])
     True ->
       look("SELECT name, batch, applied_at FROM _lyn_migrations ORDER BY id")

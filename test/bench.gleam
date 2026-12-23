@@ -5,6 +5,7 @@ import gleam/int
 import gleam/list
 import gleam/string
 import gleeunit/should
+import lyn/activity
 import lyn/admin
 import lyn/app
 import lyn/auth
@@ -58,6 +59,10 @@ pub fn clean() -> Nil {
   middleware.rate_limit_reset()
   batteries.cache_reset()
   batteries.queue_reset()
+  batteries.schedule_reset()
+  batteries.live_reset()
+  batteries.mail_reset()
+  activity.for_test(False)
   ui_kit.use_github()
 }
 

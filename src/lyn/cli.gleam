@@ -9,6 +9,7 @@ import gleam/list
 import gleam/option.{None, Some}
 import gleam/result
 import gleam/string
+import lyn/activity
 import lyn/admin
 import lyn/app
 import lyn/auth
@@ -463,7 +464,9 @@ fn cmd_queue_status(dir: String) -> Int {
 }
 
 fn cmd_queue_work(args: Args, dir: String) -> Int {
-  use _ <- with_db(dir)
+  use app_id <- with_db(dir)
+  // (Studio shows the mails that are sent here)
+  activity.keep_in(app.config(app_id))
   let queues =
     string.split(flag(args, "--queue", "default,mail"), ",")
     |> list.map(string.trim)
@@ -492,7 +495,8 @@ fn cmd_schedule_list(dir: String) -> Int {
 }
 
 fn cmd_schedule_run(args: Args, dir: String) -> Int {
-  use _ <- with_app(dir)
+  use app_id <- with_app(dir)
+  activity.keep_in(app.config(app_id))
   case has(args, "--all") {
     True ->
       io.println(
@@ -508,7 +512,8 @@ fn cmd_schedule_run(args: Args, dir: String) -> Int {
 }
 
 fn cmd_schedule_work(dir: String) -> Int {
-  use _ <- with_app(dir)
+  use app_id <- with_app(dir)
+  activity.keep_in(app.config(app_id))
   io.println("Running the scheduled tasks at their times")
   batteries.schedule_watch()
   0

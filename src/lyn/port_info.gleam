@@ -9,19 +9,29 @@ import gleam/list
 import gleam/result
 import lyn/batteries
 import lyn/dev_json
+import lyn/env
 import lyn/ffi
 import lyn/json.{type JVal, JArr, JObj, JStr}
 
 /// Where Studio's Online Explorer looks for components first.
 pub const components_repo = "lynjsx/gleam-components"
 
-pub const studio_features = [
-  "overview.summary", "overview.env", "overview.cache", "routes.pages",
-  "routes.endpoints", "routes.rpc", "routes.services", "routes.playground",
-  "graph", "auth.impersonation", "auth.matrix", "auth.global", "auth.builtin",
-  "db.tables", "db.sql", "db.migrations", "db.queue", "ui.catalog", "ui.remote",
-  "ui.crud", "ui.export", "ui.install", "profiler", "diagnostics",
-]
+/// Studio's sections. (This port has one database connection, no workflows and no traces.)
+pub fn studio_features() -> List(String) {
+  let all = [
+    "overview.summary", "overview.env", "overview.cache", "routes.pages",
+    "routes.endpoints", "routes.rpc", "routes.services", "routes.playground",
+    "graph", "auth.impersonation", "auth.matrix", "auth.global", "auth.builtin",
+    "db.tables", "db.sql", "db.migrations", "db.queue", "activity.live",
+    "activity.schedules", "activity.mail", "ui.catalog", "ui.remote", "ui.crud",
+    "ui.export", "ui.install", "profiler", "diagnostics", "diagnostics.files",
+  ]
+  // No mail is kept in production: a second copy of sign-in links is something to steal
+  case env.is_production() {
+    True -> list.filter(all, fn(f) { f != "activity.mail" })
+    False -> all
+  }
+}
 
 pub const admin_features = [
   "groups", "login", "devLogin", "rbac", "rbac.inspect", "docs", "csv.import",
@@ -88,6 +98,26 @@ pub fn studio_text() -> JVal {
     #(
       "queueProgressEmpty",
       "No tracked progress yet. Call <code>batteries.queue_report_progress(job_id, 50, \"Half way\", \"running\", JNull)</code> inside a job handler.",
+    ),
+    #(
+      "liveEmpty",
+      "No channels. Pages may follow one after <code>batteries.live_channel(\"orders\", fn(user, _) { user != JNull })</code> in <code>src/boot.gleam</code>.",
+    ),
+    #(
+      "liveEventsEmpty",
+      "No events yet. The app sends one with <code>batteries.live_publish(\"orders\", \"update\", JObj([#(\"id\", JInt(1))]))</code>.",
+    ),
+    #(
+      "schedulesEmpty",
+      "No scheduled tasks. Add one with <code>batteries.schedule_call(\"clean-up\", \"0 3 * * *\", \"Deletes old drafts\", fn() { Nil })</code> in <code>src/boot.gleam</code>.",
+    ),
+    #(
+      "schedulesNote",
+      "Due tasks run while <code>lyngl schedule:work</code> runs, or when cron calls <code>lyngl schedule:run</code> every minute: one after the other, by this computer's clock. The dev server doesn't start them. No lock keeps the scheduler from starting a task that is still running; Run now has one of its own, and starts the app in a process of its own.",
+    ),
+    #(
+      "mailEmpty",
+      "No mail yet. Mail sent with <code>batteries.mail_send(\"ann@example.com\", \"Hello\", \"Hi Ann\")</code> shows here; queued mail does once <code>lyngl queue:work</code> has sent it.",
     ),
     #("crudAuthLabel", "Protect with <code>@Auth</code>"),
     #(

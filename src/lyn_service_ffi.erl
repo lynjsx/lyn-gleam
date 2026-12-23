@@ -2,7 +2,7 @@
 %% itself names (S3), Redis, and the local clock. Shared in part with lyn-erlang.
 -module(lyn_service_ffi).
 
--export([mime/4, smtp_send/10, http/5, post/4, get/2, s3/8, redis/2, redis_all/2, local_time/0, kv_add/2]).
+-export([mime/4, smtp_send/10, http/5, post/4, get/2, s3/8, redis/2, redis_all/2, local_time/0, local_at/1, local_to_unix/5, day_after/3, kv_add/2]).
 
 text(F, A) -> unicode:characters_to_binary(io_lib:format(F, A)).
 
@@ -32,6 +32,21 @@ kv_add(Key, Val) ->
 local_time() ->
     {{Y, Mo, D}, {H, Mi, _}} = calendar:local_time(),
     {Y, Mo, D, H, Mi, calendar:day_of_the_week(Y, Mo, D) rem 7}.
+
+local_at(Unix) ->
+    {{Y, Mo, D}, {H, Mi, _}} = calendar:system_time_to_local_time(Unix, second),
+    {Y, Mo, D, H, Mi, calendar:day_of_the_week(Y, Mo, D) rem 7}.
+
+local_to_unix(Y, Mo, D, H, Mi) ->
+    case calendar:local_time_to_universal_time_dst({{Y, Mo, D}, {H, Mi, 0}}) of
+        [Utc | _] -> {ok, calendar:datetime_to_gregorian_seconds(Utc) - 62167219200};
+        [] -> {error, nil}
+    end.
+
+day_after(Y, Mo, D) ->
+    Days = calendar:date_to_gregorian_days(Y, Mo, D) + 1,
+    {Y2, Mo2, D2} = calendar:gregorian_days_to_date(Days),
+    {Y2, Mo2, D2, calendar:day_of_the_week(Y2, Mo2, D2) rem 7}.
 
 %% --- Mail -----------------------------------------------------------------
 
