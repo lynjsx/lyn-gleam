@@ -206,3 +206,41 @@ pub fn a_change_while_the_page_is_made_test() {
   list.filter(db.captured_queries(), fn(q) { string.contains(q.sql, "live") })
   |> should.equal([])
 }
+
+/// A browser's EventSource comes again with the address it began with, and names its last
+/// event in a header. Whoever missed very much gets it in parts.
+pub fn a_stream_goes_on_after_its_last_event_test() {
+  use <- database
+  fresh()
+  let first = send(1)
+  let assert Ok(_) =
+    db.execute(
+      "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100000) INSERT INTO _lyn_live_events (id, channel, event, payload, created_at) SELECT ? + i, 'news', 'n', i, ? FROM n",
+      [JInt(first), JInt(ffi.now_sec())],
+    )
+  let stream = fn(headers) {
+    let text =
+      batteries.live_handle(http.new_request(
+        "GET",
+        "/_lyn/live?channels=news&since=0",
+        [#("accept", "text/event-stream"), ..headers],
+        <<>>,
+        "127.0.0.1",
+      ))
+      |> http.response_body_text
+    string.split(text, "\n")
+    |> list.filter_map(fn(line) {
+      case line {
+        "id: " <> id -> int.parse(id)
+        _ -> Error(Nil)
+      }
+    })
+  }
+  let last = fn(id) { [#("last-event-id", id)] }
+  let part = stream([])
+  #(list.length(part), list.first(part)) |> should.equal(#(100, Ok(first)))
+  let assert Ok(end) = list.last(part)
+  stream(last(int.to_string(end))) |> list.first |> should.equal(Ok(end + 1))
+  stream(last(int.to_string(first + 100_000))) |> should.equal([])
+  stream(last("no number")) |> should.equal(part)
+}

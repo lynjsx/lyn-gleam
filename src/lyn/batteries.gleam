@@ -2430,10 +2430,14 @@ pub fn live_handle(req: Request) -> Response {
                 403,
               )
             Error(_) -> {
-              let since = case int.parse(http.query_param(req, "since", "0")) {
-                Ok(n) -> n
-                Error(_) -> 0
-              }
+              let number = fn(text) { result.unwrap(int.parse(text), 0) }
+              // (an EventSource asks with the same address again, and says in the header
+              // which event it had last)
+              let since =
+                int.max(
+                  number(http.query_param(req, "since", "0")),
+                  number(http.header(req, "last-event-id", "0")),
+                )
               let #(cursor, events) = case db.is_connected() {
                 True -> {
                   let newest = live_current_cursor()
