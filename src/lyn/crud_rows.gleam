@@ -370,25 +370,32 @@ pub fn save(
       )
   }
   case done {
-    Ok(#(0, _)) if !is_new -> Error("This row isn't there any more")
+    Ok(#(0, _)) if !is_new -> Error(gone)
+    // (a trigger can leave the row out without an error)
+    Ok(#(0, _)) -> Error("The database didn't take the row")
     Ok(_) -> Ok(Nil)
     Error(why) -> Error(refusal(why))
   }
 }
 
+const gone = "This row isn't there any more"
+
 pub fn delete(table: String, key: JVal) -> Result(Nil, String) {
   use #(own_key, _) <- result.try(table_of(table, []))
-  // (one that is gone already is no mistake)
-  db.execute(
-    "DELETE FROM "
-      <> db.quote_ident(table)
-      <> " WHERE "
-      <> key_sql(own_key)
-      <> " = ?",
-    [key],
-  )
-  |> result.replace(Nil)
-  |> result.map_error(refusal)
+  let done =
+    db.execute(
+      "DELETE FROM "
+        <> db.quote_ident(table)
+        <> " WHERE "
+        <> key_sql(own_key)
+        <> " = ?",
+      [key],
+    )
+  case done {
+    Ok(#(0, _)) -> Error(gone)
+    Ok(_) -> Ok(Nil)
+    Error(why) -> Error(refusal(why))
+  }
 }
 
 fn own_key_name(key: Key) -> Result(String, Nil) {

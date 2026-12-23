@@ -684,8 +684,11 @@ fn page(
     } catch (e) {
       error = e.message;
     }
-    if (error === \"\") {
-      show({});
+    // (the list is read again also when the row was gone)
+    const said = error;
+    show({});
+    if (said !== \"\") {
+      error = said;
     }
   }
 

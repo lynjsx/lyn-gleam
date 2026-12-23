@@ -171,7 +171,8 @@ pub fn a_page_for_a_table_that_is_there_test() {
   json.get(list_all([#("page", JInt(99))]), "page") |> should.equal(JInt(1))
 
   call(b, "delete_posts", [JInt(1)]) |> should.equal(JStr(""))
-  call(b, "delete_posts", [JInt(1)]) |> should.equal(JStr(""))
+  call(b, "delete_posts", [JInt(1)])
+  |> should.equal(JStr("This row isn't there any more"))
   json.get(list_all([]), "total") |> should.equal(JInt(2))
 }
 
@@ -286,6 +287,112 @@ pub fn the_page_works_in_a_browser_test() {
   |> should.equal(#(JInt(0), JInt(0), JInt(1)))
   json.encode(r)
   |> bench.contains("n/1 é\",\"x\",\"9007199254740993\"")
+}
+
+/// Two rows whose ids are one number for a browser, in a table and columns that are words
+/// of SQL: what is done to one row leaves the other alone, and what the database didn't do
+/// isn't said to be done.
+pub fn neighbours_past_what_a_browser_can_count_test() {
+  use b <- with_app([])
+  let #(one, other) = #("9007199254740992", "9007199254740993")
+  sql(
+    "CREATE TABLE \"order\" (id INTEGER PRIMARY KEY, \"group\" TEXT, \"select\" BIGINT, small INTEGER)",
+  )
+  sql(
+    "INSERT INTO \"order\" VALUES ("
+    <> one
+    <> ", ' one ', -9007199254740993, 7), ("
+    <> other
+    <> ", ' other ', 9223372036854775807, 8)",
+  )
+  let _ = made(b, [#("model", JStr("order"))])
+  reload(b)
+  be(["order.manage"])
+  let rows = fn() { call(b, "list_order", [JObj([])]) |> json.get_arr("rows") }
+  let row = fn(id, group, big, small) {
+    "{\"key\":\""
+    <> id
+    <> "\",\"values\":{\"group\":\""
+    <> group
+    <> "\",\"select\":\""
+    <> big
+    <> "\",\"small\":"
+    <> small
+    <> "}}"
+  }
+  let first = row(one, " one ", "-9007199254740993", "7")
+  let second = row(other, " other ", "9223372036854775807", "8")
+  list.map(rows(), json.encode) |> should.equal([second, first])
+
+  // A form sends the row back as it got it, and nothing changes
+  list.each(rows(), fn(r) {
+    call(b, "save_order", [json.get(r, "key"), json.get(r, "values")])
+    |> should.equal(JStr(""))
+  })
+  list.map(rows(), json.encode) |> should.equal([second, first])
+  call(b, "save_order", [JStr(other), JObj([#("small", JStr("9"))])])
+  |> should.equal(JStr(""))
+  let second = row(other, " other ", "9223372036854775807", "9")
+  list.map(rows(), json.encode) |> should.equal([second, first])
+
+  // As a text or as a number, an id is that row's
+  call(b, "delete_order", [JStr(other)]) |> should.equal(JStr(""))
+  list.map(rows(), json.encode) |> should.equal([first])
+  call(b, "delete_order", [JInt(9_007_199_254_740_992)])
+  |> should.equal(JStr(""))
+  rows() |> should.equal([])
+
+  // Nothing was done, and nobody says that it was
+  let gone = JStr("This row isn't there any more")
+  call(b, "delete_order", [JStr(other)]) |> should.equal(gone)
+  call(b, "save_order", [JStr(other), JObj([#("small", JStr("9"))])])
+  |> should.equal(gone)
+  sql(
+    "CREATE TRIGGER keep_out BEFORE INSERT ON \"order\" WHEN NEW.small < 0 BEGIN SELECT RAISE(IGNORE); END",
+  )
+  let add = fn(small) {
+    call(b, "save_order", [JNull, JObj([#("small", JStr(small))])])
+  }
+  add("-1") |> should.equal(JStr("The database didn't take the row"))
+  rows() |> should.equal([])
+  add("1") |> should.equal(JStr(""))
+  list.length(rows()) |> should.equal(1)
+}
+
+/// Somebody else deleted the row that the page still shows: the page says so, and shows
+/// what is there now.
+pub fn a_row_that_is_gone_leaves_the_page_test() {
+  use b <- with_app([])
+  sql("CREATE TABLE teas (id INTEGER PRIMARY KEY, name TEXT)")
+  sql("INSERT INTO teas VALUES (1, 'Assam')")
+  let _ = made(b, [#("model", JStr("teas"))])
+  reload(b)
+  be(["teas.manage"])
+  let assert Ok(seen) =
+    testing.browser_eval(
+      [#("/teas", testing.get(b.tc, "/teas"))],
+      "/teas",
+      [
+        #("delete_teas", JStr("This row isn't there any more")),
+        #(
+          "list_teas",
+          JObj([
+            #("rows", JArr([])),
+            #("page", JInt(1)),
+            #("pages", JInt(1)),
+            #("total", JInt(0)),
+          ]),
+        ),
+      ],
+      "const all = s => [...document.querySelectorAll(s)];
+      const before = all('td').length;
+      all('button').find(x => x.textContent === 'Delete').click();
+      await settle(10);
+      return [before > 0, all('td').length, all('p').filter(p => p.getAttribute('role') === 'alert').map(p => p.textContent)];",
+    )
+  json.get_arr(seen, "errors") |> should.equal([])
+  json.encode(json.get(seen, "result"))
+  |> should.equal("[true,0,[\"This row isn't there any more\"]]")
 }
 
 /// Text keys, no rowid, no key, a key of several columns, columns called rowid.
