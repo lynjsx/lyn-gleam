@@ -335,7 +335,8 @@ are good for that purpose only. `auth.jwt_revoke(jti)` ends one early, by the `j
 
 Revoked tokens are kept with the sign-ins, in `LYN_SESSION_FILE`. When that file is damaged or can't be read, nobody knows which tokens were
 revoked: the server says so when it starts, renames the file to `sessions.damaged-…`, and refuses every token that was made before. People sign
-in again.
+in again. A file of version 0.3.4 or older counts as damaged, once, when its server was killed instead of stopped (SIGTERM): nothing in it says
+whether all revoked tokens are still there.
 
 ## OAuth
 

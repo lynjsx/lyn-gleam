@@ -83,9 +83,9 @@ query_frame(Sql, Count, Params) ->
 read(Sql, Keep, Ms) ->
     with_connection(fun(Conn) -> ask(Conn, [<<5, Keep:32, Ms:32, (byte_size(Sql)):32>>, Sql], fun shown/1) end).
 
-%% Several statements, without parameters
+%% Several statements, without parameters: a migration, which takes as long as it needs (a large table's index does)
 script(Sql) ->
-    with_connection(fun(Conn) -> ask(Conn, [<<2, (byte_size(Sql)):32>>, Sql]) end).
+    with_connection(fun(Conn) -> ask(Conn, [<<2, (byte_size(Sql)):32>>, Sql], fun bytes_as_text/1, infinity) end).
 
 %% SQL that somebody typed: {ok, {Changes, LeftOpen}}. A transaction that it leaves open is rolled back before anybody else
 %% gets the connection: what the app writes next would be part of it, and never be stored.
@@ -154,13 +154,15 @@ give_back(Conn) ->
 
 ask(Conn, Frame) -> ask(Conn, Frame, fun bytes_as_text/1).
 
-ask(Conn, Frame, Blob) ->
+ask(Conn, Frame, Blob) -> ask(Conn, Frame, Blob, ?QUERY_MS + 5000).
+
+ask(Conn, Frame, Blob, Ms) ->
     Ref = erlang:monitor(process, Conn),
     Conn ! {ask, self(), Ref, Frame, Blob},
     receive
         {Ref, Answer} -> erlang:demonitor(Ref, [flush]), Answer;
         {'DOWN', Ref, process, _, _} -> {error, <<"The database connection was lost">>}
-    after ?QUERY_MS + 5000 ->
+    after Ms ->
         erlang:demonitor(Ref, [flush]),
         exit(Conn, kill),
         {error, <<"SQLite query timeout">>}
