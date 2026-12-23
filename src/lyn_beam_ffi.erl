@@ -35,7 +35,7 @@
     float_format2/1, int_to_hex_byte/1, bin_byte_list/1, bin_from_bytes/1,
     bin_size/1, bin_slice/3, bin_concat/1, bin_split/2, bin_split_once/2,
     utf8_from_bin/1, bin_from_utf8/1,
-    codepoint_to_utf8/1, utf8_codepoints/1, latin1/1, fill/2, bytes_as_text/1,
+    codepoint_to_utf8/1, utf8_codepoints/1, latin1/1, text_lines/1, without_blanks/1, fill/2, bytes_as_text/1,
     write_new_file/2, replace_file/2, locked/2
 ]).
 
@@ -709,6 +709,13 @@ utf8_from_bin(Bin) ->
 bin_from_utf8(Str) -> Str.
 
 latin1(Bin) -> unicode:characters_to_binary(Bin, latin1).
+
+%% The lines of a text file. One that isn't UTF-8 is read as Latin-1, that line alone
+text_lines(Bin) ->
+    [case unicode:characters_to_binary(L) of L -> L; _ -> latin1(L) end || L <- binary:split(Bin, [<<"\r\n">>, <<"\n">>, <<"\r">>], [global])].
+
+%% (`string.trim` takes U+0085 for one, which is a character of its own in many a Latin-1 file)
+without_blanks(Text) -> string:trim(Text, both, " \t\v\f").
 
 %% (half of a pair, `\ud83d` in JSON: what a page sends when it cut a text inside an emoji)
 codepoint_to_utf8(Cp) when Cp >= 16#D800, Cp =< 16#DFFF -> <<16#FFFD/utf8>>;

@@ -135,6 +135,8 @@ The old layout keeps working; [what an app from 0.3 can notice](#what-an-app-fro
   that are in both.
 - `NAME=value # why` and `NAME="value" # why` have a comment; it was a part of the value. Put a value with ` #` in it into quotes.
 - An `.env` that is there and can't be read stops the app. It was ignored.
+- An `.env` with a byte order mark is read whole (its first name was lost), and one with a letter that isn't UTF-8, too (it was ignored):
+  a line that isn't UTF-8 is read as Latin-1.
 - `LYN_STUDIO_HOSTS` is the name for `LYN_ALLOWED_HOSTS`, which is still read.
 
 **Pages**
@@ -168,6 +170,7 @@ The old layout keeps working; [what an app from 0.3 can notice](#what-an-app-fro
   that is left out runs right after it.
 - A task whose claim fails counts as failed; it was skipped. `lyngl schedule:run` ends with 1 when a task failed.
 - The numbers of live events begin at the clock's milliseconds, so they don't start over with a new database or server.
+- Another database file that takes the place of the open one is used without a restart; the old one was used until the server ended.
 - Limits count an IPv6 visitor by the network (`/64`), not by the single address.
 
 **Gleam code**

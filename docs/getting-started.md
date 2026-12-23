@@ -128,7 +128,8 @@ have instead, and how to move one.
 ## Environment variables
 
 `.env` in the app's folder is loaded first. A variable that the process already has wins over the file. `NAME=value # why` has a comment;
-a value with ` #` in it needs quotes: `NAME="a #1"`. An `.env` that is there and can't be read stops the app.
+a value with ` #` in it needs quotes: `NAME="a #1"`. An `.env` that is there and can't be read, or
+is UTF-16, stops the app. A line that isn't UTF-8 is read as Latin-1.
 
 ```text
 APP_ENV=development

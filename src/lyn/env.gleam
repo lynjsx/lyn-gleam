@@ -81,28 +81,34 @@ pub fn load_project(folder: String) -> Result(Nil, String) {
   }
 }
 
+@external(erlang, "lyn_beam_ffi", "text_lines")
+fn text_lines(bytes: BitArray) -> List(String)
+
+@external(erlang, "lyn_beam_ffi", "without_blanks")
+fn without_blanks(text: String) -> String
+
 /// Reads a `.env` file. What the process already has wins over the file.
+/// It is UTF-8 text; a line that isn't is read as Latin-1.
 pub fn load(path: String) -> Result(Nil, String) {
-  use bytes <- result.map(ffi.read_file_bin(path))
-  // (it is UTF-8 text; one that isn't is read as Latin-1)
-  let content =
-    ffi.utf8_from_bin(bytes) |> result.lazy_unwrap(fn() { ffi.latin1(bytes) })
+  use bytes <- result.try(ffi.read_file_bin(path))
   // (Windows editors may start the file with a byte order mark)
-  case content {
-    "\u{FEFF}" <> rest -> rest
-    _ -> content
-  }
-  |> string.replace("\r\n", "\n")
-  |> string.split("\n")
+  use bytes <- result.map(case bytes {
+    <<0xEF, 0xBB, 0xBF, rest:bytes>> -> Ok(rest)
+    // (none of its names would be found, and nobody would hear of it)
+    <<0xFF, 0xFE, _:bytes>> | <<0xFE, 0xFF, _:bytes>> ->
+      Error("it is UTF-16: save it as UTF-8")
+    _ -> Ok(bytes)
+  })
+  text_lines(bytes)
   |> list.each(fn(raw) {
-    let line = case string.trim(raw) {
-      "export " <> rest -> string.trim(rest)
+    let line = case without_blanks(raw) {
+      "export " <> rest | "export\t" <> rest -> without_blanks(rest)
       line -> line
     }
     case string.starts_with(line, "#"), string.split_once(line, "=") {
       False, Ok(#(k, v)) -> {
-        let key = string.trim(k)
-        let value = plain_value(string.trim(v))
+        let key = without_blanks(k)
+        let value = plain_value(without_blanks(v))
         // (a variable can't be called "" or "A B", nor hold a NUL)
         case
           ffi.regex_match(key, "\\A[A-Za-z_][A-Za-z0-9_.]*\\z")
@@ -133,29 +139,24 @@ pub fn set_keys() -> List(String) {
 /// A value without its quotes and without a comment behind it. In quotes, `#` is a
 /// character as any other.
 fn plain_value(text: String) -> String {
-  let quoted = fn(q) {
-    use <- bool.guard(!string.starts_with(text, q), Error(Nil))
-    use #(inner, rest) <- result.try(string.split_once(
-      string.drop_start(text, 1),
-      q,
-    ))
+  // (no `string.drop_start` and the like: a quote and an accent after it are one
+  // character to them)
+  let quoted = fn(rest, q) {
+    use #(inner, rest) <- result.try(string.split_once(rest, q))
     if_comment(rest, inner)
   }
   // ("it's" in one pair of quotes, or what isn't closed)
   let around = fn(q) {
-    case
-      string.length(text) >= 2
-      && string.starts_with(text, q)
-      && string.ends_with(text, q)
-    {
-      True -> Ok(string.slice(text, 1, string.length(text) - 2))
-      False -> Error(Nil)
+    case ffi.regex_find_all(text, "(?s)\\A" <> q <> "(.*)" <> q <> "\\z") {
+      [[inner, ..], ..] -> Ok(inner)
+      _ -> Error(Nil)
     }
   }
-  quoted("\"")
-  |> result.lazy_or(fn() { quoted("'") })
-  |> result.lazy_or(fn() { around("\"") })
-  |> result.lazy_or(fn() { around("'") })
+  case text {
+    "\"" <> rest -> quoted(rest, "\"") |> result.lazy_or(fn() { around("\"") })
+    "'" <> rest -> quoted(rest, "'") |> result.lazy_or(fn() { around("'") })
+    _ -> Error(Nil)
+  }
   |> result.lazy_unwrap(fn() {
     ffi.regex_replace_all(text, "(?s)(?:\\A|\\s+)#.*\\z", "")
   })
@@ -163,7 +164,7 @@ fn plain_value(text: String) -> String {
 
 /// (nothing but a comment may follow the closing quote)
 fn if_comment(rest: String, value: String) -> Result(String, Nil) {
-  case string.trim_start(rest) {
+  case without_blanks(rest) {
     "" -> Ok(value)
     "#" <> _ if rest != "" ->
       case string.starts_with(rest, "#") {
@@ -236,6 +237,20 @@ pub fn notice(text: String) -> Nil {
       ffi.write_stderr(text <> "\n")
     }
   }
+}
+
+/// Says something on standard error at most once in so many seconds, for what each request
+/// finds out again. `about` tells one such thing from another.
+pub fn notice_again(about: String, seconds: Int, text: String) -> Nil {
+  let key = "notice:again:" <> about
+  let now = ffi.now_sec()
+  let last: Int = case ffi.kv_get(key) {
+    Ok(v) -> ffi.unsafe_coerce(v)
+    Error(_) -> 0
+  }
+  use <- bool.guard(now - last < seconds, Nil)
+  ffi.kv_put(key, now)
+  ffi.write_stderr(text <> "\n")
 }
 
 /// Where an app keeps its database and files: `LYN_DATA_DIR`, or `database` in the

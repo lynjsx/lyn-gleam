@@ -317,15 +317,43 @@ pub fn a_file_that_cannot_be_read_test() {
   env.is_production() |> should.be_false
 }
 
+/// A byte order mark, a letter that isn't UTF-8 or the line ends of another system change
+/// no value and hide no name: APP_ENV in the first line would be lost, and the app would
+/// run in development.
 pub fn a_file_that_is_not_utf8_test() {
   bench.clean()
   let dir = bench.folder("env-latin", [])
-  ffi.write_file_bin(dir <> "/.env", <<"NAME=M":utf8, 0xFC, "ller\n":utf8>>)
-  |> should.be_ok
-  env.load(dir <> "/.env") |> should.equal(Ok(Nil))
-  env.get("NAME", "") |> should.equal("Müller")
-  ffi.rm_rf(dir)
-  bench.clean()
+  use <- bench.after_all(fn() {
+    ffi.rm_rf(dir)
+    bench.clean()
+  })
+  let load = fn(bytes) {
+    env.reset()
+    ffi.write_file_bin(dir <> "/.env", bytes) |> should.be_ok
+    env.load_project(dir)
+  }
+  let has = fn(name, value) {
+    #(name, env.get(name, "-")) |> should.equal(#(name, value))
+  }
+  load(<<
+    0xEF, 0xBB, 0xBF, "APP_ENV=production\nUTF=Grüße\nNAME=M":utf8, 0xFC,
+    "ller\n":utf8, "LAST=caf":utf8, 0xE9,
+  >>)
+  |> should.equal(Ok(Nil))
+  has("APP_ENV", "production")
+  has("UTF", "Grüße")
+  has("NAME", "Müller")
+  has("LAST", "café")
+  // (0x85 is Windows' "…")
+  load(<<"\texport\tA=1\rB=wait":utf8, 0x85, "\r\nC=\"\u{301}x\"":utf8>>)
+  |> should.equal(Ok(Nil))
+  has("A", "1")
+  has("B", "wait\u{85}")
+  has("C", "\u{301}x")
+  let assert Error(why) =
+    load(<<0xFF, 0xFE, "A\u{0}P\u{0}P\u{0}=\u{0}1\u{0}":utf8>>)
+  bench.contains(why, "it is UTF-16: save it as UTF-8")
+  env.is_production() |> should.be_true
 }
 
 pub fn values_that_are_secrets_test() {
