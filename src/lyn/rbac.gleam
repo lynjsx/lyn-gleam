@@ -20,8 +20,10 @@ import gleam/order
 import gleam/result
 import gleam/string
 import lyn/db
+import lyn/env
 import lyn/ffi
 import lyn/json.{type JVal, JArr, JBool, JInt, JNull, JObj, JStr}
+import lyn/mask
 
 const grants_key = "rbac:grants"
 
@@ -146,7 +148,24 @@ fn read_grants(user: JVal) -> List(String) {
     ))
     list.map(granted, json.get_str(_, "permission_key", "")) |> keys
   }
-  result.unwrap(found, [])
+  case found {
+    Ok(granted) -> granted
+    Error(problem) -> {
+      env.notice_again(
+        "rbac",
+        60,
+        "[lyn] The database can't be read, so the roles of the Admin Console give nobody a permission: "
+          <> mask.message(reason(problem)),
+      )
+      []
+    }
+  }
+}
+
+fn reason(problem: Problem) -> String {
+  case problem {
+    NotAllowed(why) | Broken(why) -> why
+  }
 }
 
 /// (what a deleted group left behind, or somebody wrote by hand for one that isn't there,

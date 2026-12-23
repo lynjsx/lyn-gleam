@@ -602,10 +602,18 @@ fn access(v: Visit, is_api: Bool) -> Result(Nil, Response) {
     Some(guard), _ ->
       case ffi.attempt(fn() { guard(v.req) }) {
         Ok(True) -> Ok(Nil)
-        _ ->
+        answer -> {
+          case answer {
+            Error(why) -> {
+              logged("the guard failed, so it lets nobody in: " <> why)
+              Nil
+            }
+            _ -> Nil
+          }
           Error(forbidden(
             "Your request was rejected by the configured admin guard.",
           ))
+        }
       }
     None, "" ->
       case requires_login(v.cfg), v.console, env.is_production() {
@@ -651,6 +659,11 @@ const mark_key = "_lyn_admin_auth_mark"
 /// Finds out who is there. For the rest of the request they are the user of the app,
 /// too: a function with `@Auth` runs for whoever signed in to the console.
 fn known(v: Visit) -> Visit {
+  // (while the accounts can't be read nobody is signed in, but that doesn't end a sign-in)
+  use <- bool.lazy_guard(
+    auth.session_get(session_key) != JNull && can_sign_in(v) != Ok(Nil),
+    fn() { Visit(..v, console: JNull, user: auth.user()) },
+  )
   case session_account(v) {
     Error(_) -> {
       auth.session_forget(session_key)

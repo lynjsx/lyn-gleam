@@ -2,6 +2,7 @@
 //// Access Control. (Whether a visitor is at this computer: test/visitor_test.)
 
 import bench.{type Bench, Bench}
+import gleam/dynamic.{type Dynamic}
 import gleam/int
 import gleam/list
 import gleam/option.{Some}
@@ -21,6 +22,12 @@ import lyn/middleware
 import lyn/permissions
 import lyn/rpc.{ParamSpec, RouteAttrs, RpcSpec}
 import lyn/testing
+
+@external(erlang, "lyn_test_ffi", "log_of")
+fn log_of(run: fn() -> a) -> String
+
+@external(erlang, "file", "rename")
+fn rename(from: String, to: String) -> Dynamic
 
 @external(erlang, "lyn_test_ffi", "in_parallel")
 fn in_parallel(n: Int, run: fn(Int) -> a) -> List(a)
@@ -1651,4 +1658,60 @@ pub fn why_a_user_has_a_role_test() {
   |> list.sort(string.compare)
   |> should.equal(["b", "c"])
   permissions.effective_permissions_for(JNull) |> should.equal([])
+}
+
+/// A database that is gone for a while: a guard of the app's own goes on, the log says that
+/// roles count for nobody and why a guard failed, and nobody has to sign in again after it.
+pub fn an_outage_test() {
+  use b <- with_console(fn(c) { c })
+  let file = b.dir <> "/app.db"
+  let with = fn(change: fn(AdminConfig) -> AdminConfig) {
+    app.configure_admin(b.app, change(admin.default_config()))
+  }
+  let guarded = fn(guard) {
+    with(fn(c) { AdminConfig(..c, guard: Some(fn(_) { guard() })) })
+  }
+  db.connect("sqlite:" <> file) |> should.be_ok
+  let hash = JStr(crypto.hash_password_iters("right password", 1000))
+  sql(
+    "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, email TEXT, password_hash TEXT, role TEXT)",
+    [],
+  )
+  sql("INSERT INTO users VALUES (1, 'Ada', 'ada@example.com', ?, 'admin')", [
+    hash,
+  ])
+  enter(b, "ada@example.com", "right password") |> should.equal(200)
+  inside(b) |> should.equal(200)
+
+  rename(file, file <> ".good")
+  ffi.write_file_utf8(file, string.repeat("no database ", 100))
+  |> should.be_ok
+  log_of(fn() { inside(b) |> should.equal(503) })
+  |> bench.contains("[lyn] Admin Console: file is not a database")
+  let may = fn() {
+    permissions.allowed_for("cards.view", JObj([#("id", JInt(1))]))
+  }
+  ffi.kv_clear_prefix("notice:")
+  let log =
+    log_of(fn() {
+      guarded(fn() { True })
+      inside(b) |> should.equal(200)
+      guarded(may)
+      list.each([1, 2, 3], fn(_) { inside(b) |> should.equal(403) })
+    })
+  string.split(log, "the roles of the Admin Console give nobody a permission")
+  |> list.length
+  |> should.equal(2)
+  bench.contains(log, "file is not a database")
+  let log =
+    log_of(fn() {
+      guarded(fn() { panic as "no way to redis://app:S3cr3t@host" })
+      inside(b) |> should.equal(403)
+    })
+  bench.contains(log, "the guard failed, so it lets nobody in: no way to redis")
+  string.contains(log, "S3cr3t") |> should.be_false
+
+  rename(file <> ".good", file)
+  with(fn(c) { c })
+  inside(b) |> should.equal(200)
 }

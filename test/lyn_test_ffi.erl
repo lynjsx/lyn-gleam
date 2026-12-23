@@ -1,9 +1,9 @@
 %% Helpers for tests that need more than one process or a raw socket.
 -module(lyn_test_ffi).
--export([failing/1, leave_running/2, kill_me/0, clear_run_files/1, own_vm/0, ended_pid/0, helper_pid/0, make_old/1, bytes/2, local/1, local_at/1, chmod/2, parse_local/1, outcome/2, command/4, stop_listening/1,
+-export([failing/1, leave_running/2, kill_me/0, clear_run_files/1, own_vm/0, ended_pid/0, helper_pid/0, make_old/1, folders_in_use_every/1, bytes/2, local/1, local_at/1, chmod/2, parse_local/1, outcome/2, command/4, stop_listening/1,
          sandbox_environment/1,
          after_all/2, run/3, raw/2, raw_to/3, own_address/0, raw_parts/3, in_parallel/2, crash_in_process/1, silent_connections/2, close_all/1, lsp_in_vm/1,
-         fake_stdio/1, stdio_contents/1]).
+         fake_stdio/1, stdio_contents/1, log_of/1]).
 
 %% Fails in one of these ways, with a secret among the arguments of the call
 failing(<<"function_clause">>) -> lists:nth(<<"s3cret-argument">>, [1]);
@@ -35,6 +35,8 @@ helper_pid() -> string:trim(list_to_binary(os:cmd("echo $PPID"))).
 make_old(Path) ->
     ok = file:change_time(Path, calendar:gregorian_seconds_to_datetime(calendar:datetime_to_gregorian_seconds(calendar:local_time()) - 3600)),
     nil.
+
+folders_in_use_every(Ms) -> persistent_term:put({lyn_temp_ffi, use_ms}, Ms), nil.
 
 %% N bytes that are no text
 bytes(Byte, N) -> binary:copy(<<Byte>>, N).
@@ -140,6 +142,18 @@ lsp_in_vm(Input) ->
 %% A standard input and output as `bin/lyngl lsp` has them (bytes, latin1): it reads Input and keeps what is written.
 fake_stdio(Input) ->
     spawn(fun() -> io_server(Input, []) end).
+
+%% What this writes to standard error meanwhile (as other processes do)
+log_of(Run) ->
+    Usual = whereis(standard_error),
+    Io = fake_stdio(<<>>),
+    unregister(standard_error),
+    register(standard_error, Io),
+    try Run() after
+        unregister(standard_error),
+        register(standard_error, Usual)
+    end,
+    unicode:characters_to_binary(stdio_contents(Io)).
 
 %% What was written to a fake_stdio (and stops it).
 stdio_contents(Io) ->
