@@ -490,3 +490,45 @@ fn is_error(r: Result(a, b)) -> Bool {
     Error(_) -> True
   }
 }
+
+/// The address is read as the program that opens it reads it: its host doesn't end at
+/// the first `/` only.
+pub fn addresses_of_our_own_network_test() {
+  let ask = html.validate_outbound_url
+  list.each(
+    [
+      "http://localhost", "http://LOCALHOST?x", "http://localhost#x",
+      "http://localhost.", "http://a.localhost:80/", "http://db.internal?x",
+      "http://metadata.google.internal?x", "http://db.internal./",
+      "http://a@localhost/", "http://a@b@localhost/", "http://%6cocalhost/",
+      "http://localhost\\@x.example", "http://127.0.0.1?x", "http://127.9.9.9",
+      "http://127.1", "http://2130706433", "http://0.0.0.0", "http://10.1.2.3",
+      "http://172.16.0.1", "http://172.31.255.255#x", "http://100.64.0.1",
+      "http://192.168.1.1", "http://169.254.169.254", "http://[::1]/",
+      "http://[::1]?x", "http://[::]", "http://[fe80::1]", "http://[fd00::1]",
+      "http://[::ffff:127.0.0.1]", "http://[::ffff:a00:1]", "http://[::1",
+      "http://", "http:///x", "http://?x", "ftp://x.example", "//x.example",
+      "javascript:x", "",
+    ],
+    fn(url) {
+      case ask(url) {
+        Error(why) -> string.contains(why, "SSRF blocked (H-31)")
+        Ok(_) -> False
+      }
+      |> fn(refused) { #(url, refused) }
+      |> should.equal(#(url, True))
+    },
+  )
+  list.each(
+    [
+      "https://93.184.216.34/a?b#c", "https://93.184.216.34?b",
+      "http://172.15.0.1/", "http://172.32.0.1", "http://100.63.0.1",
+      "http://[2606:2800:220:1::1]:8080/",
+    ],
+    fn(url) { ask(url) |> should.equal(Ok(url)) },
+  )
+  // Names that begin like a network's address are names
+  list.each(["fda.example", "fc.example", "10.example", "127.example"], fn(n) {
+    #(n, html.is_private_ip(n)) |> should.equal(#(n, False))
+  })
+}
