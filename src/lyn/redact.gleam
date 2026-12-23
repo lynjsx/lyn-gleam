@@ -78,6 +78,7 @@ fn collect(v: JVal, secret: Bool, depth: Int) -> List(String) {
       })
     JArr(items) -> list.flat_map(items, collect(_, secret, depth + 1))
     JStr(s) if secret && s != "" -> [s]
+    JStr(s) -> inner_secrets(s, 0)
     JInt(_) | JFloat(_) if secret -> {
       let text = number(v)
       case string.length(text) >= min_secret {
@@ -122,7 +123,11 @@ fn shown(v: JVal, secrets: List(String), depth: Int) -> JVal {
       }
     }
     JStr(s) -> {
-      let text = forget(s, secrets)
+      let text = queries(forget(s, secrets))
+      let text = case holds_secret(text) {
+        True -> mask.dots
+        False -> text
+      }
       let part = ffi.cut(text, max_text)
       case part == text {
         True -> JStr(text)
@@ -218,12 +223,74 @@ fn searched(text: String) -> String {
   result.unwrap(done, mask.dots)
 }
 
+// --- An address in an address ---
+
+/// How often an address may be encoded within others: `/login?next=%252Freset%253F…`.
+const max_encoded = 4
+
+/// `?name=value` or `&name=value`, as in the query of an address
+const query_pattern = "([?&;]([^=&;?#\\s\"'<>]{1,200})=)([^&;#\\s\"'<>]+)"
+
+/// A text without the values of sensitive names in the queries of its addresses, and
+/// without an address in such a value that has a secret itself: `/login?next=/reset?token=`.
+pub fn queries(text: String) -> String {
+  use <- bool.guard(!string.contains(text, "="), text)
+  ffi.regex_replace_with(text, query_pattern, fn(groups) {
+    case groups {
+      [whole, before, name, value] ->
+        case is_sensitive(html.url_decode(name)) || holds_secret(value) {
+          True -> before <> mask.dots
+          False -> whole
+        }
+      _ -> mask.dots
+    }
+  })
+  |> result.unwrap(mask.dots)
+}
+
+/// Whether a value is an address with a secret in its query, however often it is encoded.
+pub fn holds_secret(value: String) -> Bool {
+  inner_secrets(value, 0) != []
+}
+
+/// The secrets in the queries of a value's addresses, as they are and encoded.
+fn inner_secrets(value: String, decoded: Int) -> List(String) {
+  let value = ffi.cut(value, max_searched)
+  let has_one = string.contains(value, "=") || string.contains(value, "%")
+  use <- bool.guard(!has_one || string.starts_with(value, mask.dots), [])
+  let here =
+    // (`?next=/x?token=abc` has two: a value ends at the next `?`)
+    ffi.regex_find_all(
+      value,
+      "[?&;]([^=&;?#\\s\"'<>]{1,200})=([^&;?#\\s\"'<>]+)",
+    )
+    |> list.flat_map(fn(groups) {
+      case groups {
+        [name, inner] ->
+          case is_sensitive(html.url_decode(name)) && inner != mask.dots {
+            True -> [inner]
+            False -> []
+          }
+        _ -> []
+      }
+    })
+  case html.url_decode(value) {
+    next if next == value -> here
+    // (encoded more often than any program does: what it says isn't known)
+    _ if decoded >= max_encoded -> [value]
+    next -> list.append(here, inner_secrets(next, decoded + 1))
+  }
+}
+
 /// Group 1 is what comes before the value, group 2 the name.
 fn mask_named(text: String, pattern: String) -> Result(String, Nil) {
   use groups <- ffi.regex_replace_with(text, "(?s)" <> pattern)
   case groups {
     [whole, before, name] ->
-      case is_sensitive(html.url_decode(name)) {
+      case
+        is_sensitive(html.url_decode(name))
+        || holds_secret(string.drop_start(whole, string.length(before)))
+      {
         True -> before <> mask.dots
         False -> whole
       }

@@ -7,7 +7,9 @@ import gleam/string
 import gleeunit/should
 import lyn/env
 import lyn/ffi
+import lyn/json.{JObj, JStr}
 import lyn/mask
+import lyn/redact
 
 fn same(text: String) {
   mask.message(text) |> should.equal(text)
@@ -42,6 +44,57 @@ pub fn addresses_test() {
     ],
     same,
   )
+}
+
+/// An address in the query of another keeps its secret too, however often it is encoded.
+pub fn an_address_in_an_address_test() {
+  bench.clean()
+  let dots = mask.dots
+  let everywhere = fn(text, masked) {
+    #(text, mask.message("Can't open " <> text <> " now"))
+    |> should.equal(#(text, "Can't open " <> masked <> " now"))
+    #(text, redact.text(text, [])) |> should.equal(#(text, masked))
+    let of = fn(v) { JObj([#("Referer", JStr(v))]) }
+    #(text, redact.headers([#("Referer", text)], []))
+    |> should.equal(#(text, of(masked)))
+  }
+  everywhere("/a?reset%5Ftoken=ab&b=2", "/a?reset%5Ftoken=" <> dots <> "&b=2")
+  list.each(
+    [
+      "/x?token=abc123", "%2Fx%3Ftoken%3Dabc123",
+      "%252Fx%253Fa%253D1%2526token%253Dabc123",
+      "%25252Fx%25253Ftoken%25253Dabc123",
+      "%2525252Fx%2525253Ftoken%2525253Dabc123", "/x?a=1%26token=abc123",
+      "/y%3Fnext%3D%2Fx%253Fapi_key%253Dabc123",
+    ],
+    fn(next) {
+      everywhere(
+        "/login?next=" <> next <> "&b=2",
+        "/login?next=" <> dots <> "&b=2",
+      )
+      // A form's field, and what else repeats it
+      let field = JObj([#("next", JStr(string.replace(next, "=", "%3D")))])
+      let shown = json.encode(redact.value(field, []))
+      #(next, string.contains(shown, "abc123"))
+      |> should.equal(#(next, False))
+      redact.forget("found abc123", redact.secrets("", field))
+      |> should.equal("found " <> dots)
+    },
+  )
+  list.each(
+    [
+      "/x?page=2", "%2Fx%3Fpage%3D2", "100%25", "a%", "%2Ftoken%3Dabc",
+      "/x?token=", "/x#token=abc",
+    ],
+    fn(next) {
+      let text = "/login?next=" <> next <> "&b=2"
+      everywhere(text, text)
+      let field = JObj([#("next", JStr(next))])
+      redact.value(field, []) |> should.equal(field)
+    },
+  )
+  redact.value(JStr("/reset?token=abc123&x=1"), [])
+  |> should.equal(JStr("/reset?token=" <> dots <> "&x=1"))
 }
 
 pub fn the_settings_that_are_secret_test() {

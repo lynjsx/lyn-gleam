@@ -48,10 +48,10 @@ bare([{M, F, _, L} | _] = Stack, _) when is_atom(M), is_atom(F), is_list(L) -> s
 bare(Other, _) -> Other.
 
 %% The text without the values of secret settings, the user and password of an address (also of one that can't be parsed,
-%% or has no scheme), and the values of `password=` and the like
+%% or has no scheme), the secrets in its query (/reset?token=), and the values of `password=` and the like
 secrets(Text0) ->
     Text1 = 'lyn@redact':forget(utf8(Text0), known()),
-    Text2 = addresses(Text1),
+    Text2 = 'lyn@redact':queries(addresses(Text1)),
     re:replace(Text2,
                <<"\\b(password|passwd|pwd)(\"?(?:>>)?\\s*=>?\\s*|\"?(?:>>)?\\s*[,:]\\s*(?=<<\"|\"))"
                  "(?:<<\"[^\"]*\"?(?:/utf8)?(?:>>)?|\"[^\"]*\"?|'[^']*'?|[^\\s;,&)}\\]]+)">>,
