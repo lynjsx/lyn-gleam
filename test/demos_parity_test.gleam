@@ -2,6 +2,7 @@
 //// + Real Node.js `BrowserSession` Hydration / SPA Tests
 //// + Architecture Guard (0 demo files in `src/`, 0 hand-written UI `.js` files).
 
+import bench
 import gleam/int
 import gleam/list
 import gleam/string
@@ -208,6 +209,73 @@ pub fn roster_example_full_parity_test() {
   let r_dl = testing.get(tc, "/api/payroll/" <> int_str(jid) <> "/download")
   r_dl.status |> should.equal(200)
   should.be_true(string.contains(testing.body_str(r_dl), "GrossPay"))
+}
+
+/// Copies of the examples, as they write into their own folder without `LYN_DATA_DIR`.
+pub fn examples_keep_files_in_storage_and_only_the_database_in_database_test() {
+  let shot = <<0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13>>
+  use dir, tc <- example_copy("kanban")
+  let sent =
+    testing.upload(
+      tc,
+      "/api/tasks/1/attachments",
+      "file",
+      "shot.png",
+      "image/png",
+      shot,
+      [],
+    )
+  let id = json.get_int(testing.body_json(sent), "id", 0)
+  testing.get(tc, "/api/attachments/" <> int_str(id) <> "/download").status
+  |> should.equal(200)
+  let job =
+    testing.rpc_result(tc, "dispatch_project_export", [JInt(1)])
+    |> json.get_int("jobId", 0)
+  testing.rpc(tc, "process_kanban_jobs", [JInt(5)]).status |> should.equal(200)
+  testing.get(tc, "/api/exports/" <> int_str(job) <> "/download").status
+  |> should.equal(200)
+  let assert Ok([_]) = ffi.list_dir(dir <> "/storage/attachments")
+  let assert Ok([_]) = ffi.list_dir(dir <> "/storage/exports")
+  only_the_database(dir)
+
+  use dir, tc <- example_copy("roster")
+  let job =
+    testing.rpc_result(tc, "dispatch_payroll_export", [JStr("")])
+    |> json.get_int("jobId", 0)
+  testing.get(tc, "/api/payroll/" <> int_str(job) <> "/download").status
+  |> should.equal(200)
+  let assert Ok([_]) = ffi.list_dir(dir <> "/storage/exports")
+  only_the_database(dir)
+}
+
+fn example_copy(name: String, run: fn(String, testing.TestClient) -> a) -> a {
+  bench.clean()
+  let dir = bench.folder("example-" <> name, [])
+  use <- bench.after_all(fn() {
+    db.disconnect()
+    ffi.rm_rf(dir)
+  })
+  let from = ffi.cwd() <> "/examples/" <> name <> "/"
+  list.each(["lyn.json", "src", "ui", "public"], fn(part) {
+    bench.run("cp", ["-R", from <> part, dir <> "/"], 60_000).0
+    |> should.equal(0)
+  })
+  // (lyn_gleam is one folder further up from there)
+  list.each(["gleam.toml", "manifest.toml"], fn(part) {
+    let assert Ok(text) = ffi.read_file_utf8(from <> part)
+    bench.write(dir, [
+      #(part, string.replace(text, "\"../..\"", "\"../../..\"")),
+    ])
+  })
+  let aid = app.create(dir)
+  app.boot(aid) |> should.be_ok
+  run(dir, testing.client(aid))
+}
+
+fn only_the_database(dir: String) -> Nil {
+  let assert Ok(found) = ffi.list_dir(dir <> "/database")
+  list.filter(found, fn(f) { !string.contains(f, ".sqlite") })
+  |> should.equal([])
 }
 
 pub fn coop_example_full_parity_and_browser_test() {
