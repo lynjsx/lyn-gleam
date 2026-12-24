@@ -4,6 +4,8 @@ Write a web app in Gleam: pages, the parts that react in the browser, and server
 HTML. Event handlers are translated to JavaScript, and a handler that calls a server function makes the HTTP request for you. The database,
 mail, jobs and endpoints are plain Gleam.
 
+**[Lyn Gleam on lynjsx.com](https://lynjsx.com/gleam)** · [Guides](https://lynjsx.com/gleam/docs) · [Live demos](https://lynjsx.com/gleam/demo)
+
 Version 0.4.0 is an early release. Read [Limits](docs/limits.md) and [Security](docs/security.md#check-these-first) before you put an app
 online.
 
