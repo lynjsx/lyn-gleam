@@ -162,7 +162,7 @@ pub fn rpc_batch(
 ) -> Response {
   let items =
     list.map(calls, fn(c) { JObj([#("fn", JStr(c.0)), #("args", JArr(c.1))]) })
-  let body = ffi.bin_from_utf8(json.encode(JArr(items)))
+  let body = ffi.bin_from_utf8(json.encode(JObj([#("batch", JArr(items))])))
   request(
     tc,
     "POST",
@@ -368,7 +368,11 @@ pub fn browser_eval(
     <> "  process.stdout.write(JSON.stringify({ ok: false, error: String(err && err.stack || err), errors: b.errors }), () => process.exit(1));\n"
     <> "});\n"
 
-  let tmp_file = "/tmp/lyn-gleam-browser-" <> crypto.random_hex(6) <> ".js"
+  let tmp_file =
+    ffi.temporary_folder()
+    <> "/lyn-gleam-browser-"
+    <> crypto.random_hex(6)
+    <> ".js"
   case ffi.write_file_utf8(tmp_file, js) {
     Error(e) -> Error("Failed to write temp browser script: " <> e)
     Ok(_) -> {
@@ -394,7 +398,11 @@ pub fn browser_eval(
 
 /// Validate raw JavaScript syntax with `node --check`.
 pub fn node_check_js(js_source: String) -> Result(Nil, String) {
-  let tmp = "/tmp/lyn-gleam-check-" <> crypto.random_hex(6) <> ".js"
+  let tmp =
+    ffi.temporary_folder()
+    <> "/lyn-gleam-check-"
+    <> crypto.random_hex(6)
+    <> ".js"
   case ffi.write_file_utf8(tmp, js_source) {
     Error(e) -> Error(e)
     Ok(_) -> {

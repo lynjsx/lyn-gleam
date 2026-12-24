@@ -21,7 +21,7 @@
 | SQL | Values go separately from the text |
 | Files | Paths can't leave `public` or a disk's folder; uploads are shown as pictures or downloaded |
 | Mail | No line breaks in addresses and subjects; certificates are checked |
-| Errors | In production the visitor reads "Something went wrong"; the rest is on stderr |
+| Errors | In production the visitor reads "Something went wrong"; the rest is on stderr. While developing, only a browser on the same computer reads more, without passwords and keys |
 | Studio, source maps, reloading | For this computer, never in production. [Some tunnels and proxies](studio.md#tunnels-and-proxies) can't be told from it |
 
 ## Headers

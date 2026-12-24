@@ -184,3 +184,54 @@ pub fn slow_head_is_cut_off_test() {
     fn() { ffi.env_unset("LYN_HEAD_TIMEOUT_MS") },
   )
 }
+
+/// A redirect's address goes out in ASCII, whoever wrote it: some clients read a header as
+/// Latin-1, and a program that keeps a character's low byte would make a line break of
+/// "Ċ" and a slash of "į". Other headers are whole UTF-8.
+pub fn an_address_in_a_header_is_ascii_test() {
+  let assert Ok(handle) =
+    server.start("127.0.0.1", 0, fn(req) {
+      let next = http.query_param(req, "next", "")
+      case req.path {
+        "/go" -> http.response_redirect(next, 302)
+        _ ->
+          http.response_text("", 302)
+          |> http.set_header("LOCATION", next)
+          |> http.set_header("X-Name", "č")
+      }
+    })
+  use <- closing(fn() { server.stop(handle) })
+  let ask = fn(path, next) {
+    text(raw(
+      handle.port,
+      ffi.bin_from_utf8(
+        "GET " <> path <> "?next=" <> next <> " HTTP/1.1\r\nHost: x\r\n\r\n",
+      ),
+    ))
+  }
+  let locations = fn(out) {
+    let assert Ok(#(head, _)) = string.split_once(out, "\r\n\r\n")
+    string.split(head, "\r\n")
+    |> list.filter(fn(l) { string.starts_with(string.lowercase(l), "loc") })
+    |> list.map(string.drop_start(_, 10))
+  }
+  list.each(
+    [
+      #("/%C4%8D", "/%C4%8D"),
+      #("/%C4%AF/other.example", "/%C4%AF/other.example"),
+      #("/%C4%8D%C4%8A", "/%C4%8D%C4%8A"),
+      #("/%C4%8D%C4%8ASet-Cookie:a=b", "/%C4%8D%C4%8ASet-Cookie:a=b"),
+      #("/%F0%9F%98%80?a=b%26c=%25C4", "/%F0%9F%98%80?a=b&c=%C4"),
+      #("/e%CC%81", "/e%CC%81"),
+    ],
+    fn(c) {
+      locations(ask("/go", c.0)) |> should.equal([c.1])
+      locations(ask("/by-hand", c.0)) |> should.equal([c.1])
+    },
+  )
+  string.contains(ask("/by-hand", "/"), "\r\nX-Name: č\r\n") |> should.be_true
+}
+
+fn closing(close: fn() -> Nil, body: fn() -> Nil) -> Nil {
+  ffi.ensure(body, close)
+}

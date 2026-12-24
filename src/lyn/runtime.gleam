@@ -3,6 +3,7 @@
 
 import gleam/int
 import gleam/list
+import gleam/option.{None, Some}
 import gleam/string
 import lyn/auth
 import lyn/batteries
@@ -46,6 +47,8 @@ pub type ComponentEntry {
     nested_js: String,
     parts: List(String),
     has_state: Bool,
+    /// It has live values, or a component inside it has
+    shows_live: Bool,
   )
 }
 
@@ -329,6 +332,7 @@ const comp_inter_key = "comp:interactive"
 const comp_live_key = "comp:live"
 
 pub fn page_begin_request(path: String, host: String) -> Nil {
+  batteries.live_new_page()
   ffi.pdict_put(page_path_key, path)
   ffi.pdict_put(page_host_key, host)
   ffi.pdict_put(page_title_key, "")
@@ -387,6 +391,14 @@ pub fn context_get(key: String) -> Result(JVal, Nil) {
     Error(_) -> []
   }
   list.key_find(cur, key)
+}
+
+/// The shared values that this request has so far.
+pub fn context_all() -> List(#(String, JVal)) {
+  case ffi.pdict_get(ctx_map_key) {
+    Ok(v) -> ffi.unsafe_coerce(v)
+    Error(_) -> []
+  }
 }
 
 pub fn context_set(key: String, val: JVal) -> Nil {
@@ -458,7 +470,7 @@ pub fn ctx_live(
   rpc_name: String,
   rpc_args: List(JVal),
 ) -> RenderCtx {
-  let cur = batteries.live_current_cursor()
+  let cur = batteries.live_page_cursor()
   let spec =
     JObj([
       #("channels", JArr(list.map(channels, fn(c) { JStr(c) }))),
@@ -532,6 +544,14 @@ pub fn render_component(
       ffi.pdict_put(comp_seq_key, next_seq)
       let pe_id = "p" <> int.to_string(next_seq)
       let ctx0 = ctx_new(comp_name, pe_id)
+      // (before any of its code: what it reads may be a live value further in)
+      case entry.shows_live {
+        True -> {
+          let _ = batteries.live_page_cursor()
+          Nil
+        }
+        False -> Nil
+      }
       let #(sig, final_ctx) = entry.renderer(props, ctx0)
       case sig {
         RenderRedirect(_, _) | RenderNotFound(_) | RenderError(_) -> sig
@@ -781,13 +801,27 @@ pub fn document(
         "<meta name=\"csrf-token\" content=\"" <> html.escape(csrf) <> "\">",
       ])
   }
-  let base_heads = case permissions.is_active() {
-    False -> base_heads
-    True -> {
-      let p_json =
-        json.encode(
-          JArr(list.map(permissions.effective_permissions(), fn(p) { JStr(p) })),
-        )
+  let script = case component_js {
+    "" -> ""
+    _ ->
+      case inline_prelude(component_js, live) {
+        "" -> component_js
+        prelude -> prelude <> "\n" <> component_js
+      }
+  }
+  // Only for browser code that asks what the visitor may do: finding out takes the
+  // database, which other pages may not need. (Roles that were made in the Admin Console
+  // count without any in the code.)
+  let granted = case exact.contains(script, "lyn-permissions") {
+    True -> Some(permissions.effective_permissions())
+    False -> None
+  }
+  let active = permissions.is_active()
+  let base_heads = case granted {
+    None -> base_heads
+    Some([]) if !active -> base_heads
+    Some(granted) -> {
+      let p_json = json.encode(JArr(list.map(granted, JStr)))
       list.append(base_heads, [
         "<meta name=\"lyn-permissions\" content=\""
         <> html.escape(p_json)
@@ -836,13 +870,8 @@ pub fn document(
   }
   let s4 = case component_js != "" {
     True -> {
-      let prelude = inline_prelude(component_js, live)
-      let full = case prelude == "" {
-        True -> component_js
-        False -> prelude <> "\n" <> component_js
-      }
       let safe =
-        full
+        script
         |> exact.replace("</script", "<\\/script")
         |> exact.replace("</SCRIPT", "<\\/SCRIPT")
       "\n<script data-lyn-components"

@@ -104,7 +104,7 @@ pub fn ssr_permission_stripping_test() {
 }
 
 pub fn browser_session_hydrates_compiled_lyngl_and_server_rpc_test() {
-  let tmp = "/tmp/lyn-gleam-bs-" <> crypto.random_hex(4)
+  let tmp = ffi.temporary_folder() <> "/lyn-gleam-bs-" <> crypto.random_hex(4)
   let _ = ffi.mkdir_p(tmp <> "/ui/pages")
   let _ =
     ffi.write_file_utf8(
@@ -208,6 +208,7 @@ pub fn mark_of_the_root_element_test() {
       nested_js: "",
       parts: [],
       has_state: False,
+      shows_live: False,
     ))
     let assert runtime.RenderOk(out) = runtime.render_component("RootMark", [])
     out

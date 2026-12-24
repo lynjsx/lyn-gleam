@@ -110,5 +110,11 @@ lyngl schedule:list
 * * * * * lyngl schedule:run /srv/shop     # or in a crontab
 ```
 
-Minute, hour, day, month, weekday: `*/15 * * * *`, `0 9-17 * * mon`, `@daily`, `@hourly`. The clock is the server's. A time that can't be
-read stops the app at the start.
+Minute, hour, day, month, weekday: `*/15 * * * *`, `0 9-17 * * mon`, `@daily`, `@hourly`. The clock is the server's. A task whose time
+can't be read never runs: `lyngl schedule:list`, Studio and the log say what is wrong with it, and the other tasks go on.
+
+When the clocks change: a task of every minute or every few minutes (`*/15 * * * *`, `0 * * * *`) runs in both of the two hours in autumn,
+and one with a fixed hour (`30 2 * * *`) once. In spring, a time in the hour that is left out runs right after it.
+
+While developing, [Studio's Activity tab](studio.md#activity-what-the-app-does-when-nobody-looks) shows when each runs next and how it went, and
+runs one when you ask.

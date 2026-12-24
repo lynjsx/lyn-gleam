@@ -11,6 +11,7 @@ import lyn/crypto
 import lyn/ffi
 import lyn/json.{JArr, JInt, JObj, JStr}
 import lyn/project
+import lyn/ui_kit
 
 fn errors(dir: String) -> String {
   case project.check(project.load_config(dir)) {
@@ -20,7 +21,7 @@ fn errors(dir: String) -> String {
 }
 
 pub fn generated_projects_and_files_compile_test() {
-  let dir = "/tmp/lyn-gleam-new-" <> crypto.random_hex(4)
+  let dir = ffi.temporary_folder() <> "/lyn-gleam-new-" <> crypto.random_hex(4)
   cli.run(["new", dir]) |> should.equal(0)
   errors(dir) |> should.equal("")
   list.each(
@@ -30,23 +31,28 @@ pub fn generated_projects_and_files_compile_test() {
       ["make:crud", "Tea"],
       ["make:migration", "cups"],
       ["make:model", "Cup"],
-      ..list.map(batteries.uikit_list(), fn(c) { ["ui:add", c.0] })
+      ..list.map(ui_kit.catalog(), fn(c) { ["ui:add", c.name] })
     ],
     fn(args) { cli.run(list.append(args, [dir])) |> should.equal(0) },
   )
   errors(dir) |> should.equal("")
+  // its own test passes, and fails when the page says something else
+  cli.run(["test", dir]) |> should.equal(0)
+  let home = dir <> "/ui/pages/index.lyngl"
+  let assert Ok(text) = ffi.read_file_utf8(home)
+  ffi.write_file_utf8(home, string.replace(text, "Hello from", "Bye from"))
+  |> should.be_ok
+  cli.run(["test", dir]) |> should.equal(1)
   // nothing that exists is overwritten, and a name can't leave the folder
   cli.run(["new", dir]) |> should.equal(1)
   cli.run(["make:page", "Orders", dir]) |> should.equal(1)
   cli.run(["make:page", "../../x", dir]) |> should.equal(1)
   cli.run(["ui:add", "Nothing", dir]) |> should.equal(1)
-  // a command for an app without a database says so
-  cli.run(["migrate", dir]) |> should.equal(1)
   ffi.rm_rf(dir)
 }
 
 pub fn the_editor_gets_the_errors_of_the_text_it_has_test() {
-  let dir = "/tmp/lyn-gleam-lsp-" <> crypto.random_hex(4)
+  let dir = ffi.temporary_folder() <> "/lyn-gleam-lsp-" <> crypto.random_hex(4)
   cli.run(["new", dir]) |> should.equal(0)
   let file = dir <> "/ui/pages/index.lyngl"
   let assert Ok(text) = ffi.read_file_utf8(file)
@@ -161,7 +167,8 @@ fn lsp_last(frames: List(json.JVal), uri: String) -> List(#(Int, String)) {
 }
 
 pub fn the_editor_server_stays_up_and_reports_each_text_test() {
-  let dir = "/tmp/lyn-gleam-lsp-up-" <> crypto.random_hex(4)
+  let dir =
+    ffi.temporary_folder() <> "/lyn-gleam-lsp-up-" <> crypto.random_hex(4)
   cli.run(["new", dir]) |> should.equal(0)
   let page = fn(name, component) {
     let path = dir <> "/ui/pages/" <> name <> ".lyngl"
@@ -274,7 +281,8 @@ fn lsp_doc(
 
 /// The same server as `bin/lyngl lsp`, in this program (so that coverage counts it).
 pub fn the_editor_server_in_this_program_test() {
-  let dir = "/tmp/lyn-gleam-lsp-vm-" <> crypto.random_hex(4)
+  let dir =
+    ffi.temporary_folder() <> "/lyn-gleam-lsp-vm-" <> crypto.random_hex(4)
   cli.run(["new", dir]) |> should.equal(0)
   let page = fn(name, component, text) {
     let path = dir <> "/ui/pages/" <> name <> ".lyngl"
@@ -298,7 +306,11 @@ pub fn the_editor_server_in_this_program_test() {
     )
   let #(saved, saved_text) = page("saved", "Saved", lsp_page)
   let outside =
-    "file:///tmp/lyn-gleam-no-app-" <> crypto.random_hex(4) <> "/x.lyngl"
+    "file://"
+    <> ffi.temporary_folder()
+    <> "/lyn-gleam-no-app-"
+    <> crypto.random_hex(4)
+    <> "/x.lyngl"
   let input =
     string.concat([
       // (a header the server doesn't need, in any case)

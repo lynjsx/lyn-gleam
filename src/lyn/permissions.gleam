@@ -6,6 +6,7 @@ import lyn/auth
 import lyn/exact
 import lyn/ffi
 import lyn/json.{type JVal, JNull}
+import lyn/rbac
 
 const active_key = "rbac_active"
 
@@ -16,6 +17,8 @@ const user_roles_prefix = "rbac_urole:"
 const user_perms_prefix = "rbac_uperm:"
 
 const role_resolver_key = "rbac_role_resolver"
+
+const unlimited_key = "rbac:unlimited"
 
 pub fn reset() -> Nil {
   ffi.kv_del(active_key)
@@ -66,10 +69,13 @@ pub fn configure_role_resolver(resolver: fn(JVal) -> List(String)) -> Nil {
   ffi.kv_put(role_resolver_key, resolver)
 }
 
+/// What the user holds: what the code gives (`define_role`, `assign_role`, `grant_user`,
+/// the role resolver), and what the roles made in the Admin Console give.
 pub fn effective_permissions_for(u: JVal) -> List(String) {
-  case u == JNull {
-    True -> []
-    False -> {
+  case u == JNull, is_unlimited(u) {
+    True, _ -> []
+    _, True -> ["*"]
+    False, False -> {
       let uid = json.get_str(u, "id", "")
       let direct_roles: List(String) = case
         ffi.kv_get(user_roles_prefix <> uid)
@@ -102,7 +108,7 @@ pub fn effective_permissions_for(u: JVal) -> List(String) {
         Ok(v) -> ffi.unsafe_coerce(v)
         Error(_) -> []
       }
-      list.unique(list.append(role_perms, direct_perms))
+      list.unique(list.flatten([role_perms, direct_perms, rbac.grants(u)]))
     }
   }
 }
@@ -111,23 +117,48 @@ pub fn effective_permissions() -> List(String) {
   effective_permissions_for(auth.user())
 }
 
+/// `*` is everything, `tasks.*` every key that starts with `tasks.` (`tasks:*` too).
+/// Upper and lower case are the same.
 pub fn matches_perm(granted: String, required: String) -> Bool {
-  case granted == "*" || granted == required {
-    True -> True
-    False ->
-      case string.ends_with(granted, ".*") {
-        True -> {
-          let pfx = exact.slice(granted, 0, exact.length(granted) - 1)
-          string.starts_with(required, pfx)
-        }
-        False -> False
-      }
+  let g = rbac.key(granted)
+  let r = rbac.key(required)
+  g != ""
+  && r != ""
+  && {
+    g == "*"
+    || g == r
+    || {
+      { string.ends_with(g, ".*") || string.ends_with(g, ":*") }
+      && string.starts_with(r, exact.drop_end(g, 1))
+    }
   }
+}
+
+/// This user may do everything until the request ends: the account of LYN_ADMIN_* in the
+/// Admin Console, which no table and no role of the app knows.
+pub fn without_limits(u: JVal) -> Nil {
+  ffi.pdict_put(unlimited_key, u)
+}
+
+fn is_unlimited(u: JVal) -> Bool {
+  case ffi.pdict_get(unlimited_key) {
+    Ok(v) -> ffi.unsafe_coerce(v) == u
+    Error(_) -> False
+  }
+}
+
+/// Called when a request begins: nothing of the one before counts.
+pub fn begin_request() -> Nil {
+  ffi.pdict_del(unlimited_key)
+  rbac.forget_grants()
 }
 
 /// Without any roles configured, nobody has a permission.
 pub fn allowed_for(required: String, u: JVal) -> Bool {
-  list.any(effective_permissions_for(u), fn(g) { matches_perm(g, required) })
+  let granted = effective_permissions_for(u)
+  list.any(rbac.split_keys(required), fn(r) {
+    list.any(granted, matches_perm(_, r))
+  })
 }
 
 pub fn allowed(required: String) -> Bool {

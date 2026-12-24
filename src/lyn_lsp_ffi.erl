@@ -108,7 +108,7 @@ handle({'DOWN', Ref, process, _, Reason}, #{running := {Ref, _, Uri, Gen, Killer
         {{lyn_lsp_result, Frame}, {Gen, _, _}} -> write(Frame);
         {{lyn_lsp_result, _}, _} -> ok;
         {killed, _} -> ok;
-        {Other, _} -> io:put_chars(standard_error, io_lib:format("lyngl lsp: checking ~ts failed: ~p~n", [Uri, Other]))
+        {Other, _} -> io:put_chars(standard_error, io_lib:format("lyngl lsp: checking ~ts failed: ~ts~n", [Uri, lyn_mask_ffi:failure(exit, Other, [])]))
     end,
     St#{running := none};
 handle(_, St) ->

@@ -8,10 +8,14 @@
 //// 7. Signed calls between services
 //// 8. UI kit and editor server
 
+import gleam/bool
+import gleam/dynamic.{type Dynamic}
 import gleam/int
 import gleam/list
+import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
+import lyn/activity
 import lyn/auth
 import lyn/crypto
 import lyn/db
@@ -21,6 +25,7 @@ import lyn/ffi
 import lyn/html
 import lyn/http.{type Request, type Response}
 import lyn/json.{type JVal, JArr, JBool, JInt, JNull, JObj, JStr}
+import lyn/mask
 
 // ============================================================================
 // 1. Cache
@@ -159,12 +164,122 @@ pub fn cache_get(key: String) -> Result(JVal, Nil) {
 }
 
 pub fn cache_forget(key: String) -> Nil {
+  asked(cache_try_forget(key), Nil)
+}
+
+/// As cache_forget, but says when the cache doesn't answer.
+pub fn cache_try_forget(key: String) -> Result(Nil, String) {
+  case cache_redis() {
+    Ok(url) -> redis(url, ["DEL", "lyn:" <> key]) |> result.replace(Nil)
+    Error(_) -> Ok(ffi.kv_del(cache_prefix <> key))
+  }
+}
+
+/// Where the values are: "memory" or "redis".
+pub fn cache_store() -> String {
+  case cache_redis() {
+    Ok(_) -> "redis"
+    Error(_) -> "memory"
+  }
+}
+
+pub type CacheEntry {
+  /// `expires_at` in Unix seconds; an error for a value that stays.
+  CacheEntry(key: String, bytes: Int, expires_at: Result(Int, Nil))
+}
+
+@external(erlang, "lyn_service_ffi", "redis_all")
+fn redis_all(
+  url: String,
+  commands: List(List(String)),
+) -> Result(List(List(String)), String)
+
+/// The keys that are cached now, never the values: those may be one visitor's.
+pub fn cache_entries(limit: Int) -> Result(List(CacheEntry), String) {
+  let now = ffi.now_sec()
   case cache_redis() {
     Ok(url) -> {
-      let _ = asked(redis(url, ["DEL", "lyn:" <> key]), [])
-      Nil
+      use keys <- result.try(redis_keys(url, "lyn:*", limit, "0", []))
+      use facts <- result.map(redis_all(
+        url,
+        list.flat_map(keys, fn(k) { [["STRLEN", k], ["TTL", k]] }),
+      ))
+      list.zip(keys, list.sized_chunk(facts, 2))
+      |> list.map(fn(p) {
+        let #(bytes, ttl) = case list.flatten(p.1) {
+          [b, t] -> #(int.parse(b), int.parse(t))
+          _ -> #(Error(Nil), Error(Nil))
+        }
+        CacheEntry(exact.drop_start(p.0, 4), result.unwrap(bytes, 0), case ttl {
+          Ok(t) if t >= 0 -> Ok(now + t)
+          _ -> Error(Nil)
+        })
+      })
     }
-    Error(_) -> ffi.kv_del(cache_prefix <> key)
+    Error(_) ->
+      ffi.kv_keys_prefix(cache_prefix)
+      |> list.sort(string.compare)
+      |> list.filter_map(fn(k) {
+        use v <- result.try(ffi.kv_get(k))
+        let #(val, exp): #(JVal, Int) = ffi.unsafe_coerce(v)
+        case exp > 0 && now >= exp {
+          True -> Error(Nil)
+          False ->
+            Ok(
+              CacheEntry(
+                exact.drop_start(k, exact.length(cache_prefix)),
+                ffi.bin_size(<<json.encode(val):utf8>>),
+                case exp > 0 {
+                  True -> Ok(exp)
+                  False -> Error(Nil)
+                },
+              ),
+            )
+        }
+      })
+      |> list.take(limit)
+      |> Ok
+  }
+}
+
+/// Some keys of Redis, a page of them at a time (0: all).
+fn redis_keys(
+  url: String,
+  pattern: String,
+  limit: Int,
+  cursor: String,
+  found: List(String),
+) -> Result(List(String), String) {
+  use answer <- result.try(
+    redis(url, ["SCAN", cursor, "MATCH", pattern, "COUNT", "500"]),
+  )
+  let #(next, keys) = case answer {
+    [next, ..keys] -> #(next, keys)
+    [] -> #("0", [])
+  }
+  let found = list.unique(list.append(found, keys))
+  case next == "0" || limit > 0 && list.length(found) >= limit {
+    True ->
+      Ok(case limit > 0 {
+        True -> list.take(found, limit)
+        False -> found
+      })
+    False -> redis_keys(url, pattern, limit, next, found)
+  }
+}
+
+/// Takes everything out of the cache.
+pub fn cache_flush() -> Result(Nil, String) {
+  case cache_redis() {
+    Error(_) -> Ok(cache_reset())
+    Ok(url) -> {
+      use values <- result.try(redis_keys(url, "lyn:*", 0, "0", []))
+      use tags <- result.try(redis_keys(url, "lyn-tag:*", 0, "0", []))
+      case list.append(values, tags) {
+        [] -> Ok(Nil)
+        keys -> redis(url, ["DEL", ..keys]) |> result.replace(Nil)
+      }
+    }
   }
 }
 
@@ -699,6 +814,14 @@ pub fn mail_send(
         text,
       )
   }
+  // (Studio shows it; a mail that a test only keeps isn't one)
+  case driver, env.get("SMTP_HOST", ""), sent {
+    Kept, _, _ -> Nil
+    LogFile(_), _, _ -> note_mail(to, subject, body, "log", sent, text)
+    ByEnv, "", Ok(_) -> note_mail(to, subject, body, "memory", sent, text)
+    ByEnv, "", Error(_) -> note_mail(to, subject, body, "none", sent, text)
+    _, _, _ -> note_mail(to, subject, body, "smtp", sent, text)
+  }
   use _ <- result.map(sent)
   let kept = case driver, env.get("SMTP_HOST", "") {
     Kept, _ -> True
@@ -720,6 +843,22 @@ pub fn mail_send(
     }
   }
   text
+}
+
+fn note_mail(
+  to: String,
+  subject: String,
+  body: String,
+  transport: String,
+  sent: Result(Nil, String),
+  message: String,
+) -> Nil {
+  let error = case sent {
+    Ok(_) -> ""
+    Error("") -> "The mail wasn't sent"
+    Error(why) -> why
+  }
+  activity.add_mail(mail_from(), to, subject, body, transport, error, message)
 }
 
 fn by_smtp(s: Smtp, to: String, text: String) -> Result(Nil, String) {
@@ -975,38 +1114,39 @@ const lease_sec = 300
 /// Runs the jobs that wait, at most `max_jobs` (0: all). Returns how many ran.
 pub fn queue_work(queue_name: String, max_jobs: Int) -> Int {
   queue_ensure_tables()
-  do_queue_work(queue_name, max_jobs, 0)
+  do_queue_work(queue_name, max_jobs, 0).0
 }
 
 /// One statement takes the job, so two workers never take the same one. A job whose
 /// worker died is taken again when its lease is over.
-fn claim(queue_name: String, lease: String) -> Result(JVal, Nil) {
+fn claim(queue_name: String, lease: String) -> Result(JVal, String) {
   let now = JInt(ffi.now_sec())
-  case
-    db.query_one(
-      "UPDATE _lyn_jobs SET status = 'running', attempts = attempts + 1, reserved_at = ?, reserved_by = ? WHERE id = (SELECT id FROM _lyn_jobs WHERE queue = ? AND ((status = 'pending' AND available_at <= ?) OR (status = 'running' AND reserved_at < ?)) ORDER BY priority DESC, id ASC LIMIT 1) RETURNING *",
-      [
-        now,
-        JStr(lease),
-        JStr(queue_name),
-        now,
-        JInt(ffi.now_sec() - lease_sec),
-      ],
-    )
-  {
-    Ok(JNull) | Error(_) -> Error(Nil)
-    Ok(job) -> Ok(job)
-  }
+  db.query_one(
+    "UPDATE _lyn_jobs SET status = 'running', attempts = attempts + 1, reserved_at = ?, reserved_by = ? WHERE id = (SELECT id FROM _lyn_jobs WHERE queue = ? AND ((status = 'pending' AND available_at <= ?) OR (status = 'running' AND reserved_at < ?)) ORDER BY priority DESC, id ASC LIMIT 1) RETURNING *",
+    [
+      now,
+      JStr(lease),
+      JStr(queue_name),
+      now,
+      JInt(ffi.now_sec() - lease_sec),
+    ],
+  )
 }
 
-fn do_queue_work(queue_name: String, max_jobs: Int, ran: Int) -> Int {
+/// How many ran, and why the last one couldn't be taken ("" when none waits).
+fn do_queue_work(
+  queue_name: String,
+  max_jobs: Int,
+  ran: Int,
+) -> #(Int, String) {
   let lease = crypto.random_hex(16)
   let job = case max_jobs > 0 && ran >= max_jobs {
-    True -> Error(Nil)
+    True -> Ok(JNull)
     False -> claim(queue_name, lease)
   }
   case job {
-    Error(_) -> ran
+    Error(why) -> #(ran, why)
+    Ok(JNull) -> #(ran, "")
     Ok(job) -> {
       run_job(job, lease)
       do_queue_work(queue_name, max_jobs, ran + 1)
@@ -1047,14 +1187,20 @@ fn run_job(job: JVal, lease: String) -> Nil {
         "running",
         JNull,
       )
-      case ffi.attempt(fn() { run(payload, jid) }) {
+      // (what ends the job's process doesn't end the worker)
+      let ended =
+        alone(fn() {
+          ffi.pdict_put(key, lease)
+          run(payload, jid)
+        })
+      case ended {
         Ok(Ok(res)) -> Ok(res)
         Ok(Error(e)) -> Error(#(e, True))
         Error(crash) -> {
           ffi.write_stderr(
-            "[lyn] Job " <> name <> " stopped: " <> crash <> "\n",
+            "[lyn] Job " <> name <> " stopped: " <> mask.message(crash) <> "\n",
           )
-          Error(#("The job stopped with an error", True))
+          Error(#("The job stopped with an error" <> trace_mark <> crash, True))
         }
       }
     }
@@ -1077,14 +1223,14 @@ fn run_job(job: JVal, lease: String) -> Nil {
           progress(jid, 100, message, "completed", res)
         }
       }
-    Error(#(why, again)) ->
+    Error(#(whole, again)) -> {
       case again && attempts < max_attempts {
         True -> {
           let wait = 5 * int.bitwise_shift_left(1, attempts)
           case
             finish("status = 'pending', available_at = ?, last_error = ?", [
               JInt(ffi.now_sec() + wait),
-              JStr(why),
+              JStr(whole),
             ])
           {
             False -> Nil
@@ -1092,19 +1238,38 @@ fn run_job(job: JVal, lease: String) -> Nil {
               progress(
                 jid,
                 0,
-                "Failed, next try in " <> int.to_string(wait) <> " s: " <> why,
+                job_failed <> ", next try in " <> int.to_string(wait) <> " s",
                 "queued",
                 JNull,
               )
           }
         }
         False ->
-          case finish("status = 'failed', last_error = ?", [JStr(why)]) {
+          case finish("status = 'failed', last_error = ?", [JStr(whole)]) {
             False -> Nil
-            True -> progress(jid, 100, "Failed: " <> why, "failed", JNull)
+            True -> progress(jid, 100, job_failed, "failed", JNull)
           }
       }
+    }
   }
+}
+
+/// What pages read of a job that failed, while developing too: `queue_job_progress` and live
+/// events are for anybody. Why it did is in Studio and in the queue's own table.
+const job_failed = "The job failed"
+
+/// What a job that crashed keeps in `last_error` behind the message: where it was.
+const trace_mark = "\n\nTrace: "
+
+fn split_error(text: String) -> #(String, JVal) {
+  case exact.split_once(text, trace_mark) {
+    Ok(#(message, trace)) -> #(message, JStr(trace))
+    Error(_) -> #(text, JNull)
+  }
+}
+
+fn error_told(job: JVal) -> JVal {
+  told(JStr(split_error(json.get_str(job, "last_error", "")).0))
 }
 
 /// Works until the program is stopped.
@@ -1151,6 +1316,234 @@ pub fn queue_status() -> JVal {
   ])
 }
 
+// --- What Studio shows of the queue ---
+
+fn count(where: String, params: List(JVal)) -> Result(Int, String) {
+  use row <- result.map(db.query_one(
+    "SELECT COUNT(*) AS n FROM _lyn_jobs WHERE " <> where,
+    params,
+  ))
+  json.get_int(row, "n", 0)
+}
+
+const waiting = "status = 'pending'"
+
+/// `{pending, delayed, reserved, failed, queues: {name: jobs}}`: the jobs that wait or
+/// run, and those that failed.
+pub fn queue_stats() -> Result(JVal, String) {
+  queue_ensure_tables()
+  queue_counts()
+}
+
+/// As queue_stats, for a queue whose tables are there: it makes none.
+pub fn queue_counts() -> Result(JVal, String) {
+  let now = JInt(ffi.now_sec())
+  use pending <- result.try(count(waiting <> " AND available_at <= ?", [now]))
+  use delayed <- result.try(count(waiting <> " AND available_at > ?", [now]))
+  use reserved <- result.try(count("status = 'running'", []))
+  use failed <- result.try(count("status = 'failed'", []))
+  use queues <- result.map(
+    db.query(
+      "SELECT queue, COUNT(*) AS n FROM _lyn_jobs WHERE status IN ('pending', 'running') GROUP BY queue ORDER BY queue",
+      [],
+    ),
+  )
+  JObj([
+    #("pending", JInt(pending)),
+    #("delayed", JInt(delayed)),
+    #("reserved", JInt(reserved)),
+    #("failed", JInt(failed)),
+    #(
+      "queues",
+      JObj(
+        list.map(queues, fn(q) {
+          #(json.get_str(q, "queue", ""), json.get(q, "n"))
+        }),
+      ),
+    ),
+  ])
+}
+
+/// The names of the queues that have jobs waiting or running.
+pub fn queue_names() -> Result(List(String), String) {
+  use stats <- result.map(queue_stats())
+  list.map(json.get_pairs(json.get(stats, "queues")), fn(q) { q.0 })
+}
+
+fn told(v: JVal) -> JVal {
+  case v {
+    JStr("") -> JNull
+    v -> v
+  }
+}
+
+fn kept(text: JVal) -> JVal {
+  json.parse(json.as_str(text)) |> result.unwrap(text)
+}
+
+/// The jobs that wait or run, the next one first.
+pub fn queue_jobs(limit: Int) -> Result(List(JVal), String) {
+  use rows <- result.map(
+    db.query(
+      "SELECT * FROM _lyn_jobs WHERE status IN ('pending', 'running') ORDER BY priority DESC, available_at, id LIMIT ?",
+      [JInt(limit)],
+    ),
+  )
+  use job <- list.map(rows)
+  let at = json.get(job, _)
+  JObj([
+    #("id", at("id")),
+    #("queue", at("queue")),
+    #("name", at("name")),
+    #("payload", kept(at("payload"))),
+    #("attempts", at("attempts")),
+    #("maxAttempts", at("max_attempts")),
+    #("priority", at("priority")),
+    #("availableAt", at("available_at")),
+    #("reservedAt", at("reserved_at")),
+    #("reservedBy", told(at("reserved_by"))),
+    #("uniqueKey", told(at("unique_key"))),
+    #("lastError", error_told(job)),
+    #("createdAt", at("created_at")),
+  ])
+}
+
+/// The jobs that failed for good, the last one first.
+pub fn queue_failed_jobs(limit: Int) -> Result(List(JVal), String) {
+  use rows <- result.map(
+    db.query(
+      "SELECT j.*, COALESCE(p.updated_at, j.reserved_at, j.created_at) AS failed_at FROM _lyn_jobs j LEFT JOIN _lyn_job_progress p ON p.job_id = j.id WHERE j.status = 'failed' ORDER BY failed_at DESC, j.id DESC LIMIT ?",
+      [JInt(limit)],
+    ),
+  )
+  use job <- list.map(rows)
+  let at = json.get(job, _)
+  let #(message, trace) = split_error(json.get_str(job, "last_error", ""))
+  JObj([
+    #("id", at("id")),
+    #("queue", at("queue")),
+    #("name", at("name")),
+    #("payload", at("payload")),
+    #("attempts", at("attempts")),
+    // (a job of this port fails with a text)
+    #("exception_class", JStr("Error")),
+    #("error_message", JStr(message)),
+    #("trace", trace),
+    #("failed_at", at("failed_at")),
+  ])
+}
+
+/// The last news from jobs, finished ones too.
+pub fn queue_progress_list(limit: Int) -> Result(List(JVal), String) {
+  use rows <- result.map(
+    db.query(
+      "SELECT p.*, COALESCE(j.queue, '') AS queue, j.last_error AS last_error FROM _lyn_job_progress p LEFT JOIN _lyn_jobs j ON j.id = p.job_id ORDER BY p.updated_at DESC, p.job_id DESC LIMIT ?",
+      [JInt(limit)],
+    ),
+  )
+  use p <- list.map(rows)
+  let at = json.get(p, _)
+  JObj([
+    #("jobId", at("job_id")),
+    #("queue", at("queue")),
+    #("name", at("name")),
+    #("status", at("status")),
+    #("progress", at("progress")),
+    #("message", at("message")),
+    #("result", case at("result") {
+      JStr("") -> JNull
+      text -> kept(text)
+    }),
+    #("error", case at("status") {
+      JStr("failed") -> error_told(p)
+      _ -> JNull
+    }),
+    #("updatedAt", at("updated_at")),
+  ])
+}
+
+const again =
+  "UPDATE _lyn_jobs SET status = 'pending', attempts = 0, available_at = ?, reserved_at = NULL, reserved_by = NULL WHERE status = 'failed'"
+
+/// Lets a failed job run again. False when none with this id has failed: of two calls at
+/// once, one gets it.
+pub fn queue_retry(job_id: Int) -> Result(Bool, String) {
+  use done <- result.map(
+    db.execute(again <> " AND id = ?", [JInt(ffi.now_sec()), JInt(job_id)]),
+  )
+  case done.0 > 0 {
+    True -> {
+      progress(job_id, 0, "Queued again...", "queued", JNull)
+      True
+    }
+    False -> False
+  }
+}
+
+/// Lets all failed jobs run again. Returns how many.
+pub fn queue_retry_all() -> Result(Int, String) {
+  use done <- result.map(db.execute(again, [JInt(ffi.now_sec())]))
+  done.0
+}
+
+/// Takes a failed job away. False when none with this id has failed.
+pub fn queue_forget(job_id: Int) -> Result(Bool, String) {
+  use done <- result.map(
+    db.execute("DELETE FROM _lyn_jobs WHERE status = 'failed' AND id = ?", [
+      JInt(job_id),
+    ]),
+  )
+  case done.0 > 0 {
+    True -> {
+      let _ =
+        db.execute("DELETE FROM _lyn_job_progress WHERE job_id = ?", [
+          JInt(job_id),
+        ])
+      True
+    }
+    False -> False
+  }
+}
+
+/// Takes all failed jobs away. Returns how many.
+pub fn queue_forget_all() -> Result(Int, String) {
+  use done <- result.map(
+    db.execute("DELETE FROM _lyn_jobs WHERE status = 'failed'", []),
+  )
+  let _ =
+    db.execute(
+      "DELETE FROM _lyn_job_progress WHERE status = 'failed' AND job_id NOT IN (SELECT id FROM _lyn_jobs)",
+      [],
+    )
+  done.0
+}
+
+/// Runs waiting jobs of these queues, at most `max_jobs` in all. Returns how many ran.
+pub fn queue_work_some(queues: List(String), max_jobs: Int) -> Int {
+  use ran, queue <- list.fold(queues, 0)
+  case ran < max_jobs {
+    True -> ran + queue_work(queue, max_jobs - ran)
+    False -> ran
+  }
+}
+
+/// As queue_work_some, but says when the database doesn't answer.
+pub fn queue_try_work(
+  queues: List(String),
+  max_jobs: Int,
+) -> Result(Int, String) {
+  queue_ensure_tables()
+  use ran, queue <- list.try_fold(queues, 0)
+  case ran < max_jobs {
+    False -> Ok(ran)
+    True ->
+      case do_queue_work(queue, max_jobs - ran, 0) {
+        #(n, "") -> Ok(ran + n)
+        #(_, why) -> Error(why)
+      }
+  }
+}
+
 // ============================================================================
 // 5. Scheduler
 // ============================================================================
@@ -1166,21 +1559,26 @@ pub type CronTask {
 
 const sched_key = "schedule:tasks"
 
+/// The minute of a task's last run, in an app without a database
+const sched_ran_prefix = "schedule:ran:"
+
 pub fn schedule_reset() -> Nil {
   ffi.kv_put(sched_key, [])
+  ffi.kv_clear_prefix(sched_ran_prefix)
 }
 
 /// Registers a task for a cron time: "0 7 * * mon-fri", "*/15 * * * *", "@daily".
-/// The clock is the server's own. A time that can't be read stops the program here.
+/// The clock is the server's own. A task whose time can't be read is in the list, with
+/// what is wrong with it, and never runs at a time; the app and the other tasks do.
 pub fn schedule_call(
   name: String,
   expression: String,
   description: String,
   run: fn() -> Nil,
 ) -> Nil {
-  case cron_fields(expression) {
-    Ok(_) -> Nil
-    Error(e) -> panic as { "Scheduled task " <> name <> ": " <> e }
+  case cron_problem(expression) {
+    "" -> Nil
+    e -> env.notice("[lyn] Scheduled task " <> name <> ": " <> e)
   }
   let filtered = list.filter(schedule_list(), fn(t) { t.name != name })
   ffi.kv_put(
@@ -1210,60 +1608,137 @@ pub fn schedule_list_jval() -> JVal {
 
 /// Runs every task now, whatever its time. Returns how many.
 pub fn schedule_run_all() -> Int {
-  let tasks = schedule_list()
-  list.each(tasks, run_task)
-  list.length(tasks)
+  list.length(schedule_runs_all())
 }
 
-fn run_task(t: CronTask) -> Nil {
-  case ffi.attempt(t.run) {
-    Ok(_) -> Nil
-    Error(e) ->
-      ffi.write_stderr(
-        "[lyn] Scheduled task " <> t.name <> " stopped: " <> e <> "\n",
-      )
+/// As schedule_run_all, with how each one ended.
+pub fn schedule_runs_all() -> List(#(String, ScheduleRun)) {
+  use t <- list.map(schedule_list())
+  #(t.name, run_task(t))
+}
+
+/// How a run of a task ended. `error` is empty when it ran to its end; `duration_ms` is
+/// None when it never began.
+pub type ScheduleRun {
+  ScheduleRun(ran: Bool, duration_ms: Option(Float), error: String)
+}
+
+/// Runs one task now, whatever its time. An error: there is none of this name.
+pub fn schedule_run_one(name: String) -> Result(ScheduleRun, Nil) {
+  use task <- result.map(list.find(schedule_list(), fn(t) { t.name == name }))
+  run_task(task)
+}
+
+/// Each task runs in a process of its own: one that ends its process, or leaves a
+/// transaction open, takes nothing along.
+@external(erlang, "lyn_beam_ffi", "alone")
+fn alone(body: fn() -> a) -> Result(a, String)
+
+fn run_task(t: CronTask) -> ScheduleRun {
+  let note = activity.run_started(t.name)
+  let started = ffi.now_us()
+  let outcome = alone(t.run)
+  let ms = Some(int.to_float({ ffi.now_us() - started } / 10) /. 100.0)
+  let run = case outcome {
+    Ok(_) -> ScheduleRun(True, ms, "")
+    Error(why) -> ScheduleRun(False, ms, or_failed(mask.message(why)))
+  }
+  ended(t, note, run)
+}
+
+fn or_failed(why: String) -> String {
+  case why {
+    "" -> "The task failed"
+    _ -> why
   }
 }
 
-@external(erlang, "lyn_service_ffi", "local_time")
-fn local_time() -> #(Int, Int, Int, Int, Int, Int)
+/// A task that couldn't begin has failed, and the others of its minute still run.
+fn not_run(t: CronTask, why: String) -> ScheduleRun {
+  let note = activity.run_started(t.name)
+  ended(t, note, ScheduleRun(False, None, or_failed(mask.message(why))))
+}
+
+fn ended(t: CronTask, note: Dynamic, run: ScheduleRun) -> ScheduleRun {
+  case run.ran {
+    True -> Nil
+    False ->
+      ffi.write_stderr(
+        "[lyn] Scheduled task " <> t.name <> " failed: " <> run.error <> "\n",
+      )
+  }
+  let names = list.map(schedule_list(), fn(t) { t.name })
+  activity.run_ended(note, run.ran, run.duration_ms, run.error, names)
+  run
+}
 
 /// Runs the tasks whose time is this minute, each once, however many servers ask.
 /// Call it every minute (`lyngl schedule:run` from cron, or `lyngl schedule:work`).
+/// Returns the names of those that ran, also when one stopped with an error.
 pub fn schedule_run_due() -> List(String) {
-  let #(y, mo, d, h, mi, dow) = local_time()
-  let minute = string.join(list.map([y, mo, d, h, mi], int.to_string), "-")
-  schedule_list()
-  |> list.filter(fn(t) { cron_matches(t.expression, mi, h, d, mo, dow) })
-  |> list.filter(fn(t) { first_to_run(t.name, minute) })
-  |> list.map(fn(t) {
-    run_task(t)
-    t.name
-  })
+  use #(name, run) <- list.filter_map(schedule_runs_due())
+  case run.duration_ms {
+    // (it never began)
+    None -> Error(Nil)
+    Some(_) -> Ok(name)
+  }
+}
+
+/// As schedule_run_due, with how each one ended; also those that couldn't begin.
+pub fn schedule_runs_due() -> List(#(String, ScheduleRun)) {
+  let now = ffi.now_sec()
+  // (the minute itself, not what the clock shows: that comes twice when it is set back)
+  let minute = int.to_string(now / 60)
+  use t <- list.filter_map(schedule_list())
+  let problem = cron_problem(t.expression)
+  use <- bool.guard(problem == "" && !cron_due(t.expression, now), Error(Nil))
+  case first_to_run(t.name, minute) {
+    Ok(False) -> Error(Nil)
+    Ok(True) if problem == "" -> Ok(#(t.name, run_task(t)))
+    Ok(True) -> Ok(#(t.name, not_run(t, problem)))
+    Error(why) ->
+      Ok(#(
+        t.name,
+        not_run(t, "It can't be told whether another server runs it: " <> why),
+      ))
+  }
 }
 
 @external(erlang, "lyn_service_ffi", "kv_add")
 fn kv_add(key: String, val: a) -> Bool
 
-fn first_to_run(name: String, minute: String) -> Bool {
+fn first_to_run(name: String, minute: String) -> Result(Bool, String) {
   case db.is_connected() {
-    False -> kv_add("schedule:ran:" <> name <> ":" <> minute, True)
+    False -> {
+      // (one key for a task: they would pile up)
+      use <- in_turn("schedule")
+      let key = sched_ran_prefix <> name
+      let last: String = case ffi.kv_get(key) {
+        Ok(v) -> ffi.unsafe_coerce(v)
+        Error(_) -> ""
+      }
+      ffi.kv_put(key, minute)
+      Ok(last != minute)
+    }
     True -> {
-      let _ =
+      use _ <- result.try(
         db.execute(
           "CREATE TABLE IF NOT EXISTS _lyn_schedule_runs (name TEXT NOT NULL, minute TEXT NOT NULL, ran_at INTEGER NOT NULL, PRIMARY KEY (name, minute))",
           [],
-        )
-      let _ =
+        ),
+      )
+      use _ <- result.try(
         db.execute("DELETE FROM _lyn_schedule_runs WHERE ran_at < ?", [
           JInt(ffi.now_sec() - 86_400),
-        ])
-      changed(
+        ]),
+      )
+      use done <- result.map(
         db.execute(
           "INSERT OR IGNORE INTO _lyn_schedule_runs (name, minute, ran_at) VALUES (?, ?, ?)",
           [JStr(name), JStr(minute), JInt(ffi.now_sec())],
         ),
       )
+      done.0 > 0
     }
   }
 }
@@ -1281,6 +1756,14 @@ const months = [
 ]
 
 const weekdays = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"]
+
+/// What is wrong with a cron time, or "".
+pub fn cron_problem(expression: String) -> String {
+  case cron_fields(expression) {
+    Ok(_) -> ""
+    Error(why) -> why
+  }
+}
 
 /// The values each field stands for: minutes, hours, days, months, weekdays (0 = Sunday).
 fn cron_fields(expression: String) -> Result(List(#(Bool, List(Int))), String) {
@@ -1381,13 +1864,21 @@ pub fn cron_matches(
   weekday: Int,
 ) -> Bool {
   case cron_fields(expression) {
-    Ok([#(_, mi), #(_, h), #(any_day, d), #(_, mo), #(any_dow, dow)]) -> {
+    Ok(fields) ->
+      on_this_day(fields, day, month, weekday)
+      && list.contains(field_values(fields, 0), minute)
+      && list.contains(field_values(fields, 1), hour)
+    Error(_) -> False
+  }
+}
+
+fn on_this_day(fields: Fields, day: Int, month: Int, weekday: Int) -> Bool {
+  case fields {
+    [_, _, #(any_day, d), #(_, mo), #(any_dow, dow)] -> {
       let on_day = list.contains(d, day)
       let on_dow =
         list.contains(dow, weekday) || { weekday == 0 && list.contains(dow, 7) }
-      list.contains(mi, minute)
-      && list.contains(h, hour)
-      && list.contains(mo, month)
+      list.contains(mo, month)
       && case any_day || any_dow {
         True -> on_day && on_dow
         False -> on_day || on_dow
@@ -1395,6 +1886,144 @@ pub fn cron_matches(
     }
     _ -> False
   }
+}
+
+fn field_values(fields: Fields, at: Int) -> List(Int) {
+  list.drop(fields, at)
+  |> list.first
+  |> result.map(fn(f) { f.1 })
+  |> result.unwrap([])
+}
+
+/// How far the server's clock is ahead of UTC at a moment (Unix seconds), in seconds.
+@external(erlang, "lyn_service_ffi", "clock_offset")
+fn clock_offset(unix: Int) -> Int
+
+/// Year, month, day, hour, minute and weekday (0 = Sunday) of a moment in UTC.
+@external(erlang, "lyn_service_ffi", "utc_at")
+fn utc_at(unix: Int) -> #(Int, Int, Int, Int, Int, Int)
+
+type Fields =
+  List(#(Bool, List(Int)))
+
+/// Whether a cron time is the minute of this moment (Unix seconds) by the server's clock.
+///
+/// When the clocks change, as cron does it: a time that has both its minute and its hour
+/// (`30 2 * * *`) runs once when an hour comes twice, and in the first minute afterwards
+/// when its own was left out. One with a `*` there (`*/5 * * * *`, `@hourly`) follows the
+/// real time.
+pub fn cron_due(expression: String, at: Int) -> Bool {
+  cron_due_at(expression, at, clock_offset)
+}
+
+/// The next minute after `after` (Unix seconds) that a cron time stands for: the first one
+/// that `cron_due` finds. An error when there is none within four years, or the time can't
+/// be read.
+pub fn cron_next(expression: String, after: Int) -> Result(Int, Nil) {
+  cron_next_at(expression, after, clock_offset)
+}
+
+/// As cron_due, by the clock that `offset` gives.
+@internal
+pub fn cron_due_at(
+  expression: String,
+  at: Int,
+  offset: fn(Int) -> Int,
+) -> Bool {
+  case cron_fields(expression) {
+    Ok(fields) -> is_due(fields, at, offset)
+    Error(_) -> False
+  }
+}
+
+/// As cron_next, by the clock that `offset` gives.
+@internal
+pub fn cron_next_at(
+  expression: String,
+  after: Int,
+  offset: fn(Int) -> Int,
+) -> Result(Int, Nil) {
+  use fields <- result.try(cron_fields(expression) |> result.replace_error(Nil))
+  let first = after - after % 60 + 60
+  next_due(fields, first, first + 1461 * 86_400, offset)
+}
+
+fn is_due(fields: Fields, at: Int, offset: fn(Int) -> Int) -> Bool {
+  // (neither the minute nor the hour starts with `*`)
+  let fixed = !list.any(list.take(fields, 2), fn(f) { f.0 })
+  let now = shows(fields, at + offset(at))
+  use <- bool.guard(!fixed, now)
+  case last_change(at, offset), now {
+    Error(_), _ -> now
+    // the second time the clock shows this minute
+    Ok(#(from, by)), True if by < 0 -> at >= from - by
+    Ok(_), True -> True
+    // the first minute after some were left out: was its own among them?
+    Ok(#(from, by)), False if by > 0 && at < from + 60 -> {
+      let left_out = from + offset(from) - by
+      int.range(0, by / 60, [], list.prepend)
+      |> list.any(fn(n) { shows(fields, left_out + n * 60) })
+    }
+    Ok(_), False -> False
+  }
+}
+
+/// Whether these fields are a minute of the clock (its time as if it were UTC).
+fn shows(fields: Fields, clock: Int) -> Bool {
+  let #(_, mo, d, h, mi, dow) = utc_at(clock)
+  on_this_day(fields, d, mo, dow)
+  && list.contains(field_values(fields, 0), mi)
+  && list.contains(field_values(fields, 1), h)
+}
+
+/// The change of the clock in the three hours before a moment: when it was, and by how
+/// many seconds it went forward (less than 0: back).
+fn last_change(at: Int, offset: fn(Int) -> Int) -> Result(#(Int, Int), Nil) {
+  let before = offset(at - 10_800)
+  let after = offset(at)
+  case before == after {
+    True -> Error(Nil)
+    False -> Ok(#(change_between(at - 10_800, at, offset), after - before))
+  }
+}
+
+/// The first second with the new offset: `old` has the old one, `new` the new one.
+fn change_between(old: Int, new: Int, offset: fn(Int) -> Int) -> Int {
+  use <- bool.guard(new - old <= 1, new)
+  let middle = { old + new } / 2
+  case offset(middle) == offset(old) {
+    True -> change_between(middle, new, offset)
+    False -> change_between(old, middle, offset)
+  }
+}
+
+/// Counts moments, not what the clock shows: it may show an hour twice, or leave one out.
+fn next_due(
+  fields: Fields,
+  at: Int,
+  end: Int,
+  offset: fn(Int) -> Int,
+) -> Result(Int, Nil) {
+  use <- bool.guard(at > end, Error(Nil))
+  use <- bool.guard(is_due(fields, at, offset), Ok(at))
+  let #(_, mo, d, h, mi, dow) = utc_at(at + offset(at))
+  // To the next day, hour or minute
+  let minutes = case
+    on_this_day(fields, d, mo, dow),
+    list.contains(field_values(fields, 1), h)
+  {
+    False, _ -> 1440 - 60 * h - mi
+    _, False -> 60 - mi
+    _, _ -> 1
+  }
+  let next = at + 60 * minutes
+  // but not past a change of the clock, where the next of them is another
+  let next = case offset(next) == offset(at) {
+    True -> next
+    False -> change_between(at, next, offset)
+  }
+  // (a change is at a whole minute; if one isn't, the minute after it)
+  next_due(fields, { next + 59 } / 60 * 60, end, offset)
 }
 
 // ============================================================================
@@ -1414,25 +2043,33 @@ const live_mem_key = "live:mem_events"
 
 const live_seq_key = "live:mem_seq"
 
+/// Events in memory up to this number are gone: they were an earlier program's, or are
+/// too many ago.
+const live_gone_key = "live:mem_gone"
+
 pub fn live_reset() -> Nil {
   ffi.kv_put(live_guards_key, [])
   ffi.kv_put(live_mem_key, [])
-  ffi.kv_put(live_seq_key, 0)
+  ffi.kv_del(live_seq_key)
+  ffi.kv_del(live_gone_key)
 }
 
 pub fn live_channel(
   pattern: String,
   guard: fn(JVal, List(#(String, String))) -> Bool,
 ) -> Nil {
-  let cur: List(LiveChannelGuard) = case ffi.kv_get(live_guards_key) {
-    Ok(v) -> ffi.unsafe_coerce(v)
-    Error(_) -> []
-  }
-  let filtered = list.filter(cur, fn(g) { g.pattern != pattern })
+  let filtered = list.filter(live_guards(), fn(g) { g.pattern != pattern })
   ffi.kv_put(
     live_guards_key,
     list.append(filtered, [LiveChannelGuard(pattern, guard)]),
   )
+}
+
+fn live_guards() -> List(LiveChannelGuard) {
+  case ffi.kv_get(live_guards_key) {
+    Ok(v) -> ffi.unsafe_coerce(v)
+    Error(_) -> []
+  }
 }
 
 fn match_channel_pattern(
@@ -1460,7 +2097,7 @@ fn match_ch_segs(
   case ps, cs {
     [], [] -> Ok(list.reverse(acc))
     [p, ..pt], [c, ..ct] ->
-      case string.starts_with(p, "{") && string.ends_with(p, "}") {
+      case is_param(p) {
         True -> {
           let name = exact.slice(p, 1, exact.length(p) - 2)
           match_ch_segs(pt, ct, [#(name, c), ..acc])
@@ -1477,11 +2114,7 @@ fn match_ch_segs(
 
 /// H-19: Deny-by-default channel authorization.
 pub fn live_can_subscribe(channel: String, u: JVal) -> Bool {
-  let guards: List(LiveChannelGuard) = case ffi.kv_get(live_guards_key) {
-    Ok(v) -> ffi.unsafe_coerce(v)
-    Error(_) -> []
-  }
-  list.any(guards, fn(g) {
+  list.any(live_guards(), fn(g) {
     case match_channel_pattern(g.pattern, channel) {
       // a guard that stops with an error opens nothing
       Ok(params) ->
@@ -1505,21 +2138,67 @@ fn live_ensure_table() -> Nil {
   }
 }
 
+/// The number of the newest event. Numbers never start over while pages are open, not in
+/// a new process or with a new database either: a page ignores those it is past. So each
+/// is at least the clock's milliseconds.
 pub fn live_current_cursor() -> Int {
   case db.is_connected() {
-    True -> {
-      live_ensure_table()
+    // (0 when there is no table yet: looking makes none)
+    True ->
       db.scalar_int("SELECT COALESCE(MAX(id), 0) FROM _lyn_live_events", [], 0)
-    }
     False ->
       case ffi.kv_get(live_seq_key) {
         Ok(v) -> ffi.unsafe_coerce(v)
-        Error(_) -> 0
+        Error(_) -> in_turn("live", live_first_number)
       }
   }
 }
 
+/// (Inside `in_turn("live")`.)
+fn live_first_number() -> Int {
+  case ffi.kv_get(live_seq_key) {
+    Ok(v) -> ffi.unsafe_coerce(v)
+    Error(_) -> {
+      let now = ffi.now_ms()
+      ffi.kv_put(live_gone_key, now)
+      ffi.kv_put(live_seq_key, now)
+      now
+    }
+  }
+}
+
+/// How far a page with live values is: the newest event when the request began to work
+/// them out. A change that comes while a value is being read is news to the page then.
+/// Asked once for a request, by its first component that shows a live value.
+pub fn live_page_cursor() -> Int {
+  case ffi.pdict_get(live_page_key) {
+    Ok(v) -> ffi.unsafe_coerce(v)
+    Error(_) -> {
+      let cursor = live_current_cursor()
+      ffi.pdict_put(live_page_key, cursor)
+      cursor
+    }
+  }
+}
+
+pub fn live_new_page() -> Nil {
+  ffi.pdict_del(live_page_key)
+}
+
+const live_page_key = "live:page_cursor"
+
+/// Tells those who listen on a channel. Returns the event's number, 0 when it couldn't be
+/// kept: `live_try_publish` says why.
 pub fn live_publish(channel: String, event: String, payload: JVal) -> Int {
+  live_try_publish(channel, event, payload) |> result.unwrap(0)
+}
+
+/// As live_publish, with the database's error.
+pub fn live_try_publish(
+  channel: String,
+  event: String,
+  payload: JVal,
+) -> Result(Int, String) {
   let raw_p = case payload {
     JNull -> ""
     v -> json.encode(v)
@@ -1527,29 +2206,28 @@ pub fn live_publish(channel: String, event: String, payload: JVal) -> Int {
   case db.is_connected() {
     True -> {
       live_ensure_table()
-      case
+      use id <- result.map(
         db.insert_get_id(
-          "INSERT INTO _lyn_live_events (channel, event, payload, created_at) VALUES (?, ?, ?, ?)",
-          [JStr(channel), JStr(event), JStr(raw_p), JInt(ffi.now_sec())],
-        )
-      {
-        Ok(id) -> {
-          let _ = case id % 200 {
-            0 -> live_prune(86_400)
-            _ -> 0
-          }
-          id
-        }
-        Error(_) -> 0
+          "INSERT INTO _lyn_live_events (id, channel, event, payload, created_at) VALUES (MAX(?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM sqlite_sequence WHERE name = '_lyn_live_events')), ?, ?, ?, ?)",
+          [
+            JInt(ffi.now_ms()),
+            JStr(channel),
+            JStr(event),
+            JStr(raw_p),
+            JInt(ffi.now_sec()),
+          ],
+        ),
+      )
+      let _ = case id % 200 {
+        0 -> live_prune(86_400)
+        _ -> 0
       }
+      id
     }
     False -> {
-      let seq: Int = case ffi.kv_get(live_seq_key) {
-        Ok(v) -> ffi.unsafe_coerce(v)
-        Error(_) -> 0
-      }
-      let next = seq + 1
-      ffi.kv_put(live_seq_key, next)
+      // (one at a time: of two events at once, one would be lost)
+      use <- in_turn("live")
+      let next = int.max(live_first_number() + 1, ffi.now_ms())
       let ev =
         JObj([
           #("id", JInt(next)),
@@ -1557,23 +2235,158 @@ pub fn live_publish(channel: String, event: String, payload: JVal) -> Int {
           #("event", JStr(event)),
           #("payload", payload),
         ])
-      let cur: List(JVal) = case ffi.kv_get(live_mem_key) {
-        Ok(v) -> ffi.unsafe_coerce(v)
-        Error(_) -> []
-      }
       // the last ones are enough for those who listen
-      let all = list.append(cur, [ev])
-      ffi.kv_put(live_mem_key, list.drop(all, list.length(all) - 1000))
-      next
+      let #(kept, dropped) =
+        list.split([#(ev, ffi.now_sec()), ..live_kept()], 1000)
+      case dropped {
+        [last, ..] -> ffi.kv_put(live_gone_key, json.get_int(last.0, "id", 0))
+        [] -> Nil
+      }
+      ffi.kv_put(live_mem_key, kept)
+      ffi.kv_put(live_seq_key, next)
+      Ok(next)
     }
   }
+}
+
+@external(erlang, "lyn_beam_ffi", "locked")
+fn in_turn(name: String, body: fn() -> a) -> a
+
+/// The events in memory and when they came, newest first.
+fn live_kept() -> List(#(JVal, Int)) {
+  case ffi.kv_get(live_mem_key) {
+    Ok(v) -> ffi.unsafe_coerce(v)
+    Error(_) -> []
+  }
+}
+
+// --- What Studio shows of the live channels ---
+
+pub type LiveEvent {
+  /// `payload` is its JSON as text.
+  LiveEvent(
+    id: Int,
+    channel: String,
+    event: String,
+    payload: String,
+    created_at: Int,
+  )
+}
+
+/// "database" when the app has one, which all its servers share; else "memory".
+pub fn live_transport() -> String {
+  case db.is_connected() {
+    True -> "database"
+    False -> "memory"
+  }
+}
+
+/// The names and patterns that the app opened, in its order.
+pub fn live_patterns() -> List(String) {
+  list.map(live_guards(), fn(g) { g.pattern })
+}
+
+/// Whether a name stands for many channels: `orders:{id}`.
+pub fn live_is_pattern(name: String) -> Bool {
+  exact.split(name, ":") |> list.any(is_param)
+}
+
+fn is_param(part: String) -> Bool {
+  string.starts_with(part, "{") && string.ends_with(part, "}")
+}
+
+/// Whether the app opened this channel to anybody.
+pub fn live_is_registered(channel: String) -> Bool {
+  list.any(live_patterns(), fn(p) {
+    result.is_ok(match_channel_pattern(p, channel))
+  })
+}
+
+/// The newest events, the last one first. Reading makes no table. Of a payload that is
+/// kept in the database only the first 8,193 characters are read.
+pub fn live_events(limit: Int) -> Result(List(LiveEvent), String) {
+  case db.is_connected() {
+    False ->
+      list.take(live_kept(), limit)
+      |> list.map(fn(e) {
+        let at = json.get(e.0, _)
+        LiveEvent(
+          json.get_int(e.0, "id", 0),
+          json.as_str(at("channel")),
+          json.as_str(at("event")),
+          json.encode(at("payload")),
+          e.1,
+        )
+      })
+      |> Ok
+    True -> {
+      use there <- result.try(live_table_is_there())
+      case there {
+        False -> Ok([])
+        True -> {
+          use rows <- result.map(
+            db.query(
+              "SELECT id, channel, event, substr(payload, 1, 8193) AS payload, created_at FROM _lyn_live_events ORDER BY id DESC LIMIT ?",
+              [JInt(limit)],
+            ),
+          )
+          use r <- list.map(rows)
+          LiveEvent(
+            json.get_int(r, "id", 0),
+            json.get_str(r, "channel", ""),
+            json.get_str(r, "event", ""),
+            case json.get_str(r, "payload", "") {
+              "" -> "null"
+              text -> text
+            },
+            json.get_int(r, "created_at", 0),
+          )
+        }
+      }
+    }
+  }
+}
+
+/// The channels of the newest `scanned` events, the one with the last event first.
+pub fn live_seen_channels(scanned: Int) -> Result(List(String), String) {
+  case db.is_connected() {
+    False ->
+      list.take(live_kept(), scanned)
+      |> list.map(fn(e) { json.get_str(e.0, "channel", "") })
+      |> list.unique
+      |> Ok
+    True -> {
+      use there <- result.try(live_table_is_there())
+      case there {
+        False -> Ok([])
+        True -> {
+          use rows <- result.map(
+            db.query(
+              "SELECT channel, MAX(id) AS last FROM (SELECT id, channel FROM _lyn_live_events ORDER BY id DESC LIMIT ?) GROUP BY channel ORDER BY last DESC",
+              [JInt(scanned)],
+            ),
+          )
+          list.map(rows, json.get_str(_, "channel", ""))
+        }
+      }
+    }
+  }
+}
+
+fn live_table_is_there() -> Result(Bool, String) {
+  use row <- result.map(
+    db.query_one(
+      "SELECT 1 AS there FROM sqlite_master WHERE type = 'table' AND name = '_lyn_live_events'",
+      [],
+    ),
+  )
+  row != JNull
 }
 
 pub fn live_prune(max_age_sec: Int) -> Int {
   case db.is_connected() {
     False -> 0
     True -> {
-      live_ensure_table()
       let cutoff = ffi.now_sec() - max_age_sec
       case
         db.execute("DELETE FROM _lyn_live_events WHERE created_at < ?", [
@@ -1617,13 +2430,16 @@ pub fn live_handle(req: Request) -> Response {
                 403,
               )
             Error(_) -> {
-              let since = case int.parse(http.query_param(req, "since", "0")) {
-                Ok(n) -> n
-                Error(_) -> 0
-              }
+              let number = fn(text) { result.unwrap(int.parse(text), 0) }
+              // (an EventSource asks with the same address again, and says in the header
+              // which event it had last)
+              let since =
+                int.max(
+                  number(http.query_param(req, "since", "0")),
+                  number(http.header(req, "last-event-id", "0")),
+                )
               let #(cursor, events) = case db.is_connected() {
                 True -> {
-                  live_ensure_table()
                   let newest = live_current_cursor()
                   let phs = string.join(list.map(channels, fn(_) { "?" }), ",")
                   let params = [
@@ -1631,21 +2447,20 @@ pub fn live_handle(req: Request) -> Response {
                     JInt(newest),
                     ..list.map(channels, fn(c) { JStr(c) })
                   ]
-                  let rows = case
+                  let read =
                     db.query(
                       "SELECT * FROM _lyn_live_events WHERE id > ? AND id <= ? AND channel IN ("
                         <> phs
                         <> ") ORDER BY id ASC LIMIT 100",
                       params,
                     )
-                  {
-                    Ok(rs) -> rs
-                    Error(_) -> []
-                  }
-                  // when there are more than 100, the next request goes on from here
-                  let cur = case list.length(rows), list.last(rows) {
-                    100, Ok(r) -> json.get_int(r, "id", newest)
-                    _, _ -> newest
+                  let rows = result.unwrap(read, [])
+                  let cur = case read, list.length(rows), list.last(rows) {
+                    // what couldn't be read is still to come
+                    Error(_), _, _ -> since
+                    // when there are more than 100, the next request goes on from here
+                    _, 100, Ok(r) -> json.get_int(r, "id", newest)
+                    _, _, _ -> newest
                   }
                   let evs =
                     list.map(rows, fn(r) {
@@ -1669,16 +2484,34 @@ pub fn live_handle(req: Request) -> Response {
                 }
                 False -> {
                   let cur = live_current_cursor()
-                  let all: List(JVal) = case ffi.kv_get(live_mem_key) {
-                    Ok(v) -> ffi.unsafe_coerce(v)
-                    Error(_) -> []
-                  }
                   let evs =
-                    list.filter(all, fn(e) {
+                    live_kept()
+                    |> list.map(fn(e) { e.0 })
+                    |> list.take_while(fn(e) {
                       json.get_int(e, "id", 0) > since
-                      && list.contains(channels, json.get_str(e, "channel", ""))
                     })
-                  #(cur, evs)
+                    |> list.filter(fn(e) {
+                      list.contains(channels, json.get_str(e, "channel", ""))
+                    })
+                    |> list.reverse
+                  let gone: Int = case ffi.kv_get(live_gone_key) {
+                    Ok(v) -> ffi.unsafe_coerce(v)
+                    Error(_) -> 0
+                  }
+                  // a page from before a restart may have missed any change
+                  let missed = case since > 0 && since < gone {
+                    False -> []
+                    True ->
+                      list.map(channels, fn(c) {
+                        JObj([
+                          #("id", JInt(gone)),
+                          #("channel", JStr(c)),
+                          #("event", JStr("update")),
+                          #("payload", JNull),
+                        ])
+                      })
+                  }
+                  #(cur, list.append(missed, evs))
                 }
               }
               let accept = string.lowercase(http.header(req, "accept", ""))
@@ -1841,6 +2674,15 @@ pub fn mesh_sign_request(
   }
 }
 
+/// How calls between services are signed here: "ed25519" or "hmac". An error without a key.
+pub fn mesh_signs() -> Result(String, Nil) {
+  case ffi.kv_get(mesh_ed_priv_key), ffi.kv_get(mesh_hmac_key) {
+    Ok(_), _ -> Ok("ed25519")
+    _, Ok(_) -> Ok("hmac")
+    _, _ -> Error(Nil)
+  }
+}
+
 /// True once for each nonce. Those older than the time window are forgotten.
 fn new_nonce(svc: String, nonce: String) -> Bool {
   let now = ffi.now_sec()
@@ -1939,36 +2781,10 @@ pub fn mesh_verify_request(
 }
 
 // ============================================================================
-// 8. UI Kit Generators & LSP 3.17 Protocol Handler
+// 8. LSP 3.17 Protocol Handler
 // ============================================================================
 
-pub const version = "0.3.4"
-
-/// Components to copy into a project with `lyngl ui:add`: #(name, what it is, group).
-pub fn uikit_list() -> List(#(String, String, String)) {
-  [
-    #("Badge", "A small label in one of four tones", "Display"),
-    #("Card", "A box with a title", "Layout"),
-    #("DataTable", "Rows that can be searched and sorted", "Data"),
-    #("Modal", "A dialog over the page", "Overlay"),
-    #("Progress", "A bar for a job or an upload", "Display"),
-    #("Toast", "A note that any component can show", "Feedback"),
-  ]
-}
-
-pub fn uikit_source(name: String) -> Result(String, Nil) {
-  let slug = string.lowercase(name)
-  case list.any(uikit_list(), fn(c) { string.lowercase(c.0) == slug }) {
-    False -> Error(Nil)
-    True ->
-      ffi.read_file_utf8(ffi.priv_dir() <> "/kit/" <> slug <> ".lyngl")
-      |> result.replace_error(Nil)
-  }
-}
-
-pub fn uikit_css() -> Result(String, String) {
-  ffi.read_file_utf8(ffi.priv_dir() <> "/kit/ui.css")
-}
+pub const version = "0.4.0"
 
 /// The message that publishes the problems of the file at `uri` with the text `text`
 /// (no problems: none, which clears those shown before).

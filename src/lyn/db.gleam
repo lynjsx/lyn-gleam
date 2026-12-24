@@ -1,6 +1,7 @@
 //// SQLite3 WAL Driver, Parameterized QueryBuilder (H-21 identifier allowlist),
 //// Transactions (rollback + after_commit), Migrations & ActiveRecord ORM ($fillable H-22).
 
+import gleam/bool
 import gleam/int
 import gleam/list
 import gleam/result
@@ -9,8 +10,15 @@ import lyn/exact
 import lyn/ffi
 import lyn/json.{type JVal, JInt, JNull, JObj, JStr}
 
+/// One statement that a request ran. `rows`: how many it read, or changed.
 pub type QueryLog {
-  QueryLog(sql: String, duration_ms: Int)
+  QueryLog(
+    sql: String,
+    bindings: List(JVal),
+    duration_ms: Float,
+    rows: Int,
+    time: Int,
+  )
 }
 
 pub type ModelSpec {
@@ -20,6 +28,8 @@ pub type ModelSpec {
 const tx_depth_key = "db_tx_depth"
 
 const tx_after_key = "db_tx_after"
+
+const default_key = "db:default"
 
 const qlog_key = "db_query_log"
 
@@ -31,6 +41,17 @@ fn sqlite_open(path: String) -> Result(Nil, String)
 @external(erlang, "lyn_sqlite_ffi", "close")
 fn sqlite_close() -> Nil
 
+/// Opens it unless another request did so in this moment.
+@external(erlang, "lyn_sqlite_ffi", "open_once")
+fn sqlite_open_once(path: String) -> Result(Nil, String)
+
+@external(erlang, "lyn_sqlite_ffi", "read")
+fn sqlite_read(
+  sql: String,
+  keep: Int,
+  timeout_ms: Int,
+) -> Result(#(List(JVal), Int, Int), String)
+
 @external(erlang, "lyn_sqlite_ffi", "is_open")
 fn sqlite_is_open() -> Bool
 
@@ -39,6 +60,9 @@ fn sqlite_run(
   sql: String,
   params: List(JVal),
 ) -> Result(#(List(JVal), Int, Int), String)
+
+@external(erlang, "lyn_sqlite_ffi", "typed")
+fn sqlite_typed(sql: String) -> Result(#(Int, Bool), String)
 
 /// Runs a text of several statements, without parameters: for migrations.
 @external(erlang, "lyn_sqlite_ffi", "script")
@@ -55,19 +79,141 @@ fn sqlite_pin() -> Result(Nil, String)
 fn sqlite_unpin() -> Nil
 
 pub fn connect(dsn: String) -> Result(Nil, String) {
-  let path = case string.starts_with(dsn, "sqlite:") {
-    True -> exact.drop_start(dsn, 7)
-    False -> dsn
-  }
-  sqlite_open(path)
+  sqlite_open(path_of(dsn))
 }
 
+fn path_of(dsn: String) -> String {
+  case dsn {
+    "sqlite:" <> path -> path
+    path -> path
+  }
+}
+
+/// The database that opens by itself on the first query when the app connected none:
+/// lyn.json's `database`, or `DB_DSN`.
+pub fn set_default(dsn: String) -> Nil {
+  ffi.kv_put(default_key, path_of(dsn))
+}
+
+/// Forgets it: a query without a connection is an error again.
+pub fn clear_default() -> Nil {
+  ffi.kv_del(default_key)
+}
+
+fn default_path() -> Result(String, Nil) {
+  ffi.kv_get(default_key) |> result.map(ffi.unsafe_coerce)
+}
+
+/// Closes the database. The default one doesn't open by itself again.
 pub fn disconnect() -> Nil {
+  ffi.kv_del(default_key)
   sqlite_close()
 }
 
+/// Whether there is a database: one that is open, or the default one's file.
 pub fn is_connected() -> Bool {
   sqlite_is_open()
+  || case default_path() {
+    Ok(path) -> ffi.is_file(path)
+    Error(_) -> False
+  }
+}
+
+/// Whether the app has a database, also one whose file the first query will make.
+pub fn is_configured() -> Bool {
+  sqlite_is_open() || result.is_ok(default_path())
+}
+
+fn opened() -> Result(Nil, String) {
+  case sqlite_is_open(), default_path() {
+    True, _ -> Ok(Nil)
+    False, Ok(path) -> sqlite_open_once(path)
+    False, Error(_) -> Error("Database not connected")
+  }
+}
+
+/// A name as SQL, whatever is in it: `order-items` is `"order-items"`.
+pub fn quote_ident(name: String) -> String {
+  "\"" <> exact.replace(name, "\"", "\"\"") <> "\""
+}
+
+/// A text as an SQL literal, where `?` can't be used.
+pub fn quote_text(text: String) -> String {
+  "'" <> exact.replace(text, "'", "''") <> "'"
+}
+
+/// Runs one statement that only reads: SQLite refuses it when it writes. Gives the first
+/// `keep` rows and how many there were; it is stopped after `timeout_ms`. For tools:
+/// a binary value is a text that says so.
+pub fn read(
+  sql: String,
+  keep: Int,
+  timeout_ms: Int,
+) -> Result(#(List(JVal), Int), String) {
+  use _ <- result.try(opened())
+  use #(rows, count, _) <- result.map(sqlite_read(sql, keep, timeout_ms))
+  #(rows, count)
+}
+
+/// As `read`, for a few rows of the database's own lists.
+fn look(sql: String) -> Result(List(JVal), String) {
+  read(sql, 100_000, 10_000) |> result.map(fn(r) { r.0 })
+}
+
+pub type Column {
+  Column(
+    name: String,
+    column_type: String,
+    nullable: Bool,
+    default: Result(String, Nil),
+    /// Its place in the primary key, 0 when it isn't part of it.
+    pk: Int,
+  )
+}
+
+/// The tables of the app, without SQLite's own.
+pub fn tables() -> Result(List(String), String) {
+  look(
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY name",
+  )
+  |> result.map(list.map(_, json.get_str(_, "name", "")))
+}
+
+pub fn has_table(name: String) -> Bool {
+  is_there(name) |> result.unwrap(False)
+}
+
+/// As has_table, with the error of a database that can't be read.
+pub fn is_there(table: String) -> Result(Bool, String) {
+  look(
+    "SELECT 1 AS found FROM sqlite_master WHERE type IN ('table', 'view') AND name = "
+    <> quote_text(table),
+  )
+  |> result.map(fn(found) { found != [] })
+}
+
+/// A table's columns; none when there is no such table.
+pub fn columns(table: String) -> Result(List(Column), String) {
+  look(
+    "SELECT name, type, \"notnull\", dflt_value, pk FROM pragma_table_xinfo("
+    <> quote_text(table)
+    <> ") WHERE hidden <> 1",
+  )
+  |> result.map(
+    list.map(_, fn(r) {
+      Column(
+        name: json.get_str(r, "name", ""),
+        column_type: json.get_str(r, "type", ""),
+        nullable: json.get_int(r, "notnull", 0) == 0
+          && json.get_int(r, "pk", 0) == 0,
+        default: case json.get(r, "dflt_value") {
+          JNull -> Error(Nil)
+          v -> Ok(json.as_str(v))
+        },
+        pk: json.get_int(r, "pk", 0),
+      )
+    }),
+  )
 }
 
 /// H-21: Strict SQL identifier allowlist (letters, digits, underscore, optional dot for table.col).
@@ -89,6 +235,14 @@ pub fn start_query_capture() -> Nil {
   ffi.pdict_put(qlog_key, [])
 }
 
+/// Those of this request so far, without ending the capture.
+pub fn captured_queries() -> List(QueryLog) {
+  case ffi.pdict_get(qlog_key) {
+    Ok(v) -> list.reverse(ffi.unsafe_coerce(v))
+    Error(_) -> []
+  }
+}
+
 pub fn stop_query_capture() -> List(QueryLog) {
   ffi.pdict_put(qlog_on_key, False)
   case ffi.pdict_get(qlog_key) {
@@ -97,25 +251,39 @@ pub fn stop_query_capture() -> List(QueryLog) {
   }
 }
 
-fn record_query(sql: String, dur_ms: Int) -> Nil {
-  case ffi.pdict_get(qlog_on_key) {
-    Ok(v) -> {
-      let enabled: Bool = ffi.unsafe_coerce(v)
-      case enabled {
-        True -> {
-          let cur: List(QueryLog) = case ffi.pdict_get(qlog_key) {
-            Ok(l) -> ffi.unsafe_coerce(l)
-            Error(_) -> []
-          }
-          ffi.pdict_put(qlog_key, [
-            QueryLog(sql: sql, duration_ms: dur_ms),
-            ..cur
-          ])
-        }
-        False -> Nil
+fn record_query(
+  sql: String,
+  bindings: List(JVal),
+  us: Int,
+  res: Result(#(List(JVal), Int, Int), String),
+) -> Nil {
+  let enabled: Bool = case ffi.pdict_get(qlog_on_key) {
+    Ok(v) -> ffi.unsafe_coerce(v)
+    Error(_) -> False
+  }
+  case enabled {
+    False -> Nil
+    True -> {
+      let before: List(QueryLog) = case ffi.pdict_get(qlog_key) {
+        Ok(l) -> ffi.unsafe_coerce(l)
+        Error(_) -> []
       }
+      let rows = case res {
+        Ok(#([], changes, _)) -> changes
+        Ok(#(rows, _, _)) -> list.length(rows)
+        Error(_) -> 0
+      }
+      ffi.pdict_put(qlog_key, [
+        QueryLog(
+          sql: sql,
+          bindings: bindings,
+          duration_ms: int.to_float(us / 10) /. 100.0,
+          rows: rows,
+          time: ffi.now_sec(),
+        ),
+        ..before
+      ])
     }
-    Error(_) -> Nil
   }
 }
 
@@ -130,9 +298,12 @@ fn run(
   sql: String,
   params: List(JVal),
 ) -> Result(#(List(JVal), Int, Int), String) {
-  let t0 = ffi.now_ms()
-  let res = sqlite_run(sql, params)
-  record_query(sql, ffi.now_ms() - t0)
+  let start = ffi.now_us()
+  let res = {
+    use _ <- result.try(opened())
+    sqlite_run(sql, params)
+  }
+  record_query(sql, params, ffi.now_us() - start, res)
   res
 }
 
@@ -160,6 +331,24 @@ pub fn execute(sql: String, params: List(JVal)) -> Result(#(Int, Int), String) {
     Ok(#(_, changes, last_id)) -> Ok(#(changes, last_id))
     Error(e) -> Error(e)
   }
+}
+
+/// Runs a statement that somebody typed: how many rows it changed, and whether it left a
+/// transaction open, which is rolled back then.
+@internal
+pub fn execute_typed(sql: String) -> Result(#(Int, Bool), String) {
+  let start = ffi.now_us()
+  let res = {
+    use _ <- result.try(opened())
+    sqlite_typed(sql)
+  }
+  record_query(
+    sql,
+    [],
+    ffi.now_us() - start,
+    result.map(res, fn(r) { #([], r.0, 0) }),
+  )
+  res
 }
 
 pub fn insert_get_id(sql: String, params: List(JVal)) -> Result(Int, String) {
@@ -213,9 +402,18 @@ pub fn after_commit(cb: fn() -> Nil) -> Nil {
 /// it all; inside another transaction it is a savepoint. `after_commit` callbacks run
 /// only when the outermost transaction was committed.
 pub fn transaction(body: fn() -> Result(a, String)) -> Result(a, String) {
+  transaction_or(fn(message) { message }, body)
+}
+
+/// As transaction, for a body with errors of its own; `failed` makes one of the
+/// database's message.
+pub fn transaction_or(
+  failed: fn(String) -> e,
+  body: fn() -> Result(a, e),
+) -> Result(a, e) {
   case tx_depth() {
-    0 -> outer_transaction(body)
-    depth -> savepoint(depth, body)
+    0 -> outer_transaction(failed, body)
+    depth -> savepoint(depth, failed, body)
   }
 }
 
@@ -226,12 +424,18 @@ fn tx_depth() -> Int {
   }
 }
 
-fn outer_transaction(body: fn() -> Result(a, String)) -> Result(a, String) {
-  use _ <- result.try(sqlite_pin())
+fn outer_transaction(
+  failed: fn(String) -> e,
+  body: fn() -> Result(a, e),
+) -> Result(a, e) {
+  use _ <- result.try(opened() |> result.map_error(failed))
+  use _ <- result.try(sqlite_pin() |> result.map_error(failed))
   let outcome =
     ffi.ensure(
       fn() {
-        use _ <- result.try(execute("BEGIN IMMEDIATE", []))
+        use _ <- result.try(
+          execute("BEGIN IMMEDIATE", []) |> result.map_error(failed),
+        )
         ffi.pdict_put(tx_depth_key, 1)
         ffi.pdict_put(tx_after_key, [])
         case ffi.ensure_ok(body, fn() { execute("ROLLBACK", []) }) {
@@ -240,7 +444,7 @@ fn outer_transaction(body: fn() -> Result(a, String)) -> Result(a, String) {
               Ok(_) -> Ok(val)
               Error(e) -> {
                 let _ = execute("ROLLBACK", [])
-                Error(e)
+                Error(failed(e))
               }
             }
           Error(e) -> {
@@ -266,7 +470,11 @@ fn outer_transaction(body: fn() -> Result(a, String)) -> Result(a, String) {
   outcome
 }
 
-fn savepoint(depth: Int, body: fn() -> Result(a, String)) -> Result(a, String) {
+fn savepoint(
+  depth: Int,
+  failed: fn(String) -> e,
+  body: fn() -> Result(a, e),
+) -> Result(a, e) {
   let name = "lyn_sp_" <> int.to_string(depth)
   let hooks_before = ffi.pdict_get(tx_after_key)
   let undo = fn() {
@@ -278,7 +486,9 @@ fn savepoint(depth: Int, body: fn() -> Result(a, String)) -> Result(a, String) {
       Error(_) -> Nil
     }
   }
-  use _ <- result.try(execute("SAVEPOINT " <> name, []))
+  use _ <- result.try(
+    execute("SAVEPOINT " <> name, []) |> result.map_error(failed),
+  )
   ffi.pdict_put(tx_depth_key, depth + 1)
   let outcome =
     ffi.ensure(fn() { ffi.ensure_ok(body, undo) }, fn() {
@@ -288,7 +498,7 @@ fn savepoint(depth: Int, body: fn() -> Result(a, String)) -> Result(a, String) {
     Ok(val) ->
       case execute("RELEASE SAVEPOINT " <> name, []) {
         Ok(_) -> Ok(val)
-        Error(e) -> Error(e)
+        Error(e) -> Error(failed(e))
       }
     Error(e) -> {
       undo()
@@ -524,30 +734,68 @@ pub fn migrate(
   case ensure_migrations_table() {
     Error(e) -> Error(e)
     Ok(_) -> {
-      let applied = case query("SELECT name FROM _lyn_migrations", []) {
-        Ok(rows) -> list.map(rows, fn(r) { json.get_str(r, "name", "") })
-        Error(_) -> []
-      }
+      use rows <- result.try(query("SELECT name FROM _lyn_migrations", []))
+      let applied = list.map(rows, fn(r) { json.get_str(r, "name", "") })
       let next_batch =
         scalar_int("SELECT COALESCE(MAX(batch), 0) FROM _lyn_migrations", [], 0)
         + 1
       let pending =
         list.filter(migrations, fn(m) { !list.contains(applied, m.0) })
-      list.try_map(pending, fn(m) {
-        let #(name, up_sql, _) = m
-        // all of a migration or none of it
-        transaction(fn() {
-          use _ <- result.try(sqlite_script(up_sql))
-          execute(
-            "INSERT INTO _lyn_migrations (name, batch, applied_at) VALUES (?, ?, ?)",
-            [JStr(name), JInt(next_batch), JInt(ffi.now_sec())],
-          )
-        })
-        |> result.replace(name)
-        |> result.map_error(fn(e) { "Migration " <> name <> " failed: " <> e })
-      })
+      use done <- result.map(
+        list.try_map(pending, fn(m) {
+          let #(name, up_sql, _) = m
+          // all of a migration or none of it
+          transaction(fn() {
+            // (another process may have run it since the list was read)
+            use <- bool.guard(is_applied(name), Ok(Error(Nil)))
+            use _ <- result.try(sqlite_script(up_sql))
+            execute(
+              "INSERT INTO _lyn_migrations (name, batch, applied_at) VALUES (?, ?, ?)",
+              [JStr(name), JInt(next_batch), JInt(ffi.now_sec())],
+            )
+            |> result.replace(Ok(name))
+          })
+          |> result.map_error(fn(e) { "Migration " <> name <> " failed: " <> e })
+        }),
+      )
+      list.filter_map(done, fn(d) { d })
     }
   }
+}
+
+fn is_applied(name: String) -> Bool {
+  scalar_int(
+    "SELECT COUNT(*) FROM _lyn_migrations WHERE name = ?",
+    [JStr(name)],
+    0,
+  )
+  > 0
+}
+
+/// Every migration of the folder and every one that ran, with its batch and the time
+/// (Unix seconds) it ran.
+pub fn migration_status(
+  migrations: List(#(String, String, String)),
+) -> Result(List(#(String, Result(#(Int, Int), Nil))), String) {
+  // (no table yet: all of them wait. Looking makes none)
+  use there <- result.try(is_there("_lyn_migrations"))
+  use rows <- result.map(case there {
+    False -> Ok([])
+    True ->
+      look("SELECT name, batch, applied_at FROM _lyn_migrations ORDER BY id")
+  })
+  let ran =
+    list.map(rows, fn(r) {
+      #(
+        json.get_str(r, "name", ""),
+        #(json.get_int(r, "batch", 0), json.get_int(r, "applied_at", 0)),
+      )
+    })
+  let files = list.map(migrations, fn(m) { m.0 })
+  let gone =
+    list.filter(ran, fn(r) { !list.contains(files, r.0) })
+    |> list.map(fn(r) { #(r.0, Ok(r.1)) })
+  list.append(gone, list.map(files, fn(f) { #(f, list.key_find(ran, f)) }))
 }
 
 /// The migrations of a folder, in the order of their names: `<name>.sql` files.
@@ -590,12 +838,18 @@ pub fn rollback(
                 case list.find(migrations, fn(m) { m.0 == name }) {
                   Ok(#(_, _, down_sql)) if down_sql != "" ->
                     transaction(fn() {
+                      // (another process may have undone it since)
+                      use <- bool.guard(!is_applied(name), Ok(Nil))
                       use _ <- result.try(sqlite_script(down_sql))
                       execute("DELETE FROM _lyn_migrations WHERE name = ?", [
                         JStr(name),
                       ])
+                      |> result.replace(Nil)
                     })
                     |> result.replace(name)
+                    |> result.map_error(fn(e) {
+                      "Undoing migration " <> name <> " failed: " <> e
+                    })
                   _ ->
                     Error(
                       "Migration "

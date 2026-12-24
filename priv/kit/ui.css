@@ -12,3 +12,6 @@
 .ui-table{overflow-x:auto}.ui-table table{width:100%;border-collapse:collapse;margin-top:8px}.ui-table td,.ui-table th{text-align:left;padding:8px;border-bottom:1px solid var(--ui-line)}
 .ui-empty{color:var(--ui-muted)}
 .ui-progress{position:relative;background:var(--ui-soft);border-radius:99px;height:20px;overflow:hidden}.ui-progress div{height:100%;background:var(--ui-accent);transition:width .2s}.ui-progress span{position:absolute;inset:0;text-align:center;font-size:12px;line-height:20px}
+.ui-bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:8px 0}
+.ui-scroll{overflow-y:auto;border:1px solid var(--ui-line);border-radius:var(--ui-radius)}
+.ui-row{display:flex;align-items:center;gap:8px;padding:0 12px;box-sizing:border-box}.ui-row span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ui-picked{background:var(--ui-soft)}

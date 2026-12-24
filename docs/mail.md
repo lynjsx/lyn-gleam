@@ -70,4 +70,4 @@ pub fn says_welcome_test() {
 
 `mail_use_log("/tmp/mail.txt")` writes messages to a file instead.
 
-Messages are plain text.
+Messages are plain text. While developing, Studio's Activity tab shows [the last ones](studio.md#activity-what-the-app-does-when-nobody-looks).

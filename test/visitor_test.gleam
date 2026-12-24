@@ -68,10 +68,28 @@ fn elsewhere() -> List(Headers) {
     #("Forwarded", "for=\"127.0.0.1\"203.0.113.9"),
     #("Forwarded", "for=\"\" 203.0.113.9"),
     #("Forwarded", "for=\",\""),
+    #("Forwarded", "for=\"127.0.0.1"),
+    #("Forwarded", "for=127.0.0.1;ext=\"a, for=203.0.113.9"),
+    // no pairs, a separator that is missing, no address
+    #("Forwarded", "garbage"),
+    #("Forwarded", "127.0.0.1"),
+    #("Forwarded", "for"),
+    #("Forwarded", "for="),
+    #("Forwarded", "for=\"\""),
+    #("Forwarded", "for=127.0.0.1, for=\" \""),
+    #("Forwarded", "proto=https for=203.0.113.9"),
+    // names that a service gives them
+    #("Fastly-Client-IP", "203.0.113.9"),
+    #("X-Envoy-Real-Ip", "203.0.113.9"),
+    #("DO-Connecting-IP", "203.0.113.9"),
     // a tunnel that asks for localhost, and says which name the visitor used
     #("X-Forwarded-Host", "abc.example-tunnel.dev"),
     #("X-Forwarded-Host", "localhost, abc.example-tunnel.dev"),
     #("X-Forwarded-Host", "\"abc.example-tunnel.dev\""),
+    #("X-Forwarded-Host", "[::1].evil.example"),
+    #("X-Forwarded-Host", "localhost:80@evil.example"),
+    #("Forwarded", "host=abc.example-tunnel.dev"),
+    #("Forwarded", "for=127.0.0.1;host=\"abc.example-tunnel.dev:443\""),
   ]
   // what the visitor sends doesn't hide what the tunnel adds
   let both =
@@ -97,10 +115,15 @@ fn here() -> List(Headers) {
     [#("X-Forwarded-For", ""), #("X-Real-IP", " ")],
     [#("X-Forwarded-Host", " , \"127.0.0.1:8080\", app.localhost, [::1]:80")],
     [#("Forwarded", "for=\"[::1]:4711\";proto=http;by=203.0.113.1")],
+    [#("Forwarded", "for=127.0.0.1;host=\"localhost:80\", host=[::1]")],
+    [
+      #("Forwarded", "For = \"127.0.0.1\" ; proto=http , for=127.0.0.1"),
+    ],
+    [#("Forwarded", "")],
     [
       #(
         "Forwarded",
-        "For = \"127.0.0.1\" ; proto=http , for=127.0.0.1, for=\"\"",
+        "ext=\"a\\\"b, for=203.0.113.9\";FOR = \"127.0.0.\\1\" , ,for=\"[::1]:80\";by=203.0.113.9;",
       ),
     ],
     [#("Forwarded", "proto=http"), #("Via", "1.1 Caddy")],
@@ -136,13 +159,86 @@ pub fn addresses_and_names_of_this_computer_test() {
     #(h, visitor.is_local_host(h)) |> should.equal(#(h, True))
   })
   [
-    "", ":80", "[::1", "[]", "example.com", "localhost.example.com",
+    "", ":80", "[::1", "[]", "example.com", "[::1].evil.example",
+    "[::1]evil.example:80", "[127.0.0.1]", "localhost:80@evil.example",
+    "localhost:", "localhost:evil.example", "localhost/x", "localhost\u{0000}",
+    "localhost, evil.example", "localhost:123456", "localhost.example.com",
     "evillocalhost", "127.example.com", "192.168.1.5", "0.0.0.0",
     "[2001:db8::1]:80",
   ]
   |> list.each(fn(h) {
     #(h, visitor.is_local_host(h)) |> should.equal(#(h, False))
   })
+}
+
+/// An Origin is this site's when its scheme, host and port are; anything unreadable is
+/// somebody else's.
+pub fn origins_of_this_site_test() {
+  let foreign = fn(host, origins) {
+    ask(host, list.map(origins, fn(o) { #("Origin", o) }), "127.0.0.1")
+    |> visitor.has_foreign_origin
+  }
+  [
+    #("localhost", []),
+    #("localhost", ["null"]),
+    #("localhost", [""]),
+    #("localhost", ["http://localhost"]),
+    #("localhost", [" HTTP://LOCALHOST:80 "]),
+    #("LocalHost:8080", ["http://localhost:8080"]),
+    #("shop.example", ["https://shop.example"]),
+    #("shop.example:443", ["https://shop.example"]),
+    #("[::1]", ["http://[::1]"]),
+    #("[::1]:81", ["http://[::1]:81"]),
+  ]
+  |> list.each(fn(c) { #(c, foreign(c.0, c.1)) |> should.equal(#(c, False)) })
+  [
+    #("localhost", ["http://localhost:81"]),
+    #("localhost:81", ["http://localhost"]),
+    #("localhost", ["https://localhost.evil.example"]),
+    #("localhost:8080", ["http://evil.example:8080"]),
+    #("localhost", ["http://localhost", "http://evil.example"]),
+    #("localhost", ["localhost"]),
+    #("localhost", ["http://localhost/"]),
+    #("localhost", ["http://x@localhost"]),
+    #("localhost", ["http://localhost http://evil.example"]),
+    #("localhost", ["http://localhost\u{0000}"]),
+    #("[::1]", ["http://[::1]:81"]),
+    #("", ["http://localhost"]),
+  ]
+  |> list.each(fn(c) { #(c, foreign(c.0, c.1)) |> should.equal(#(c, True)) })
+}
+
+/// Sec-Fetch-Site: what no browser sends counts as another site, and so does one value of
+/// several.
+pub fn what_the_browser_says_of_the_sender_test() {
+  let says = fn(values) {
+    let req =
+      ask(
+        "localhost",
+        list.map(values, fn(v) { #("Sec-Fetch-Site", v) }),
+        "127.0.0.1",
+      )
+    #(
+      visitor.is_cross_site(req),
+      visitor.is_own_page(req),
+      visitor.is_same_origin(req),
+    )
+  }
+  says([]) |> should.equal(#(False, True, False))
+  says([" Same-Origin "]) |> should.equal(#(False, True, True))
+  says(["none"]) |> should.equal(#(False, True, False))
+  says(["same-site"]) |> should.equal(#(False, False, False))
+  list.each(
+    [
+      ["cross-site"],
+      ["evil"],
+      ["same-origin\u{0000}"],
+      ["same-origin, cross-site"],
+      ["same-origin", "cross-site"],
+    ],
+    fn(v) { says(v) |> should.equal(#(True, False, False)) },
+  )
+  says(["same-origin", "same-origin"]) |> should.equal(#(False, True, False))
 }
 
 pub fn headers_only_make_a_visitor_less_local_test() {
@@ -309,7 +405,7 @@ fn quick(tc: TestClient, headers: Headers) -> Int {
 fn is_offered(tc: TestClient, headers: Headers) -> Bool {
   testing.get_headers(tc, "/_lyn/admin/login", headers)
   |> testing.body_str
-  |> string.contains("data-dev-id=\"1\"")
+  |> string.contains("\"devAccounts\":[{\"id\":\"1\"")
 }
 
 fn inside(tc: TestClient, headers: Headers) -> Int {
@@ -324,7 +420,7 @@ pub fn the_quick_sign_in_is_for_this_computer_test() {
   let at = fn(h) {
     #(is_offered(testing.client(id), h), quick(testing.client(id), h))
   }
-  use <- with_env([#("LYN_ALLOWED_HOSTS", "abc.example-tunnel.dev,myapp.test")])
+  use <- with_env([#("LYN_ADMIN_HOSTS", "abc.example-tunnel.dev,myapp.test")])
   list.each(here(), fn(h) { #(h, at(h)) |> should.equal(#(h, #(True, 200))) })
   list.each(["127.0.0.1:8080", "[::1]:8080", "app.localhost"], fn(name) {
     #(name, at([#("Host", name)])) |> should.equal(#(name, #(True, 200)))
@@ -332,7 +428,7 @@ pub fn the_quick_sign_in_is_for_this_computer_test() {
   list.each(elsewhere(), fn(h) {
     #(h, at(h)) |> should.equal(#(h, #(False, 403)))
   })
-  // a name that is allowed for Studio may be a tunnel's, one that passes on no address
+  // a name that is allowed for the console may be a tunnel's, one that passes on no address
   list.each(
     ["abc.example-tunnel.dev", "myapp.test", "evil.example", "127.evil.example"],
     fn(name) {
@@ -391,9 +487,14 @@ pub fn a_quick_session_stays_at_this_computer_test() {
   inside(tc, []) |> should.equal(401)
   testing.get(tc, "/")
   user() |> should.equal("")
-  inside(testing.with_remote_addr(signed_in(), "192.168.1.20"), [])
-  |> should.equal(401)
-  inside(signed_in(), [#("Host", "myapp.test")]) |> should.equal(401)
+  // (without a password or a rule, the console answers nobody elsewhere)
+  let far = signed_in()
+  inside(testing.with_remote_addr(far, "192.168.1.20"), [])
+  |> should.equal(403)
+  inside(far, []) |> should.equal(401)
+  let far = signed_in()
+  inside(far, [#("Host", "myapp.test")]) |> should.equal(403)
+  inside(far, []) |> should.equal(401)
   let tc = signed_in()
   let in_production = {
     use <- with_env([#("APP_ENV", "production")])
@@ -406,22 +507,31 @@ pub fn a_quick_session_stays_at_this_computer_test() {
   auth.session_put("_auth_user", person("9", "admin"))
   inside(tc, []) |> should.equal(401)
 
-  // v0.3.0 kept only the account's id: nobody can say whether a password was given
-  let tc = signed_in()
-  auth.session_put("_lyn_admin", JStr("1"))
-  inside(tc, []) |> should.equal(401)
+  // v0.3.2 and v0.3.1 wrote down who signed in without a password, v0.3.0 kept only the account's id
+  list.each(["quick:1", "1"], fn(mark) {
+    let tc = signed_in()
+    auth.session_put("_lyn_admin", JStr(mark))
+    inside(tc, []) |> should.equal(401)
+    testing.get(tc, "/")
+    user() |> should.equal("")
+  })
+  // with a password it stays
+  let tc = testing.client(id)
+  testing.admin_login(tc, "1", "right").status |> should.equal(200)
+  auth.session_put("_lyn_admin", JStr("password:1"))
   testing.get(tc, "/")
-  user() |> should.equal("")
+  user() |> should.equal("Maya 1")
 }
 
-pub fn a_session_with_a_password_may_be_anywhere_test() {
+pub fn a_session_with_a_password_outlives_a_visit_from_elsewhere_test() {
   use id <- dev_app
   let tc = testing.client(id)
   testing.admin_login(tc, "9", "wrong").status |> should.equal(401)
   testing.admin_login(tc, "9", "right").status |> should.equal(200)
-  list.each([[], [#("X-Forwarded-For", "203.0.113.9")]], fn(h) {
-    inside(tc, h) |> should.equal(200)
-  })
+  // (while developing without a rule the console answers only this computer; the session
+  // stays)
+  inside(tc, [#("X-Forwarded-For", "203.0.113.9")]) |> should.equal(403)
+  inside(tc, []) |> should.equal(200)
   use <- with_env([#("APP_ENV", "production")])
   inside(tc, [#("Host", "shop.example")]) |> should.equal(200)
   testing.admin_api(tc, "POST", "/logout", JNull).status |> should.equal(200)

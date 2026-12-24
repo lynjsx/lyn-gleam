@@ -17,6 +17,9 @@ import lyn/json.{JInt, JNull, JObj, JStr}
 @external(erlang, "lyn_stand_ins", "smtp")
 fn smtp_server(mode: String) -> #(Int, String)
 
+@external(erlang, "lyn_stand_ins", "with_mail")
+fn with_mail(test_it: fn() -> a) -> a
+
 @external(erlang, "lyn_stand_ins", "mails")
 fn mails() -> List(String)
 
@@ -30,7 +33,7 @@ fn redis_server() -> Int
 fn in_parallel(n: Int, run: fn(Int) -> a) -> List(a)
 
 fn temp(name: String) -> String {
-  "/tmp/lyn-gleam-" <> name <> "-" <> crypto.random_hex(4)
+  ffi.temporary_folder() <> "/lyn-gleam-" <> name <> "-" <> crypto.random_hex(4)
 }
 
 fn with_db(run: fn() -> a) -> a {
@@ -57,6 +60,7 @@ fn server(port, tls, ca, user, password) {
 }
 
 pub fn mail_goes_out_over_tls_test() {
+  use <- with_mail
   batteries.mail_reset()
   let assert Ok(_) =
     batteries.mail_default_from("shop@example.com", "Tea — shop")
@@ -79,6 +83,7 @@ pub fn mail_goes_out_over_tls_test() {
 }
 
 pub fn mail_never_sends_a_password_in_the_clear_test() {
+  use <- with_mail
   batteries.mail_reset()
   let #(port, ca) = smtp_server("none")
   server(port, "none", ca, "ann", "secret")
@@ -120,6 +125,7 @@ pub fn mail_without_a_server_is_an_error_in_production_test() {
 }
 
 pub fn queued_mail_is_tried_again_test() {
+  use <- with_mail
   use <- with_db
   batteries.mail_reset()
   // nothing listens on port 1
@@ -289,6 +295,31 @@ pub fn a_failed_job_waits_and_then_gives_up_test() {
   batteries.queue_work("default", 0) |> should.equal(0)
 }
 
+/// The text of a job's error is for the developer: pages read only that it failed, while
+/// developing too.
+pub fn pages_read_only_that_a_job_failed_test() {
+  use <- with_db
+  env.set_var("APP_ENV", "development")
+  batteries.queue_register("bad", fn(_, _) { Error("no table private_x") })
+  let assert Ok(id) = batteries.queue_dispatch("bad", JNull, "default", 0, "8")
+  let message = fn() {
+    let assert Ok(p) = batteries.queue_job_progress(id)
+    string.contains(json.encode(p), "private_x") |> should.be_false
+    json.get_str(p, "message", "")
+  }
+  batteries.queue_work("default", 0) |> should.equal(1)
+  message() |> should.equal("The job failed, next try in 10 s")
+  list.each([1, 2], fn(_) {
+    let _ = db.execute("UPDATE _lyn_jobs SET available_at = 0", [])
+    batteries.queue_work("default", 0) |> should.equal(1)
+  })
+  message() |> should.equal("The job failed")
+  let assert Ok([job]) = batteries.queue_failed_jobs(5)
+  json.get_str(job, "error_message", "")
+  |> should.equal("no table private_x")
+  env.unset_var("APP_ENV")
+}
+
 pub fn a_worker_that_lost_its_job_changes_nothing_test() {
   use <- with_db
   batteries.queue_register("slow", fn(_, id) {
@@ -344,8 +375,7 @@ pub fn cron_times_test() {
   no("0 0 13 * fri", 0, 0, 12, 3, 4)
   yes("0 0 1 jan,jul *", 0, 0, 1, 7, 3)
   list.each(["", "* * * *", "60 * * * *", "* * * * x", "*/0 * * * *"], fn(c) {
-    ffi.attempt(fn() { batteries.schedule_call("t", c, "", fn() { Nil }) })
-    |> should.be_error
+    batteries.cron_problem(c) |> should.not_equal("")
   })
 }
 

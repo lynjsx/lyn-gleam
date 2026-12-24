@@ -32,7 +32,8 @@ fn strs(items: List(String)) -> JVal {
 }
 
 pub fn component_graph_test() {
-  let dir = "/tmp/lyn-gleam-graph-" <> crypto.random_hex(4)
+  let dir =
+    ffi.temporary_folder() <> "/lyn-gleam-graph-" <> crypto.random_hex(4)
   write(
     dir,
     "ui/pages/layout.lyngl",
@@ -256,8 +257,10 @@ pub fn studio_has_the_components_tab_test() {
   let assert Ok(view) =
     ffi.read_file_utf8(ffi.cwd() <> "/priv/ui/studio-graph.js")
   string.contains(body, "<script>\n" <> view <> "</script>") |> should.be_true
+  string.contains(body, "__STUDIO_GRAPH_JS__") |> should.be_false
   // characters beyond ASCII arrive whole (UTF-8), in the page and in the view
-  string.contains(body, "<title>Lyn Studio — Gleam") |> should.be_true
+  string.contains(body, "<title>Lyn Studio — Developer Management UI</title>")
+  |> should.be_true
   string.contains(body, "← All Requests") |> should.be_true
   string.contains(body, "Reading the project…") |> should.be_true
   string.contains(body, "\u{FFFD}") |> should.be_false

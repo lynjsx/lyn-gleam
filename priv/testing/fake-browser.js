@@ -43,6 +43,12 @@ function serialize(node) {
   return out + node.childNodes.map(serialize).join('') + '</' + tag + '>';
 }
 
+// `#id` in selectors, which fake-dom.js (the same file in every port) doesn't know: as [id="..."]
+const byAttribute = (selector) => selector.split(',').map((part) => part.trim().replace(/^([^#\[]*)#([\w-]+)(.*)$/, '$1$3[id="$2"]')).join(',');
+for (const name of ['matches', 'closest', 'querySelectorAll']) {
+  const plain = FakeElement.prototype[name];
+  FakeElement.prototype[name] = function (selector) { return plain.call(this, byAttribute(selector)); };
+}
 Object.defineProperty(FakeElement.prototype, 'innerHTML', {
   get() { return this.childNodes.map(serialize).join(''); },
   set: Object.getOwnPropertyDescriptor(FakeElement.prototype, 'innerHTML').set,

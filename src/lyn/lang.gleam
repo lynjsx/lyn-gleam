@@ -41,6 +41,8 @@ pub type Def {
     params: List(Param),
     body: List(Stmt),
     notes: List(#(String, Int)),
+    /// The first line of the comment right above it
+    doc: String,
     at: Int,
   )
 }
@@ -151,6 +153,24 @@ fn take_type(src: String) -> Result(#(String, String), Nil)
 @external(erlang, "lyn_lang_ffi", "line_of")
 pub fn line_of(source: String, at: Int) -> Int
 
+/// Where a statement stands, or 0 when that isn't kept.
+pub fn stmt_at(s: Stmt) -> Int {
+  case s {
+    If(_, _, _, at)
+    | ForOf(_, _, _, at)
+    | While(_, _, at)
+    | For(_, _, _, _, at)
+    | Let(_, _, at)
+    | Do(_, at)
+    | Return(_, at)
+    | Throw(_, at)
+    | Fn(_, _, _, at)
+    | Head(_, _, at)
+    | Try(_, _, _, _, at) -> at
+    Break | Continue -> 0
+  }
+}
+
 /// A number as JavaScript writes it.
 @external(erlang, "lyn_lang_ffi", "js_number")
 pub fn js_number(n: Float) -> String
@@ -204,7 +224,7 @@ fn expect(src: String, mark: String, what: String) -> Result(String, Problem) {
 }
 
 pub fn parse_file(source: String, path: String) -> Result(File, CompileError) {
-  case top(source, File(path, source, "", [], []), []) {
+  case top(source, File(path, source, "", [], []), [], "") {
     Ok(f) -> Ok(File(..f, defs: list.reverse(f.defs)))
     Error(Problem(at, message)) -> Error(error_at(source, path, at, message))
   }
@@ -226,12 +246,19 @@ fn drop_slashes(s: String) -> String {
   }
 }
 
+/// `doc` is the first line of the comment that ends right above `src`.
 fn top(
   src: String,
   file: File,
   notes: List(#(String, Int)),
+  doc: String,
 ) -> Result(File, Problem) {
-  let src = string.trim_start(src)
+  let next = string.trim_start(src)
+  let doc = case doc != "" && has_blank_line(src, next) {
+    True -> ""
+    False -> doc
+  }
+  let src = next
   case src {
     "" ->
       case notes {
@@ -246,8 +273,12 @@ fn top(
       }
       let text = string.trim(drop_slashes(exact.replace(line, "\r", "")))
       case string.starts_with(text, "@") {
-        True -> top(after, file, [#(text, at(src)), ..notes])
-        False -> top(after, file, notes)
+        True -> {
+          let #(text, after) = whole_note(text, after)
+          top(after, file, [#(text, at(src)), ..notes], doc)
+        }
+        False if doc == "" -> top(after, file, notes, text)
+        False -> top(after, file, notes, doc)
       }
     }
     "/*" <> inside -> {
@@ -256,7 +287,7 @@ fn top(
         // ignoring it would leave a page open that looks guarded
         [[name, ..], ..] ->
           fail(src, "Write annotations in a line of their own: /// " <> name)
-        _ -> top(ws(src), file, notes)
+        _ -> top(ws(src), file, notes, doc)
       }
     }
     _ -> {
@@ -265,22 +296,22 @@ fn top(
         "module" -> {
           use #(name, rest) <- result.try(path_name(rest))
           case file.module, file.defs {
-            "", [] -> top(rest, File(..file, module: name), notes)
+            "", [] -> top(rest, File(..file, module: name), notes, "")
             _, _ -> fail(src, "`module` comes once, at the top of the file")
           }
         }
         "import" -> {
           use #(imp, rest) <- result.try(import_line(rest))
-          top(rest, File(..file, imports: [imp, ..file.imports]), notes)
+          top(rest, File(..file, imports: [imp, ..file.imports]), notes, "")
         }
         "pub" -> {
           let #(next, after) = take_name(ws(rest))
           case next {
-            "fn" -> def(src, after, file, notes)
+            "fn" -> def(src, after, file, notes, doc)
             _ -> fail(src, "Expected `pub fn`")
           }
         }
-        "fn" -> def(src, rest, file, notes)
+        "fn" -> def(src, rest, file, notes, doc)
         _ ->
           fail(
             src,
@@ -288,6 +319,109 @@ fn top(
           )
       }
     }
+  }
+}
+
+/// Whether a line without anything stands between a comment and what follows it.
+fn has_blank_line(src: String, next: String) -> Bool {
+  exact.contains(exact.drop_end(src, exact.length(next)), "\n")
+}
+
+/// An annotation goes on in the comment lines below it while a parenthesis is open.
+fn whole_note(text: String, after: String) -> #(String, String) {
+  case is_open(text), ffi.regex_find_all(after, "\\A[ \\t]*//+([^\\n]*)\\n?") {
+    True, [[line, ..], ..] -> {
+      let rest = case exact.split_once(after, "\n") {
+        Ok(#(_, rest)) -> rest
+        Error(_) -> ""
+      }
+      whole_note(text <> " " <> string.trim(line), rest)
+    }
+    _, _ -> #(text, after)
+  }
+}
+
+/// Whether more parentheses open in it than close, not counting those in texts.
+fn is_open(note: String) -> Bool {
+  let bare = ffi.regex_replace_all(note, "\"(?:[^\"\\\\]|\\\\.)*\"?", "")
+  let count = fn(mark) { list.length(exact.split(bare, mark)) }
+  count("(") > count(")")
+}
+
+/// What an annotation has between its parentheses: values, and after them values with
+/// a name (`"Users", type: "table", order: 2`). Only constants.
+pub fn arguments(
+  text: String,
+) -> Result(#(List(JVal), List(#(String, JVal))), String) {
+  argument(ws(text), [], [])
+}
+
+fn argument(
+  src: String,
+  values: List(JVal),
+  named: List(#(String, JVal)),
+) -> Result(#(List(JVal), List(#(String, JVal))), String) {
+  let #(name, rest) = take_name(src)
+  let after_name = ws(rest)
+  let is_named = name != "" && string.starts_with(after_name, ":")
+  let next = fn(from, use_it) {
+    use #(value, rest) <- result.try(
+      expr(from, fn(n) { n }) |> result.map_error(fn(p: Problem) { p.message }),
+    )
+    use value <- result.try(constant(value))
+    let rest = ws(rest)
+    case rest {
+      "" | "," <> _ -> {
+        use #(values, named) <- result.try(use_it(value))
+        argument(ws(exact.drop_start(rest, 1)), values, named)
+      }
+      _ -> Error("expected `,`, found " <> seen(rest))
+    }
+  }
+  case src, is_named {
+    "", _ -> Ok(#(list.reverse(values), list.reverse(named)))
+    _, True ->
+      next(exact.drop_start(after_name, 1), fn(v) {
+        case list.key_find(named, name) {
+          Ok(_) -> Error("`" <> name <> "` is there twice")
+          Error(_) -> Ok(#(values, [#(name, v), ..named]))
+        }
+      })
+    _, False ->
+      next(src, fn(v) {
+        case named {
+          [] -> Ok(#([v, ..values], named))
+          _ -> Error("a value without a name comes first")
+        }
+      })
+  }
+}
+
+fn constant(e: Expr) -> Result(JVal, String) {
+  case e {
+    Lit(v) -> Ok(v)
+    Unary("-", Lit(json.JInt(n))) -> Ok(json.JInt(0 - n))
+    Unary("-", Lit(json.JFloat(n))) -> Ok(json.JFloat(0.0 -. n))
+    ListOf(items) -> list.try_map(items, constant) |> result.map(json.JArr)
+    Record(pairs) ->
+      list.try_map(pairs, fn(p) {
+        use v <- result.try(constant(p.1))
+        case p.0 {
+          "..." -> Error("only constants can stand here, not `..`")
+          _ -> Ok(#(p.0, v))
+        }
+      })
+      |> result.map(json.JObj)
+    Name(n, _) ->
+      Error(
+        "only constants can stand here, not `"
+        <> n
+        <> "`: write texts in quotes",
+      )
+    _ ->
+      Error(
+        "only constants can stand here: texts, numbers, True, False, lists and records",
+      )
   }
 }
 
@@ -311,22 +445,41 @@ fn path_more(src: String, acc: String) -> #(String, String) {
   }
 }
 
+/// The names between the braces of an import: over one line or several, with
+/// comments between them.
+fn import_names(
+  src: String,
+  name: String,
+  names: List(String),
+) -> Result(#(List(String), String), Nil) {
+  let done = fn() {
+    case name {
+      "" -> names
+      _ -> [name, ..names]
+    }
+  }
+  case ws(src) {
+    "" -> Error(Nil)
+    "}" <> rest -> Ok(#(list.reverse(done()), rest))
+    "," <> rest -> import_names(rest, "", done())
+    more -> {
+      let #(word, rest) = case take_name(more) {
+        #("", _) -> #(exact.slice(more, 0, 1), exact.drop_start(more, 1))
+        found -> found
+      }
+      import_names(rest, string.trim(name <> " " <> word), names)
+    }
+  }
+}
+
 fn import_line(src: String) -> Parsed(Import) {
   let place = at(src)
   use #(module, rest) <- result.try(path_name(src))
   let last = result.unwrap(list.last(exact.split(module, "/")), module)
   use #(names, rest) <- result.try(case rest {
-    ".{" <> inner -> {
-      use #(inside, after) <- result.try(
-        take_until(inner, "}")
-        |> result.replace_error(Problem(at(rest), "This `{` is never closed")),
-      )
-      let names =
-        exact.split(inside, ",")
-        |> list.map(string.trim)
-        |> list.filter(fn(n) { n != "" })
-      Ok(#(names, after))
-    }
+    ".{" <> inner ->
+      import_names(inner, "", [])
+      |> result.replace_error(Problem(at(rest), "This `{` is never closed"))
     _ -> Ok(#([], rest))
   })
   let #(nl, next) = skip(rest)
@@ -369,6 +522,7 @@ fn def(
   src: String,
   file: File,
   notes: List(#(String, Int)),
+  doc: String,
 ) -> Result(File, Problem) {
   let names = resolver(file)
   let #(name, rest) = take_name(ws(src))
@@ -391,10 +545,11 @@ fn def(
       top(
         rest,
         File(..file, defs: [
-          Def(name, params, body, list.reverse(notes), at(start)),
+          Def(name, params, body, list.reverse(notes), doc, at(start)),
           ..file.defs
         ]),
         [],
+        "",
       )
     }
   }
@@ -407,7 +562,7 @@ fn no_notes_inside(start: String, rest: String) -> Result(Nil, Problem) {
   case
     ffi.regex_find_all(
       inside <> after,
-      "//+[ \\t]*@(Route|Server|Auth|Can|Permission|Middleware|RateLimit|Service)\\b",
+      "//+[ \\t]*@(Route|Server|Admin|Auth|Can|Permission|Middleware|RateLimit|Service)\\b",
     )
   {
     [[name, ..], ..] ->

@@ -7,7 +7,8 @@ import gleam/list
 import gleam/order
 import gleam/string
 import lyn/auth
-import lyn/env
+import lyn/db
+import lyn/dev
 import lyn/exact
 import lyn/ffi
 import lyn/guard
@@ -16,6 +17,8 @@ import lyn/http.{type Request, type Response}
 import lyn/json.{type JVal, JBool, JFloat, JInt, JObj, JStr}
 import lyn/rpc.{type ParamSpec, type RouteAttrs}
 import lyn/runtime
+import lyn/source_file
+import lyn/trace
 
 pub type Segment {
   LiteralSeg(String)
@@ -81,6 +84,26 @@ pub fn normalize_pattern(pat: String) -> String {
   }
 }
 
+/// The same text for two patterns that match the same addresses: `/posts/[id]` and
+/// `/posts/[slug]`. (With another type, `/posts/{id}` with an Int, only some match.)
+pub fn shape(pattern: String, param_types: List(#(String, String))) -> String {
+  parse_segments(normalize_pattern(pattern), param_types)
+  |> list.map(fn(segment) {
+    case segment {
+      LiteralSeg(text) -> "/" <> text
+      ParamSeg(_, param_type) ->
+        case string.lowercase(param_type) {
+          "int" | "integer" -> "/{int}"
+          "float" | "double" -> "/{float}"
+          "bool" | "boolean" -> "/{bool}"
+          _ -> "/{}"
+        }
+      CatchAllSeg(_) -> "/{...}"
+    }
+  })
+  |> string.concat
+}
+
 pub fn parse_segments(
   pattern: String,
   param_types: List(#(String, String)),
@@ -144,10 +167,7 @@ fn specificity_key(segs: List(Segment), pat: String) -> String {
 }
 
 pub fn file_path_to_pattern(rel_path: String) -> String {
-  let no_ext = case string.ends_with(rel_path, ".lyngl") {
-    True -> exact.slice(rel_path, 0, exact.length(rel_path) - 6)
-    False -> rel_path
-  }
+  let no_ext = source_file.without_extension(rel_path)
   let segs =
     no_ext
     |> exact.split("/")
@@ -386,13 +406,9 @@ pub fn handle_endpoint(tbl: RouteTable, req: Request) -> Result(Response, Nil) {
             Ok(params) ->
               case ep.method == req.method {
                 True -> {
-                  let merged = merge_req_params(params, req)
                   let res = case refuse_cross_site(ep.attrs, req) {
                     True -> cross_site_response()
-                    False ->
-                      wrap_attrs(ep.name, ep.attrs, req, False, fn(r) {
-                        ep.handler(r, merged)
-                      })
+                    False -> run_endpoint(ep, req, params)
                   }
                   #(Ok(res), acc.1)
                 }
@@ -418,6 +434,18 @@ pub fn handle_endpoint(tbl: RouteTable, req: Request) -> Result(Response, Nil) {
         }
       }
   }
+}
+
+/// Runs an endpoint for a request, with the values of its path: its guards, then its
+/// handler.
+pub fn run_endpoint(
+  ep: EndpointRoute,
+  req: Request,
+  params: List(#(String, JVal)),
+) -> Response {
+  trace.answered("endpoint", ep.pattern, ep.name, params)
+  let merged = merge_req_params(params, req)
+  wrap_attrs(ep.name, ep.attrs, req, False, fn(r) { ep.handler(r, merged) })
 }
 
 fn merge_req_params(
@@ -484,6 +512,7 @@ pub fn handle_page(
                   }
               }
             })
+          trace.answered("page", p.pattern, p.component_name, path_params)
           Ok(#(p, props))
         }
       }
@@ -566,7 +595,7 @@ pub fn render_page(
           True -> render_not_found(tbl, req, hmr_path, rpc_path, csp_nonce)
           False -> http.response_text("404 Not Found", 404)
         }
-      runtime.RenderError(msg) -> render_failed(comp_name, msg)
+      runtime.RenderError(msg) -> render_failed(req, comp_name, msg)
       runtime.RenderOk(page_html) -> {
         let page_title = runtime.page_get_title()
         let inner_slot = case list.last(layouts) {
@@ -579,7 +608,7 @@ pub fn render_page(
           <> "\">"
           <> page_html
           <> "</lyn-slot>"
-        case wrap_layouts(list.reverse(layouts), body0, []) {
+        case wrap_layouts(req, list.reverse(layouts), body0, []) {
           Error(resp) -> resp
           Ok(#(final_body, chain)) -> {
             let final_title = case page_title != "" {
@@ -609,17 +638,15 @@ pub fn render_page(
   })
 }
 
-/// The details are for the log, and for the developer's browser while developing.
-fn render_failed(component: String, msg: String) -> Response {
-  ffi.write_stderr("[lyn] " <> component <> " failed: " <> msg <> "\n")
-  case env.is_production() {
-    True -> http.response_text("Internal Server Error", 500)
-    False ->
-      http.response_text("Render error in " <> component <> ": " <> msg, 500)
-  }
+fn render_failed(req: Request, component: String, msg: String) -> Response {
+  let message = "Render error in " <> component <> ": " <> dev.told(msg)
+  ffi.write_stderr("[lyn] " <> message <> "\n")
+  trace.failed(message)
+  dev.failed(req, message, db.captured_queries())
 }
 
 fn wrap_layouts(
+  req: Request,
   rev_layouts: List(String),
   body: String,
   chain: List(String),
@@ -628,7 +655,7 @@ fn wrap_layouts(
     [] -> Ok(#(body, chain))
     [lay_name, ..rest] ->
       case runtime.component_get(lay_name) {
-        Error(_) -> wrap_layouts(rest, body, chain)
+        Error(_) -> wrap_layouts(req, rest, body, chain)
         Ok(_) ->
           case runtime.render_component(lay_name, [#("children", JStr(body))]) {
             runtime.RenderOk(wrapped) -> {
@@ -641,12 +668,12 @@ fn wrap_layouts(
                   <> "</lyn-slot>"
                 [] -> wrapped
               }
-              wrap_layouts(rest, next_body, [lay_name, ..chain])
+              wrap_layouts(req, rest, next_body, [lay_name, ..chain])
             }
             runtime.RenderRedirect(loc, st) ->
               Error(http.response_redirect(loc, st))
             runtime.RenderNotFound(m) -> Error(http.response_text(m, 404))
-            runtime.RenderError(m) -> Error(render_failed(lay_name, m))
+            runtime.RenderError(m) -> Error(render_failed(req, lay_name, m))
           }
       }
   }

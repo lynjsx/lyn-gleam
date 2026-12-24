@@ -1,6 +1,6 @@
 %% Servers for tests, on this computer only: SMTP (with TLS), S3, Redis.
 -module(lyn_stand_ins).
--export([smtp/1, mails/0, s3/0, redis/0]).
+-export([with_mail/1, smtp/1, mails/0, s3/0, redis/0, redis_that_goes/0]).
 
 listen(Opts) ->
     {ok, L} = gen_tcp:listen(0, [binary, {active, false}, {reuseaddr, true}, {ip, {127, 0, 0, 1}} | Opts]),
@@ -34,8 +34,9 @@ smtp(Mode) ->
         server_chain => #{root => Key, intermediates => [], peer => [{extensions, [San]} | Key]},
         client_chain => #{root => Key, intermediates => [], peer => Key}}),
     Pem = public_key:pem_encode([{'Certificate', C, not_encrypted} || C <- proplists:get_value(cacerts, Client)]),
-    Ca = "/tmp/lyn-gleam-ca-" ++ os:getpid() ++ "-" ++ integer_to_list(erlang:unique_integer([positive])) ++ ".pem",
+    Ca = os:getenv("TMPDIR", "/tmp") ++ "/lyn-gleam-ca-" ++ os:getpid() ++ "-" ++ integer_to_list(erlang:unique_integer([positive])) ++ ".pem",
     ok = file:write_file(Ca, Pem),
+    put(certificates, [Ca | certificates()]),
     Tls = [{K, V} || {K, V} <- Server, K =/= cacerts] ++ [{cacerts, proplists:get_value(cacerts, Server)}, {verify, verify_none}],
     Port = serve([{packet, line}], fun(S) ->
         case Mode of
@@ -48,6 +49,12 @@ smtp(Mode) ->
         end
     end),
     {Port, list_to_binary(Ca)}.
+
+certificates() -> case get(certificates) of undefined -> []; Files -> Files end.
+
+%% Runs a test and removes the certificates that it asked for
+with_mail(Test) ->
+    try Test() after [file:delete(F) || F <- certificates()], erase(certificates) end.
 
 talk(Mod, S, Mode, Tls, Safe, Said) ->
     case Mod:recv(S, 0, 5000) of
@@ -137,13 +144,25 @@ signed(Method, Path, Hs, Body) ->
     Sum =:= Hex(crypto:hash(sha256, Body)) andalso
         Auth =:= <<"AWS4-HMAC-SHA256 Credential=AK/", Scope/binary, ", SignedHeaders=", Names/binary, ", Signature=", Sig/binary>>.
 
-%% --- Redis: GET SET DEL SADD SMEMBERS, after AUTH pw ------------------------
+%% --- Redis: GET SET DEL SADD SMEMBERS SCAN STRLEN TTL, after AUTH pw ------------------------
 
 redis() ->
     T = ets:new(redis, [public, set]),
     Port = serve([{packet, line}], fun(S) -> redis_talk(S, T, false) end),
     ets:give_away(T, whereis(init), nil),
     Port.
+
+%% Answers the first connection, and is gone
+redis_that_goes() ->
+    Me = self(),
+    spawn(fun() ->
+        {L, Port} = listen([{packet, line}]),
+        Me ! {port, self(), Port},
+        {ok, S} = gen_tcp:accept(L),
+        gen_tcp:close(L),
+        redis_talk(S, none, false)
+    end),
+    receive {port, _, Port} -> Port after 5000 -> error(no_server) end.
 
 redis_talk(S, T, In) ->
     case gen_tcp:recv(S, 0, 5000) of
@@ -168,6 +187,7 @@ redis_talk(S, T, In) ->
 
 redis_do(_, [<<"PING">>]) -> <<"+PONG\r\n">>;
 redis_do(_, [<<"SELECT">>, _]) -> <<"+OK\r\n">>;
+redis_do(T, [<<"SET">>, K, V, <<"EX">>, Seconds]) -> ets:insert(T, [{K, V}, {{ttl, K}, Seconds}]), <<"+OK\r\n">>;
 redis_do(T, [<<"SET">>, K, V | _]) -> ets:insert(T, {K, V}), <<"+OK\r\n">>;
 redis_do(T, [<<"GET">>, K]) -> case ets:lookup(T, K) of [{_, V}] -> bulk(V); _ -> <<"$-1\r\n">> end;
 redis_do(T, [<<"DEL">> | Ks]) -> [ets:delete(T, K) || K <- Ks], <<":1\r\n">>;
@@ -176,6 +196,17 @@ redis_do(T, [<<"SADD">>, K, V]) ->
     ets:insert(T, {K, [V | Old]}), <<":1\r\n">>;
 redis_do(T, [<<"SMEMBERS">>, K]) ->
     L = case ets:lookup(T, K) of [{_, X}] -> X; _ -> [] end,
-    [<<"*">>, integer_to_binary(length(L)), <<"\r\n">> | [bulk(V) || V <- L]].
+    [<<"*">>, integer_to_binary(length(L)), <<"\r\n">> | [bulk(V) || V <- L]];
+
+redis_do(T, [<<"STRLEN">>, K]) -> [{_, V}] = ets:lookup(T, K), [<<":">>, integer_to_binary(byte_size(V)), <<"\r\n">>];
+redis_do(T, [<<"TTL">>, K]) -> case ets:lookup(T, {ttl, K}) of [{_, Seconds}] -> [<<":">>, Seconds, <<"\r\n">>]; _ -> <<":-1\r\n">> end;
+%% (two keys at a time, whatever COUNT says; the cursor is how many were given)
+redis_do(T, [<<"SCAN">>, Cursor, <<"MATCH">>, Pattern | _]) ->
+    Start = binary:part(Pattern, 0, byte_size(Pattern) - 1),
+    All = lists:sort([K || {K, _} <- ets:tab2list(T), is_binary(K), binary:longest_common_prefix([K, Start]) =:= byte_size(Start)]),
+    From = binary_to_integer(Cursor),
+    Keys = lists:sublist(All, From + 1, 2),
+    Next = case From + 2 >= length(All) of true -> <<"0">>; false -> integer_to_binary(From + 2) end,
+    [<<"*2\r\n">>, bulk(Next), <<"*">>, integer_to_binary(length(Keys)), <<"\r\n">> | [bulk(K) || K <- Keys]].
 
 bulk(V) -> [<<"$">>, integer_to_binary(byte_size(V)), <<"\r\n">>, V, <<"\r\n">>].

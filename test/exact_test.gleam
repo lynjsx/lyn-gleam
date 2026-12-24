@@ -1,10 +1,10 @@
 //// A sign with a mark after it is still that sign to a browser, a file system and a database, although people see one
 //// character. (`gleam/string` sees one character, too.)
 
+import bench
 import gleam/list
 import gleam/string
 import gleeunit/should
-import lyn/app
 import lyn/batteries
 import lyn/exact
 import lyn/ffi
@@ -54,26 +54,22 @@ pub fn functions_work_as_those_of_gleam_test() {
 
 /// What a visitor sends stays inside its attribute, whatever follows the quote.
 pub fn a_quote_with_a_mark_stays_in_its_attribute_test() {
-  let dir = "build/lyn-gleam-marks-page"
-  let assert Ok(_) = ffi.mkdir_p(dir <> "/ui/pages")
-  let assert Ok(_) =
-    ffi.write_file_bin(
-      dir <> "/ui/pages/find.lyngl",
-      ffi.bin_from_utf8(
+  use b <- bench.with(
+    "marks é",
+    [
+      #(
+        "ui/pages/find.lyngl",
         "module app/pages\n\npub fn FindPage() {\n  let q = call(\"typed\")\n  return <main><input value={q} title={q} /><a href={q}>x</a><p>{q}</p></main>\n}\n",
       ),
-    )
-  ssr.register_fn("typed", fn(_) { JStr("") })
-  let id = app.create(dir)
-  app.boot(id) |> should.be_ok
-  let client = testing.client(id)
+    ],
+    fn(_) { ssr.register_fn("typed", fn(_) { JStr("") }) },
+  )
   use m <- list.each(marks)
   ssr.register_fn("typed", fn(_) { JStr("a\"" <> m <> " data-x='" <> m) })
-  let res = testing.get(client, "/find")
-  res.status |> should.equal(200)
+  let res = testing.get(b.tc, "/find")
+  bench.is(res, 200)
   let page = testing.body_str(res)
-  exact.contains(page, "value=\"a&quot;" <> m <> " data-x=&#39;" <> m <> "\"")
-  |> should.be_true
+  bench.contains(page, "value=\"a&quot;" <> m <> " data-x=&#39;" <> m <> "\"")
   exact.contains(page, "\"" <> m) |> should.be_false
   exact.contains(page, "'" <> m) |> should.be_false
 }
@@ -88,7 +84,7 @@ pub fn addresses_and_paths_with_marks_test() {
 
 /// A key can't leave its folder.
 pub fn a_storage_key_with_marks_stays_in_the_folder_test() {
-  let top = "build/lyn-gleam-marks"
+  let top = ffi.temporary_folder() <> "/lyn-gleam-marks"
   batteries.storage_register_local("marks", top <> "/disk", "", "")
   list.each(marks, fn(m) {
     list.each(["../" <> m <> "x", "a/../../" <> m <> "x"], fn(key) {

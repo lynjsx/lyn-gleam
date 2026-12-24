@@ -1,0 +1,39 @@
+module ui/components
+
+fn vl_text(row, key) {
+  return String(row[key] ?? "")
+}
+
+/// Ten thousand rows and more: only those in view, and a few around them, are in the page.
+/// <VirtualList rows={people} columns={[{ key: "name", label: "Name" }]} />
+pub fn VirtualList(rows: List, columns: List, rowHeight: Int = 40, height: Int = 460, around: Int = 6) {
+  let top = state(0)
+  let search = state("")
+  let picked = state(null)
+
+  let q = search.trim().toLowerCase()
+  let found = rows.filter(r => columns.some(c => vl_text(r, c.key).toLowerCase().includes(q)))
+  let first = Math.max(0, Math.min(top, found.length - 1) - around)
+  let shown = found.slice(first, first + Math.ceil(height / rowHeight) + 2 * around)
+
+  return (
+    <div class="ui-table">
+      <div class="ui-bar">
+        <input class="ui-input" type="search" placeholder="Search" aria-label="Search" value={search} onInput={e => { search = e.target.value; top = 0; }} />
+        <span class="ui-empty">{found.length === 0 ? "0 rows" : "Rows " + (first + 1) + "–" + (first + shown.length) + " of " + found.length}</span>
+      </div>
+      <div class="ui-row ui-empty">{columns.map(c => <span key={c.key}>{c.label}</span>)}</div>
+      <div class="ui-scroll" style={"height:" + height + "px"} onScroll={e => top = Math.floor(e.target.scrollTop / rowHeight)}>
+        <div style={"height:" + found.length * rowHeight + "px"}>
+          <div style={"transform:translateY(" + first * rowHeight + "px)"}>
+            {shown.map((r, i) => (
+              <div key={r.id ?? first + i} class={"ui-row" + (picked === (r.id ?? first + i) ? " ui-picked" : "")} style={"height:" + rowHeight + "px"} onClick={() => picked = r.id ?? first + i}>
+                {columns.map(c => <span key={c.key}>{vl_text(r, c.key)}</span>)}
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}

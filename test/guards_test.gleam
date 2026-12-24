@@ -1,5 +1,6 @@
 //// What guards a page or a server function, from the annotation in a `.lyngl` file to the answer.
 
+import bench
 import gleam/list
 import gleam/string
 import gleeunit/should
@@ -279,7 +280,7 @@ pub fn admin_panels_ask_for_their_permission_test() {
       JObj([#("id", JStr("g_wipe")), #("args", JObj([]))]),
     ).status
   }
-  // the sign-in says the same to a member as to a wrong password
+  // the password was right, but a member may not come in
   admin.use_accounts(admin.Accounts(
     attempt: fn(name, _) { Ok(person(name)) },
     admins: fn() { [] },
@@ -296,7 +297,7 @@ pub fn admin_panels_ask_for_their_permission_test() {
   auth.reset()
   permissions.reset()
   visitor |> should.equal(401)
-  found |> should.equal([#(401, 401), #(200, 403), #(200, 200)])
+  found |> should.equal([#(403, 401), #(200, 403), #(200, 200)])
 }
 
 /// A page of another site can't make a visitor's browser change something here.
@@ -334,6 +335,8 @@ pub fn the_account_of_the_settings_test() {
   app.boot(aid) |> should.equal(Ok(Nil))
   admin.reset()
   auth.reset()
+  // (sign-ins of other tests count for the limit too)
+  middleware.rate_limit_reset()
   app.enable_admin(aid, "Settings")
   admin.group("G", "", 1, "")
   admin.register(
@@ -391,11 +394,46 @@ pub fn the_account_of_the_settings_test() {
   env.unset_var("LYN_ADMIN_USER")
   admin.reset()
   auth.reset()
-  too_short |> should.equal(404)
-  wrong |> should.equal([401, 401, 401, 401])
+  too_short |> should.equal(400)
+  wrong |> should.equal([401, 401, 422, 401])
   right |> should.equal(200)
   inside |> should.equal([200, 200])
   new_session |> should.be_true
   nobody |> should.equal(JNull)
   [after_change, again, signed_out] |> should.equal([401, 200, 401])
+}
+
+/// An IPv6 visitor has a whole network of addresses and may use another one each time.
+pub fn limits_count_a_network_test() {
+  list.each(
+    [
+      #("2001:db8:1:2:3:4:5:6", "2001:db8:1:2::/64"),
+      #("2001:DB8:1:2::1", "2001:db8:1:2::/64"),
+      #("2001:db8:1:3::1", "2001:db8:1:3::/64"),
+      #("::ffff:192.0.2.7", "192.0.2.7"),
+      #("::1", "::1"),
+      #("192.0.2.7", "192.0.2.7"),
+      #("fe80::1%en0", "fe80::/64"),
+      #("unknown", "unknown"),
+      #("", ""),
+    ],
+    fn(c) { #(c.0, http.network(c.0)) |> should.equal(c) },
+  )
+  bench.clean()
+  let from = fn(address) { http.new_request("GET", "/", [], <<>>, address) }
+  let limited = middleware.rate_limit_middleware("net", 2, 60)(_, fn(_) {
+    http.response_text("ok", 200)
+  })
+  let ask = fn(address) { limited(from(address)).status }
+  list.map(
+    ["2001:db8::1", "2001:db8::2", "2001:db8::3", "2001:db8:0:1::3"],
+    ask,
+  )
+  |> should.equal([200, 200, 429, 200])
+  list.each(list.repeat(Nil, 20), fn(_) {
+    auth.signin_failed("a", from("2001:db8::1"))
+  })
+  auth.signin_allowed("b", from("2001:db8::ffff")) |> should.be_false
+  auth.signin_allowed("b", from("2001:db8:0:9::1")) |> should.be_true
+  bench.clean()
 }

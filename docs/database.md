@@ -127,7 +127,7 @@ An `Error` or a crash undoes everything. A transaction inside another is a savep
 ## Migrations
 
 ```sql
--- migrations/1766100000_create_teas.sql
+-- database/migrations/20261219_104500_create_teas.sql
 CREATE TABLE teas (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, price INTEGER NOT NULL);
 CREATE INDEX teas_price ON teas (price);
 -- down
@@ -138,9 +138,11 @@ DROP TABLE teas;
 lyngl make:migration create_teas
 lyngl migrate
 lyngl migrate:rollback
+lyngl migrate:status
 ```
 
-Files run in the order of their names, each once and in a transaction.
+Files run in the order of their names, each once and in a transaction. When one fails, it is undone, those before it stay, and the ones after it
+wait for the next `lyngl migrate`.
 
 ## Models
 
@@ -164,4 +166,6 @@ pub fn sign_up(form: JVal) -> Result(JVal, String) {
 ## Good to know
 
 - A transaction has a connection of its own. Others can read meanwhile (WAL mode), and a second writer waits up to 5 seconds.
+- Another file in the database's place while the server runs (a backup that was put back with `mv`) is read from the next statement on,
+  without a restart. A transaction that is open then ends on the old file first. The same after a damaged file is good again.
 - `PRAGMA foreign_keys` is on, if you declare `REFERENCES`.

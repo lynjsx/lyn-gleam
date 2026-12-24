@@ -117,5 +117,6 @@ The function that fetches the data asks for itself who may read it: give it a gu
 - `live(["tasks", "columns"], …)` listens to several channels.
 - Pages ask the server for news: every 1.5 seconds while things change, and down to every 10 seconds when they don't. There is no open
   connection.
+- A page never misses a change: also not one that comes while its first value is being read, or while the server starts again.
 - With a database, events are stored there, so `lyngl queue:work` in another process can publish too. Events older than a day are removed.
 - Publish after the change is written: `db.after_commit` inside a transaction.

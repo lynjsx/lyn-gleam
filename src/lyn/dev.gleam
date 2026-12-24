@@ -1,36 +1,25 @@
-//// Dev HMR (JSON source/CSS fingerprint /_lyn/hmr), Request/SQL Profiler & Dev ErrorPage.
+//// While developing: hot reloading (a fingerprint of the source and CSS at /_lyn/hmr), and the page that
+//// shows an error.
 
+import gleam/float
 import gleam/int
 import gleam/list
 import gleam/string
 import lyn/crypto
 import lyn/db.{type QueryLog}
+import lyn/env
 import lyn/exact
 import lyn/ffi
 import lyn/html
 import lyn/http.{type Request, type Response}
-import lyn/json.{type JVal, JArr, JInt, JObj, JStr}
+import lyn/json.{type JVal, JBool, JObj, JStr}
+import lyn/mask
+import lyn/source_file
+import lyn/visitor
 
 pub type HmrState {
   HmrState(root_dir: String, public_dir: String)
 }
-
-pub type ProfileEntry {
-  ProfileEntry(
-    id: String,
-    time: String,
-    method: String,
-    path: String,
-    status: Int,
-    duration_ms: Int,
-    kind: String,
-    handler: String,
-    queries: List(QueryLog),
-    error: String,
-  )
-}
-
-const prof_prefix = "profiler:"
 
 pub fn hmr_new(root_dir: String, public_dir: String) -> HmrState {
   HmrState(root_dir: root_dir, public_dir: public_dir)
@@ -97,7 +86,8 @@ fn scan_walk(
 }
 
 pub fn hmr_fingerprint(hmr: HmrState) -> JVal {
-  let code_entries = scan_fingerprint(hmr.root_dir, ["lyngl", "gleam"])
+  let code_entries =
+    scan_fingerprint(hmr.root_dir, ["gleam", ..source_file.extensions])
   let css_entries = scan_fingerprint(hmr.public_dir, ["css"])
   let code_hash =
     exact.slice(crypto.sha256_hex(string.join(code_entries, "\n")), 0, 16)
@@ -112,84 +102,77 @@ pub fn hmr_response(hmr: HmrState) -> Response {
   |> http.set_header("X-Content-Type-Options", "nosniff")
 }
 
-// --- Request & SQL Profiler ---
+// --- Errors ---
 
-pub fn profiler_new() -> String {
-  let id = "prof_" <> crypto.random_hex(6)
-  ffi.kv_put(prof_prefix <> id, [])
-  id
+/// What everybody but the developer reads about an error.
+pub const says_nothing = "Something went wrong"
+
+/// Whether the visitor may read what an error tells (its message, files, lines, SQL): in
+/// development, and at this computer. A guard that lets others into Studio changes nothing
+/// here.
+pub fn is_developer(req: Request) -> Bool {
+  !env.is_production() && visitor.is_local(req)
 }
 
-pub fn profiler_record(
-  prof_id: String,
+/// The message of an error without passwords and tokens: they are nobody's to read, the
+/// terminal's neither.
+pub fn told(message: String) -> String {
+  mask.start(message, 65_536).0 |> mask.secrets
+}
+
+/// The answer to a request that failed: with the details for the developer at this
+/// computer, and without them for everybody else. JSON for what reads JSON.
+pub fn failed(
   req: Request,
-  res: Response,
-  duration_ms: Int,
-  kind: String,
-  handler: String,
+  message: String,
   queries: List(QueryLog),
-  err_msg: String,
-) -> Nil {
-  let cur: List(ProfileEntry) = case ffi.kv_get(prof_prefix <> prof_id) {
-    Ok(v) -> ffi.unsafe_coerce(v)
-    Error(_) -> []
-  }
-  let entry =
-    ProfileEntry(
-      id: crypto.random_hex(6),
-      time: ffi.datetime_iso(),
-      method: req.method,
-      path: req.path,
-      status: res.status,
-      duration_ms: duration_ms,
-      kind: kind,
-      handler: handler,
-      queries: queries,
-      error: err_msg,
-    )
-  ffi.kv_put(prof_prefix <> prof_id, list.take([entry, ..cur], 100))
-}
-
-pub fn profiler_entries(prof_id: String) -> List(ProfileEntry) {
-  case ffi.kv_get(prof_prefix <> prof_id) {
-    Ok(v) -> ffi.unsafe_coerce(v)
-    Error(_) -> []
-  }
-}
-
-pub fn profiler_entries_jval(prof_id: String) -> JVal {
-  JArr(
-    list.map(profiler_entries(prof_id), fn(e) {
-      JObj([
-        #("id", JStr(e.id)),
-        #("time", JStr(e.time)),
-        #("method", JStr(e.method)),
-        #("path", JStr(e.path)),
-        #("status", JInt(e.status)),
-        #("durationMs", JInt(e.duration_ms)),
-        #("kind", JStr(e.kind)),
-        #("handler", JStr(e.handler)),
-        #("queryCount", JInt(list.length(e.queries))),
-        #(
-          "queries",
-          JArr(
-            list.map(e.queries, fn(q) {
-              JObj([#("sql", JStr(q.sql)), #("durationMs", JInt(q.duration_ms))])
+) -> Response {
+  let accepts = string.lowercase(http.header(req, "accept", ""))
+  let wants_json =
+    string.starts_with(req.path, "/_lyn/")
+    || string.starts_with(req.path, "/api/")
+    || {
+      exact.contains(accepts, "application/json")
+      && !exact.contains(accepts, "text/html")
+    }
+  case wants_json, is_developer(req) {
+    True, developer ->
+      http.response_json(
+        JObj([
+          #("ok", JBool(False)),
+          #(
+            "error",
+            JStr(case developer {
+              True -> message
+              False -> says_nothing
             }),
           ),
-        ),
-        #("error", JStr(e.error)),
-      ])
-    }),
+        ]),
+        500,
+      )
+    False, True -> error_page(message, req, queries)
+    False, False ->
+      case env.is_production() {
+        True -> http.response_text("Internal Server Error", 500)
+        False -> plain_page()
+      }
+  }
+}
+
+// (the titles: a page that is open shows this text over itself while it is reloaded, see
+// errorText() in runtime/hmr.js)
+fn plain_page() -> Response {
+  http.response_html(
+    "<!doctype html>\n<html lang=\"en\">\n<head><meta charset=\"utf-8\"><title>Lyn error</title></head>\n<body>\n<h1>"
+      <> says_nothing
+      <> "</h1>\n<p>The details are in the terminal of the development server, and in a browser on the developer's own computer.</p>\n</body>\n</html>\n",
+    500,
   )
+  |> http.set_header("Cache-Control", "no-store")
 }
 
-pub fn profiler_clear(prof_id: String) -> Nil {
-  ffi.kv_put(prof_prefix <> prof_id, [])
-}
-
-pub fn render_error_page(
-  err_msg: String,
+fn error_page(
+  message: String,
   req: Request,
   queries: List(QueryLog),
 ) -> Response {
@@ -197,17 +180,17 @@ pub fn render_error_page(
     queries
     |> list.map(fn(q) {
       "<li><code>"
-      <> html.escape(q.sql)
+      <> html.escape(told(q.sql))
       <> "</code> <small>("
-      <> int.to_string(q.duration_ms)
+      <> float.to_string(q.duration_ms)
       <> "ms)</small></li>"
     })
     |> string.concat
   let body =
-    "<!doctype html><html><head><meta charset=\"utf-8\"><title>Lyn-Gleam Dev Error</title><style>body{font-family:system-ui,sans-serif;background:#1e1e26;color:#e5e7eb;padding:32px;max-width:860px;margin:auto}pre{background:#111827;padding:16px;border-radius:10px;overflow:auto;color:#fca5a5}code{color:#93c5fd}</style></head><body><h1>Error on <code>"
-    <> html.escape(req.path)
+    "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Lyn error</title><style>body{font-family:system-ui,sans-serif;background:#1e1e26;color:#e5e7eb;padding:32px;max-width:860px;margin:auto}pre{background:#111827;padding:16px;border-radius:10px;overflow:auto;white-space:pre-wrap;color:#fca5a5}code{color:#93c5fd}</style></head><body><h1>Error on <code>"
+    <> html.escape(told(req.path))
     <> "</code></h1><pre>"
-    <> html.escape(err_msg)
+    <> html.escape(message)
     <> "</pre><h3>Captured SQL Queries ("
     <> int.to_string(list.length(queries))
     <> ")</h3><ul>"

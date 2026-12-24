@@ -43,7 +43,7 @@ import lyn/json.{type JVal, JBool, JNull, JStr}
 import lyn/rpc
 
 pub fn register() -> Nil {
-  // who is signed in, read again for each request
+  // who is signed in: asked in each request that wants to know, once
   auth.configure_resolver(fn() {
     case auth.session_get("user_id") {
       JNull -> JNull
@@ -331,7 +331,12 @@ pub fn read(token: String) -> Result(JVal, String) {
 ```
 
 `env.key_for` makes a key for one purpose from `APP_KEY`. `auth.jwt_issue_for("reset", …)` and `jwt_verify_for("reset", …)` make tokens that
-are good for that purpose only. `auth.jwt_revoke(token)` ends one early.
+are good for that purpose only. `auth.jwt_revoke(jti)` ends one early, by the `jti` of its claims.
+
+Revoked tokens are kept with the sign-ins, in `LYN_SESSION_FILE`. When that file is damaged or can't be read, nobody knows which tokens were
+revoked: the server says so when it starts, renames the file to `sessions.damaged-…`, and refuses every token that was made before. People sign
+in again. A file of version 0.3.4 or older counts as damaged, once, when its server was killed instead of stopped (SIGTERM): nothing in it says
+whether all revoked tokens are still there.
 
 ## OAuth
 

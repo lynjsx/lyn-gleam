@@ -21,7 +21,11 @@ import lyn/permissions
 import lyn/server
 
 pub fn sqlite_transactions_migrations_and_orm_h22_test() {
-  let tmp = "/tmp/lyn-gleam-db-" <> crypto.random_hex(4) <> ".sqlite"
+  let tmp =
+    ffi.temporary_folder()
+    <> "/lyn-gleam-db-"
+    <> crypto.random_hex(4)
+    <> ".sqlite"
   should.be_ok(db.connect("sqlite:" <> tmp))
 
   let migs = [
@@ -83,7 +87,8 @@ pub fn sqlite_transactions_migrations_and_orm_h22_test() {
   |> should.equal(["001_create_items"])
 
   db.disconnect()
-  ffi.rm_rf(tmp)
+  // (with its -wal and -shm files)
+  list.each(["", "-wal", "-shm"], fn(end) { ffi.rm_rf(tmp <> end) })
 }
 
 pub fn cache_redis_storage_s3_mailer_test() {
@@ -97,7 +102,8 @@ pub fn cache_redis_storage_s3_mailer_test() {
   |> should.equal(Error(Nil))
 
   // Local Storage signed temp URL + H-30 S3 SigV4
-  let tmp_disk = "/tmp/lyn-gleam-disk-" <> crypto.random_hex(4)
+  let tmp_disk =
+    ffi.temporary_folder() <> "/lyn-gleam-disk-" <> crypto.random_hex(4)
   batteries.storage_register_local(
     "local",
     tmp_disk,
@@ -168,7 +174,11 @@ pub fn cache_redis_storage_s3_mailer_test() {
 }
 
 pub fn queue_cron_live_rbac_uikit_lsp_test() {
-  let tmp = "/tmp/lyn-gleam-q-" <> crypto.random_hex(4) <> ".sqlite"
+  let tmp =
+    ffi.temporary_folder()
+    <> "/lyn-gleam-q-"
+    <> crypto.random_hex(4)
+    <> ".sqlite"
   should.be_ok(db.connect("sqlite:" <> tmp))
   batteries.queue_reset()
   batteries.queue_ensure_tables()
@@ -246,11 +256,12 @@ pub fn queue_cron_live_rbac_uikit_lsp_test() {
   should.be_false(permissions.allowed("billing.delete"))
 
   db.disconnect()
-  ffi.rm_rf(tmp)
+  // (with its -wal and -shm files)
+  list.each(["", "-wal", "-shm"], fn(end) { ffi.rm_rf(tmp <> end) })
 }
 
 pub fn live_beam_tcp_http_server_exchange_test() {
-  let tmp = "/tmp/lyn-gleam-tcp-" <> crypto.random_hex(4)
+  let tmp = ffi.temporary_folder() <> "/lyn-gleam-tcp-" <> crypto.random_hex(4)
   let _ = ffi.mkdir_p(tmp <> "/ui/pages")
   let _ =
     ffi.write_file_utf8(

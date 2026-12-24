@@ -1,5 +1,5 @@
 //// Self-Contained Tea Shop Example Backend (`examples/site/src/site_app.gleam`).
-//// Zero demo logic in `src/lyn/` — registered dynamically via `boot_module` in `lyn.json`.
+//// Zero demo logic in `src/lyn/` — it runs because lyn.json names it as `bootstrap`.
 
 import gleam/int
 import gleam/list

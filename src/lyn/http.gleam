@@ -219,28 +219,6 @@ fn origin_of(url: String) -> String {
   }
 }
 
-/// The name in `Host`, without the port.
-pub fn host_name(req: Request) -> String {
-  bare_host(req.host)
-}
-
-/// A host name without its port, in lower case: `[::1]:8080` is `[::1]`.
-pub fn bare_host(host: String) -> String {
-  let h = string.lowercase(host)
-  case string.starts_with(h, "[") {
-    True ->
-      case exact.split_once(h, "]") {
-        Ok(#(a, _)) -> a <> "]"
-        Error(_) -> h
-      }
-    False ->
-      case exact.split_once(h, ":") {
-        Ok(#(a, _)) -> a
-        Error(_) -> h
-      }
-  }
-}
-
 pub fn parse_cookies(raw: String) -> List(#(String, String)) {
   case string.trim(raw) {
     "" -> []
@@ -473,6 +451,11 @@ pub fn response_sse(body: String) -> Response {
   )
 }
 
+/// Whom an address counts as, for a limit: an IPv6 visitor has a whole network of them
+/// (`2001:db8:1:2::/64`), and may use another one for each request.
+@external(erlang, "lyn_http_ffi", "network")
+pub fn network(address: String) -> String
+
 pub fn response_redirect(location: String, status: Int) -> Response {
   case html.safe_redirect_location(location) {
     Ok(safe) ->
@@ -556,7 +539,12 @@ pub fn serialize_http(res: Response) -> BitArray {
       && l != "connection"
       && validate_header(h.0, h.1) == Ok(Nil)
     })
-    |> list.map(fn(h) { h.0 <> ": " <> h.1 <> "\r\n" })
+    |> list.map(fn(h) {
+      case string.lowercase(h.0) {
+        "location" -> h.0 <> ": " <> in_ascii(h.1) <> "\r\n"
+        _ -> h.0 <> ": " <> h.1 <> "\r\n"
+      }
+    })
     |> string.concat
   let head =
     "HTTP/1.1 "
@@ -569,6 +557,19 @@ pub fn serialize_http(res: Response) -> BitArray {
     <> int.to_string(body_len)
     <> "\r\nConnection: close\r\n\r\n"
   ffi.bin_concat([ffi.bin_from_utf8(head), res.body])
+}
+
+/// An address as a header can hold it: every character outside ASCII is percent-encoded,
+/// and what is encoded already stays as it is.
+fn in_ascii(address: String) -> String {
+  ffi.bin_byte_list(ffi.bin_from_utf8(address))
+  |> list.map(fn(b) {
+    case b < 128 {
+      True -> ffi.codepoint_to_utf8(b)
+      False -> "%" <> ffi.int_to_hex_byte(b)
+    }
+  })
+  |> string.concat
 }
 
 pub fn status_reason(code: Int) -> String {
@@ -584,11 +585,15 @@ pub fn status_reason(code: Int) -> String {
     403 -> "Forbidden"
     404 -> "Not Found"
     405 -> "Method Not Allowed"
+    409 -> "Conflict"
     413 -> "Payload Too Large"
     419 -> "Session Expired"
     422 -> "Unprocessable Entity"
     429 -> "Too Many Requests"
     500 -> "Internal Server Error"
+    502 -> "Bad Gateway"
+    503 -> "Service Unavailable"
+    504 -> "Gateway Timeout"
     508 -> "Loop Detected"
     _ -> "OK"
   }
@@ -601,7 +606,7 @@ pub fn serve_static_file(
   public_dir: String,
   is_head: Bool,
 ) -> Result(Response, Nil) {
-  case public_dir == "" || !ffi.is_dir(public_dir) {
+  case public_dir == "" {
     True -> Error(Nil)
     False -> {
       let decoded = html.url_decode(req_path)
@@ -618,7 +623,11 @@ pub fn serve_static_file(
             |> exact.split("/")
             |> list.filter(fn(s) { s != "" })
           let has_dotfile = list.any(segs, fn(s) { string.starts_with(s, ".") })
-          case segs == [] || has_dotfile {
+          // (every page and endpoint comes by here: one look is enough for those)
+          let named = fn() {
+            ffi.is_file(public_dir <> "/" <> string.join(segs, "/"))
+          }
+          case segs == [] || has_dotfile || !named() {
             True -> Error(Nil)
             False -> {
               let real_root = ffi.realpath(public_dir)

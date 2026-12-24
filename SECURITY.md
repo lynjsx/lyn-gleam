@@ -18,10 +18,10 @@ Security fixes are made on the latest release line only.
 
 | Version | Supported |
 |---------|-----------|
-| 0.3.x   | Yes       |
+| 0.4.x   | Yes       |
 
 ## Scope
 
-This policy covers the Gleam package `lyn_gleam` (`src/`, the `lyngl` CLI in `bin/`, the SQLite driver in `priv/sqlite/`),
-the browser runtime in `runtime/`, and editor tooling in `editors/`. The apps in
+This policy covers the Gleam package `lyn_gleam` (`src/`, the `lyngl` CLI in `bin/`, the C programs in `priv/sqlite/` and `priv/native/`),
+and the browser runtime in `runtime/`. The apps in
 `examples/` are demos: report problems in them too, but they are not supported releases.

@@ -1,110 +1,103 @@
-//// LynProject: `lyn.json` configuration, recursive `.lyngl` discovery,
+//// A Lyn project: finding its `.lyngl` files (recursively, in lyn.json's folders),
 //// file-based + `@Route` compilation & incremental mtime caching, and
-//// generic BEAM `boot_module` dynamic loader (zero demos inside `src/`).
+//// starting its own Gleam code (lyn.json's `bootstrap`).
 
+import gleam/bool
 import gleam/int
 import gleam/list
 import gleam/result
 import gleam/string
+import lyn/admin_item
 import lyn/auth
 import lyn/compiler.{type CompiledFile}
+import lyn/config
+import lyn/crud_rows
 import lyn/env
 import lyn/exact
 import lyn/ffi
-import lyn/json.{JArr, JObj}
 import lyn/lang.{type CompileError}
 import lyn/middleware
 import lyn/routing.{type RouteTable, RouteTable}
 import lyn/rpc
+import lyn/source_file
 import lyn/ssr
 
-pub type ProjectConfig {
-  ProjectConfig(
-    root_dir: String,
-    sources: List(String),
-    pages_dir: String,
-    public_dir: String,
-    cache_dir: String,
-    navigation: String,
-    boot_module: String,
-  )
-}
+pub type ProjectConfig =
+  config.ProjectConfig
 
 const mtime_prefix = "proj_mtime:"
 
-pub fn load_config(root_dir: String) -> ProjectConfig {
-  let root = strip_trailing_slash(root_dir)
-  let cfg_path = root <> "/lyn.json"
-  let parsed = case ffi.read_file_utf8(cfg_path) {
-    Ok(raw) ->
-      case json.parse(raw) {
-        Ok(v) -> v
-        Error(_) -> JObj([])
-      }
-    Error(_) -> JObj([])
-  }
-  let sources = case json.get(parsed, "sources") {
-    JArr(items) ->
-      items
-      |> list.map(json.as_str)
-      |> list.filter(fn(s) { s != "" })
-    _ -> ["ui/pages", "ui/components", "src"]
-  }
-  let pages_dir = json.get_str(parsed, "pages", "ui/pages")
-  let public_dir = json.get_str(parsed, "public", "public")
-  let cache_dir = json.get_str(parsed, "cache", ".lyn-cache")
-  let navigation = json.get_str(parsed, "navigation", "spa")
-  let boot_module = json.get_str(parsed, "boot_module", "")
-  ProjectConfig(
-    root_dir: root,
-    sources: sources,
-    pages_dir: pages_dir,
-    public_dir: public_dir,
-    cache_dir: cache_dir,
-    navigation: navigation,
-    boot_module: boot_module,
+const facts_prefix = "proj_facts:"
+
+/// What the last compilation found, for Studio.
+pub type Facts {
+  Facts(
+    files: List(String),
+    components: Int,
+    /// Those with browser code
+    interactive: Int,
+    /// The files' own server functions: name and line
+    functions: List(#(String, Int)),
+    /// Which files' browser code calls a server function
+    callers: List(#(String, String)),
   )
 }
 
-fn strip_trailing_slash(s: String) -> String {
-  case exact.length(s) > 1 && string.ends_with(s, "/") {
-    True -> strip_trailing_slash(exact.drop_end(s, 1))
-    False -> s
+pub fn facts(root_dir: String) -> Facts {
+  case ffi.kv_get(facts_prefix <> root_dir) {
+    Ok(v) -> ffi.unsafe_coerce(v)
+    Error(_) -> Facts([], 0, 0, [], [])
   }
+}
+
+fn facts_of(files: List(CompiledFile)) -> Facts {
+  let components = list.flat_map(files, fn(f) { f.components })
+  Facts(
+    files: list.map(files, fn(f) { f.file }),
+    components: list.length(components),
+    interactive: list.count(components, fn(c) { c.is_interactive }),
+    functions: list.flat_map(files, fn(f) {
+      list.map(f.server_fns, fn(s) { #(s.name, s.line) })
+    }),
+    callers: list.flat_map(files, fn(f) {
+      compiler.called_functions([f]) |> list.map(fn(name) { #(name, f.file) })
+    }),
+  )
+}
+
+pub fn load_config(root_dir: String) -> ProjectConfig {
+  config.load(root_dir)
 }
 
 pub fn resolve_path(root: String, rel: String) -> String {
-  case string.starts_with(rel, "/") {
-    True -> rel
-    False -> root <> "/" <> rel
-  }
+  config.resolve(root, rel)
 }
 
-/// Recursively discover all `*.lyngl` files under configured source dirs.
+/// The source files in the configured folders and those below them.
 pub fn discover_lyngl_files(cfg: ProjectConfig) -> List(String) {
   let dirs =
     list.map(cfg.sources, fn(s) { resolve_path(cfg.root_dir, s) })
     |> list.unique
   let pages_abs = resolve_path(cfg.root_dir, cfg.pages_dir)
-  let all_dirs = case list.contains(dirs, pages_abs) {
+  let all_dirs = case pages_abs == "" || list.contains(dirs, pages_abs) {
     True -> dirs
     False -> [pages_abs, ..dirs]
   }
   all_dirs
-  |> list.flat_map(fn(d) { walk_lyngl([d], []) })
+  |> list.flat_map(fn(d) { walk_sources([d], []) })
   |> list.unique
   |> list.sort(string.compare)
 }
 
-fn walk_lyngl(queue: List(String), acc: List(String)) -> List(String) {
+fn walk_sources(queue: List(String), acc: List(String)) -> List(String) {
   case queue {
     [] -> acc
     [dir, ..rest] ->
       case ffi.is_dir(dir) {
-        False -> walk_lyngl(rest, acc)
+        False -> walk_sources(rest, acc)
         True ->
           case ffi.list_dir(dir) {
-            Error(_) -> walk_lyngl(rest, acc)
+            Error(_) -> walk_sources(rest, acc)
             Ok(names) -> {
               let #(nq, na) =
                 list.fold(names, #(rest, acc), fn(st, name) {
@@ -124,7 +117,7 @@ fn walk_lyngl(queue: List(String), acc: List(String)) -> List(String) {
                       case ffi.is_dir(full) {
                         True -> #(list.append(q, [full]), a)
                         False ->
-                          case string.ends_with(name, ".lyngl") {
+                          case source_file.is(name) {
                             True -> #(q, [full, ..a])
                             False -> st
                           }
@@ -132,7 +125,7 @@ fn walk_lyngl(queue: List(String), acc: List(String)) -> List(String) {
                     }
                   }
                 })
-              walk_lyngl(nq, na)
+              walk_sources(nq, na)
             }
           }
       }
@@ -188,12 +181,107 @@ fn compile_with(
         list.reverse(sources),
         known(cfg),
       ))
-      case idle_guards(cfg, compiled) {
+      case list.append(idle_guards(cfg, compiled), crowded(cfg, compiled)) {
         [] -> Ok(compiled)
         errs -> Error(errs)
       }
     }
     _ -> Error(errs)
+  }
+}
+
+/// Checks a file that isn't in the project yet as a part of it. Only what is wrong in
+/// that file counts: a mistake in another one is no reason to refuse it.
+pub fn check_new(
+  cfg: ProjectConfig,
+  file: String,
+  source: String,
+) -> Result(Nil, List(CompileError)) {
+  let others =
+    discover_lyngl_files(cfg)
+    |> list.filter(fn(f) { f != file })
+    |> list.filter_map(fn(f) {
+      use text <- result.try(ffi.read_file_utf8(f) |> result.replace_error(Nil))
+      lang.parse_file(text, f)
+      |> result.replace(#(f, text))
+      |> result.replace_error(Nil)
+    })
+  // (the last one, so that a name that is there twice is this file's mistake)
+  case
+    compiler.compile_all(list.append(others, [#(file, source)]), known(cfg))
+  {
+    Ok(compiled) -> own_mistakes(crowded(cfg, compiled), file)
+    Error(errs) -> own_mistakes(errs, file)
+  }
+}
+
+fn own_mistakes(
+  errs: List(CompileError),
+  file: String,
+) -> Result(Nil, List(CompileError)) {
+  case list.filter(errs, fn(e) { e.file == file }) {
+    [] -> Ok(Nil)
+    own -> Error(own)
+  }
+}
+
+/// Two pages at one address, two layouts or two pages for what isn't found in one folder:
+/// only one of them would ever be shown. Each error names both files.
+fn crowded(
+  cfg: ProjectConfig,
+  files: List(CompiledFile),
+) -> List(CompileError) {
+  let pages = resolve_path(cfg.root_dir, cfg.pages_dir)
+  let places =
+    list.flat_map(files, fn(f) {
+      let is_page = is_page_file(f.file, pages)
+      let rel = rel_path(f.file, pages)
+      use c, i <- list.index_map(f.components)
+      let types = list.map(c.params, fn(p) { #(p.name, p.param_type) })
+      let addresses = case c.routes, is_page && i == 0 {
+        [], True -> [routing.file_path_to_pattern(rel)]
+        routes, _ -> routes
+      }
+      let of_folder = case i == 0 && !is_page && is_under_dir(f.file, pages) {
+        False -> []
+        True ->
+          case string.lowercase(basename_no_ext(rel)) {
+            "layout" -> [
+              #("layout in " <> parent_dir(rel), fn(first) {
+                "This folder has a layout already: " <> first
+              }),
+            ]
+            "not_found" | "notfound" | "404" -> [
+              #("404 in " <> parent_dir(rel), fn(first) {
+                "This folder has a page for what isn't found already: " <> first
+              }),
+            ]
+            _ -> []
+          }
+      }
+      list.map(addresses, fn(a) {
+        #(routing.shape(a, types), fn(first) {
+          c.name
+          <> " has the address "
+          <> routing.normalize_pattern(a)
+          <> ", and so has the page in "
+          <> first
+        })
+      })
+      |> list.append(of_folder)
+      |> list.map(fn(place) { #(place.0, #(f.file, c.name, c.line, place.1)) })
+    })
+    |> list.flatten
+  use #(place, #(file, name, line, says)) <- list.filter_map(places)
+  case list.key_find(places, place) {
+    Ok(#(first_file, first, _, _)) if first != name || first_file != file ->
+      Ok(lang.CompileError(
+        file,
+        line,
+        1,
+        says(rel_path(first_file, cfg.root_dir)),
+      ))
+    _ -> Error(Nil)
   }
 }
 
@@ -253,13 +341,16 @@ fn known(cfg: ProjectConfig) -> compiler.Known {
       list.flatten([
         // those of the pages are found while compiling
         rpc.all()
-          |> list.filter(fn(r) { !string.ends_with(r.source_file, ".lyngl") })
+          |> list.filter(fn(r) { !source_file.is(r.source_file) })
           |> list.map(fn(r) { r.name }),
         named("rpc\\w*\\(\\s*\"([A-Za-z0-9_]+)\""),
         named("RpcSpec\\(\\s*(?:name:\\s*)?\"([A-Za-z0-9_]+)\""),
       ]),
     ),
-    call_fns: names("register_fn", ssr.registered_fns()),
+    call_fns: names(
+      "register_fn",
+      list.append(crud_rows.names, ssr.registered_fns()),
+    ),
     middlewares: names("register_named", middleware.names()),
     gates: names("define_gate", auth.gate_names()),
   )
@@ -291,7 +382,9 @@ pub fn refresh(
 ) -> Result(#(RouteTable, Bool), List(CompileError)) {
   let files = discover_lyngl_files(cfg)
   // a component's attributes matter to the files that use it, so files compile together
-  let stamp = list.map(files, fn(f) { #(f, ffi.file_mtime(f)) })
+  // (the size: a file's time has whole seconds, and an editor saves twice in one)
+  let stamp =
+    list.map(files, fn(f) { #(f, ffi.file_mtime(f), ffi.file_size(f)) })
   let key = mtime_prefix <> proj_id
   let same = case force, ffi.kv_get(key) {
     False, Ok(v) -> ffi.unsafe_coerce(v) == stamp
@@ -396,6 +489,11 @@ pub fn refresh(
             })
           let tbl3 =
             RouteTable(..tbl2, root_layout: root_layout, not_found: not_found)
+          ffi.kv_put(facts_prefix <> cfg.root_dir, facts_of(compiled_list))
+          admin_item.set_functions(
+            cfg.root_dir,
+            compiler.admin_functions(compiled_list),
+          )
           rpc.set_exposed(
             cfg.root_dir,
             compiler.called_functions(compiled_list),
@@ -410,12 +508,11 @@ pub fn refresh(
 }
 
 pub fn is_under_dir(file: String, dir: String) -> Bool {
-  let pfx = strip_trailing_slash(dir) <> "/"
-  string.starts_with(file, pfx)
+  dir != "" && string.starts_with(file, config.strip_trailing_slash(dir) <> "/")
 }
 
 pub fn rel_path(file: String, dir: String) -> String {
-  let pfx = strip_trailing_slash(dir) <> "/"
+  let pfx = config.strip_trailing_slash(dir) <> "/"
   case string.starts_with(file, pfx) {
     True -> exact.drop_start(file, exact.length(pfx))
     False -> file
@@ -423,14 +520,7 @@ pub fn rel_path(file: String, dir: String) -> String {
 }
 
 pub fn basename_no_ext(path: String) -> String {
-  let name = case exact.split(path, "/") |> list.reverse {
-    [last, ..] -> last
-    [] -> path
-  }
-  case string.ends_with(name, ".lyngl") {
-    True -> exact.drop_end(name, 6)
-    False -> name
-  }
+  source_file.name(path)
 }
 
 pub fn parent_dir(rel: String) -> String {
@@ -507,67 +597,51 @@ fn write_build_cache(cfg: ProjectConfig, files: List(CompiledFile)) -> Nil {
   }
 }
 
-/// Generic BEAM dynamic project boot loader.
-/// If a project defines `boot_module` in `lyn.json` (and has a `gleam.toml`),
-/// ensures its BEAM artifacts are built, adds all `build/dev/erlang/*/ebin` dirs
-/// to the Erlang code path, and invokes `<boot_module>:boot(app_id, root_dir)`.
+/// Runs lyn.json's `bootstrap`: builds the project's Gleam code when it has a
+/// `gleam.toml`, adds its compiled packages to the code path, and calls
+/// `boot(app_id, project_dir)` of that module.
 pub fn load_project_boot(
   app_id: String,
   cfg: ProjectConfig,
 ) -> Result(Nil, String) {
-  case cfg.boot_module == "" {
-    True -> Ok(Nil)
-    False -> {
-      let toml = cfg.root_dir <> "/gleam.toml"
-      let build_erlang = cfg.root_dir <> "/build/dev/erlang"
-      // `gleam build` is quick when nothing changed, and without it the app would run
-      // on old code. A server without the gleam tool runs what was built before.
-      let built = has_beam_for(build_erlang, cfg.boot_module)
-      let can_build =
-        ffi.file_exists(toml)
-        && { ffi.has_program("gleam") || !built }
-        && env.get("LYN_PREBUILT", "") != "1"
-      let build_res = case can_build {
-        False -> Ok(Nil)
-        True -> {
-          let #(code, out) = ffi.run_in(cfg.root_dir, "gleam", ["build"])
-          case code == 0 {
-            True -> Ok(Nil)
-            False ->
-              Error(
-                "Failed to compile project boot module ("
-                <> cfg.boot_module
-                <> "): "
-                <> out,
-              )
-          }
-        }
+  use <- bool.guard(cfg.bootstrap == "", Ok(Nil))
+  let module = config.module_of(cfg.bootstrap)
+  let build_erlang = cfg.root_dir <> "/build/dev/erlang"
+  // `gleam build` is quick when nothing changed, and without it the app would run
+  // on old code. A server without the gleam tool runs what was built before.
+  let built = beam_folder(build_erlang, module) != Error(Nil)
+  let there = ffi.is_file(cfg.root_dir <> "/" <> cfg.bootstrap)
+  use <- bool.guard(
+    !built && !there,
+    Error("lyn.json's bootstrap doesn't exist: " <> cfg.bootstrap),
+  )
+  let can_build =
+    ffi.is_file(cfg.root_dir <> "/gleam.toml")
+    && { ffi.has_program("gleam") || !built }
+    && env.get("LYN_PREBUILT", "") != "1"
+  use _ <- result.try(case can_build {
+    False -> Ok(Nil)
+    True ->
+      case ffi.run_in(cfg.root_dir, "gleam", ["build"]) {
+        #(0, _) -> Ok(Nil)
+        #(_, out) -> Error("The app's Gleam code doesn't build:\n" <> out)
       }
-      case build_res {
-        Error(e) -> Error(e)
-        Ok(_) -> {
-          load_all_ebin_dirs(build_erlang)
-          ffi.call_dynamic_boot(cfg.boot_module, app_id, cfg.root_dir)
-        }
-      }
-    }
+  })
+  load_all_ebin_dirs(build_erlang)
+  case beam_folder(build_erlang, module) {
+    Ok(ebin) -> ffi.call_dynamic_boot(ebin, module, app_id, cfg.root_dir)
+    Error(_) ->
+      Error(
+        cfg.bootstrap
+        <> " isn't compiled: the project needs a gleam.toml (`lyngl new` writes one)",
+      )
   }
 }
 
-fn has_beam_for(build_erlang: String, mod_name: String) -> Bool {
-  case ffi.is_dir(build_erlang) {
-    False -> False
-    True ->
-      case ffi.list_dir(build_erlang) {
-        Error(_) -> False
-        Ok(pkgs) ->
-          list.any(pkgs, fn(p) {
-            ffi.file_exists(
-              build_erlang <> "/" <> p <> "/ebin/" <> mod_name <> ".beam",
-            )
-          })
-      }
-  }
+fn beam_folder(build_erlang: String, module: String) -> Result(String, Nil) {
+  result.unwrap(ffi.list_dir(build_erlang), [])
+  |> list.map(fn(package) { build_erlang <> "/" <> package <> "/ebin" })
+  |> list.find(fn(ebin) { ffi.is_file(ebin <> "/" <> module <> ".beam") })
 }
 
 fn load_all_ebin_dirs(build_erlang: String) -> Nil {

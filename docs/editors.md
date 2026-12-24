@@ -18,7 +18,7 @@ languages and starts their servers.
 Neovim 0.11 or newer, in `init.lua`:
 
 ```lua
-vim.filetype.add({ extension = { lyngl = 'lyngl' } })
+vim.filetype.add({ extension = { lyngl = 'lyngl', lgleam = 'lyngl' } })
 vim.lsp.config('lyngl', { cmd = { 'lyngl', 'lsp' }, filetypes = { 'lyngl' }, root_markers = { 'lyn.json' } })
 vim.lsp.enable('lyngl')
 vim.treesitter.language.register('gleam', 'lyngl')
@@ -46,5 +46,5 @@ grammar = "gleam"
 
 ```bash
 printf 'Content-Length: 58\r\n\r\n{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' | lyngl lsp
-# {"jsonrpc":"2.0","id":1,"result":{"serverInfo":{"name":"lyngl","version":"0.3.4"},…
+# {"jsonrpc":"2.0","id":1,"result":{"serverInfo":{"name":"lyngl","version":"0.4.0"},…
 ```

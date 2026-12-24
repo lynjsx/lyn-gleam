@@ -135,13 +135,16 @@ pub fn kanban_example_full_parity_and_studio_admin_hmr_test() {
   testing.get(tc, "/_lyn/studio").status |> should.equal(200)
   testing.get(tc, "/_lyn/studio/api/overview").status |> should.equal(200)
   // The console asks for an administrator, also while developing
-  testing.get(tc, "/_lyn/admin").status |> should.equal(401)
-  testing.admin_api(tc, "GET", "/overview", JNull).status |> should.equal(401)
+  testing.get(tc, "/_lyn/admin")
+  |> testing.body_str
+  |> string.contains("id=\"admin-login-form\"")
+  |> should.be_true
+  testing.admin_api(tc, "GET", "/schema", JNull).status |> should.equal(401)
   testing.admin_login(tc, "alice@corp.com", "wrong").status |> should.equal(401)
   testing.admin_login(tc, "maya@sprintflow.io", "demo1234").status
   |> should.equal(200)
   testing.get(tc, "/_lyn/admin").status |> should.equal(200)
-  let r_adm = testing.admin_api(tc, "GET", "/overview", JNull)
+  let r_adm = testing.admin_api(tc, "GET", "/schema", JNull)
   r_adm.status |> should.equal(200)
   should.be_true(string.contains(testing.body_str(r_adm), "SprintFlow Admin"))
 
@@ -315,7 +318,7 @@ pub fn coop_example_full_parity_and_browser_test() {
 
 /// The demo keeps its database in a folder of this test, not in the project.
 fn own_data(run: fn() -> a) -> a {
-  let dir = "/tmp/lyn-gleam-demo-" <> crypto.random_hex(6)
+  let dir = ffi.temporary_folder() <> "/lyn-gleam-demo-" <> crypto.random_hex(6)
   env.set_var("LYN_DATA_DIR", dir)
   ffi.ensure(run, fn() {
     db.disconnect()

@@ -221,7 +221,11 @@ pub fn rate_limit_middleware(
 ) -> Middleware {
   fn(req: Request, next: Next) {
     let check =
-      rate_limit_hit(scope <> ":" <> req.remote_addr, max_hits, window_sec)
+      rate_limit_hit(
+        scope <> ":" <> http.network(req.remote_addr),
+        max_hits,
+        window_sec,
+      )
     case check.allowed {
       False ->
         http.response_json(

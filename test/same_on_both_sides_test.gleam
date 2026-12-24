@@ -41,7 +41,9 @@ const expressions = [
   "xs.concat([4]).join()", "[1, [2, 3]].join()", "xs",
   "[\"a\", null, true, \"b\"]", "Object.keys(o).join()",
   "Object.values({ p: 1, q: 2 }).join()", "{ ...o, a: 2 }.a",
-  "JSON.stringify(o)", "Object.entries({ p: 1 }).length",
+  "JSON.stringify(o)", "JSON.stringify(o.nothing)",
+  "JSON.stringify([o.nothing])", "JSON.stringify({ a: o.nothing })",
+  "Object.entries({ p: 1 }).length",
   // Gleam's own
   "case n { 1 | 2 -> \"few\" 3 -> \"three\" _ -> \"many\" }",
   "case s { x if n > 5 -> x _ -> \"else\" }",
@@ -52,6 +54,57 @@ const expressions = [
   "initials(\"Ana Maria Cruz\")", "Number(\"12.50\")", "Number(\"\")",
   "Number(\"x\") || 0", "parseInt(\"42px\")", "String(null)", "String([1, 2])",
   "encodeURIComponent(\"a b&é/\")", "shared(n)",
+  // characters and numbers by their code
+  "\"\\u{1F600}!\"", "\"\\u00e9\\uD83D\\uDE00\"", "\"a\\tb\\n\".length",
+  "0xFF + 1", "1_000 + 1", "1.5e3",
+  // kinds, and what is the same as what
+  "typeof n", "typeof s", "typeof xs", "typeof null", "typeof o.nothing",
+  "typeof true", "typeof (x => x)", "null == o.nothing", "null === o.nothing",
+  "true == 1", "[1] == 1", "[3, 1] == \"3,1\"", "o == \"[object Object]\"",
+  "xs == xs", "\"\" + o", "true + 1", "null + 1", "\"\" + null + o.nothing",
+  "true && false", "+\"7\"", "+\"\"", "+true", "\"5\" - 2", "\"x\" * 2",
+  "5 % 2.5", "[] + 1", "1.5 === 1.5", "1 < \"x\"",
+  // more of lists
+  "xs.at(-1)", "xs.at(0)", "xs.at(9)", "xs.findIndex(x => x == 1)",
+  "xs.findIndex(x => x == 7)", "xs.find(x => x > 50)", "xs.indexOf(7)",
+  "xs.flatMap(x => [x, x + 1]).join()", "[1, [2, [3]]].flat().length",
+  "xs.reduce((a, b) => a + b)", "[].reduce((a, b) => a + b, \"none\")",
+  "xs.toString()", "[1, null, 2].join(\"-\")", "xs.slice(-2).join()",
+  "xs.map((x, i) => i + \":\" + x).join()", "[true, false].join()",
+  "[2, 1].sort((a, b) => 0).join()", "[...\"añ𝒳\"].join(\"-\")",
+  // more of text
+  "s.trimStart()", "s.trimEnd()", "\"abc\".at(-1)", "\"abc\".at(5)",
+  "\"abc\".charAt(7)", "\"abc\".charAt(-1)", "\"a\".padEnd(3, \"xy\")",
+  "\"a\".padEnd(3) + \"|\"", "\"a\".padStart(3) + \"|\"",
+  "\"abcd\".padStart(2, \"x\")", "\"abc\".startsWith(\"ab\")",
+  "\"abc\".endsWith(\"bc\")", "\"abc\".indexOf(\"z\")",
+  "\"a-b\".replace(\"x\", \"y\")", "\"a-b-c\".replaceAll(\"-\", \"\")",
+  "\"abcd\".substring(3, 1)", "\"abcd\".substring(-2, 2)",
+  "\"abcd\".substring(2)", "\"a\".concat(\"b\", 1)", "s.toString()",
+  "\"abc\".split(\"\").join(\"-\")", "\"abc\".split().length", "lower(\"ÀB\")",
+  "\"ÀB\".toLowerCase()", "(12).toString()", "(1.25).toFixed(1)",
+  "(2).toFixed()",
+  // more of numbers
+  "Math.ceil(1.2)", "Math.ceil(-1.2)", "Math.trunc(-1.7)", "Math.sign(-3)",
+  "Math.sign(0)", "Math.sign(4)", "Math.sqrt(9)", "Math.sqrt(-1)",
+  "Math.pow(2, 10)", "Math.pow(2, -1)", "Math.pow(\"x\", 2)",
+  "Math.min(4, n, 9)", "parseFloat(\"1.5e2kg\")", "parseFloat(\"kg\")",
+  "isNaN(\"x\")", "isNaN(\"4\")", "Boolean(\"\")", "Boolean(\"0\")",
+  "Number(true)", "Number(null)", "Number()", "String()", "Number(\" 12 \")",
+  "Number(\"0x1f\")", "parseInt(\"x\")",
+  // more of objects
+  "Object.assign({ a: 1 }, { a: 2, c: 3 }).a", "Array.isArray(xs)",
+  "Array.isArray(o)", "Object.keys([5, 6]).join()", "Object.keys({}).length",
+  "JSON.stringify({ a: null, b: o.nothing, c: [1.5, \"é\\n\"] })",
+  "{ a: 1, \"b c\": 2, 3: 4 }[\"b c\"]", "{ n }.n", "{ 'q': 1 }['q']",
+  "((a, b) => b)(1)", "((a) => { let b = a * 2 return b + 1 })(4)",
+  "o?.b?.c?.toUpperCase()", "o.nothing?.toUpperCase()",
+  // patterns
+  "case -n { -3 -> \"minus\" _ -> \"else\" }",
+  "case n - 3.5 { -0.5 -> \"half\" _ -> \"else\" }",
+  "case o.b.c { \"y\" -> 1 \"x\" -> 2 _ -> 3 }",
+  "case o.nothing { Nil -> \"nil\" _ -> \"some\" }",
+  "case n { x if x > 5 -> \"big\" x if x > 2 -> { \"mid\" } _ -> \"small\" }",
 ]
 
 /// A name, declarations, and what is returned. `n` goes from 0 to 1 to 2.
@@ -102,6 +155,36 @@ const ifs = [
     "Loop",
     "let all = []\n for (const x of [1, 2, 3]) { if (x > n) all = [...all, x]; }",
     "<ul>{all.map(x => <li key={x}>{x}</li>)}</ul>",
+  ),
+  #(
+    "Counted",
+    "let t = \"\"\n for (let i = 0; i < 6; i++) { if (i == 1) continue; if (i > 3 + n) { break } t += i }",
+    "<i>{t}</i>",
+  ),
+  #(
+    "WhileLoop",
+    "let i = 10\n let t = 0\n while (i > n) { i -= 2; if (i == 4) { continue } t = t + i; if (t > 14) break }",
+    "<i>{t} {i}</i>",
+  ),
+  #(
+    "Assigns",
+    "let a = n\n a *= 3\n a /= 2\n let b = null\n b ??= n\n let c = 0\n c ||= n + 1\n let d = n\n d &&= \"set\"\n let e = 5\n --e",
+    "<i>{a} {b} {c} {d} {e}</i>",
+  ),
+  #(
+    "ReturnInLoop",
+    "for (const x of [5, 1, 2]) { if (x == n) { return <b>found {x}</b> } }",
+    "<i>none</i>",
+  ),
+  #(
+    "Attributes",
+    "",
+    "<div><a aria-busy={n == 1} class={[\"a\", n == 1 && \"b\"]} style={{ color: \"red\", width: n }}>x</a><input type=\"text\" disabled /></div>",
+  ),
+  #(
+    "Lists",
+    "",
+    "<div>{[1, 2].map(x => <><b>{x}</b>{n}</>)}{[n, null, false, \"t\"]}{n == 2 ? <><i>f</i>g</> : \"h\"}</div>",
   ),
 ]
 

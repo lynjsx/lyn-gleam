@@ -86,9 +86,10 @@ pub fn the_code_in_the_guides_compiles_test() {
 }
 
 /// A guide's files go to a folder that depends on their text, so that a snippet which
-/// was taken out of a guide isn't checked along.
+/// was taken out of a guide isn't checked along. With the version in it: Gleam's
+/// manifest.toml in there holds on to the one it was made with.
 fn stamp(text: String) -> String {
-  string.slice(ffi.sha256_hex(text), 0, 8)
+  string.slice(ffi.sha256_hex(batteries.version <> text), 0, 8)
 }
 
 pub fn the_gleam_code_in_the_guides_builds_test() {
