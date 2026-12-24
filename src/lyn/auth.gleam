@@ -18,6 +18,8 @@ import lyn/redact
 
 const cur_secure_key = "cur_secure"
 
+const cur_request_key = "lyn_auth_request"
+
 const cur_sid_key = "cur_session_id"
 
 const cur_pending_cookie_key = "cur_session_cookie"
@@ -83,9 +85,17 @@ pub fn session_reset() -> Nil {
   ffi.pdict_del(cur_pending_cookie_key)
 }
 
+/// The request that is being answered, for a function that a page calls with `call(…)`.
+pub fn request() -> Result(Request, Nil) {
+  ffi.pdict_get(cur_request_key)
+  |> result.map(ffi.unsafe_coerce)
+  |> result.replace_error(Nil)
+}
+
 /// Finds the visitor's session. A visitor without one gets none until something is
 /// stored, so visits alone don't fill the memory. Returns the id, or "".
 pub fn session_start(req: Request) -> String {
+  ffi.pdict_put(cur_request_key, req)
   let sid = http.cookie(req, "lyn_session", "")
   ffi.pdict_put(cur_secure_key, req.scheme == "https")
   ffi.pdict_del(cur_pending_cookie_key)

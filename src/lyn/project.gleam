@@ -406,6 +406,7 @@ pub fn refresh(
               root_layout: "",
               not_found: "",
               navigation_mode: cfg.navigation,
+              app_name: shown_name(cfg),
             )
           // Pass 1: Register all compiled components + explicit @Route pages + collect dir layouts
           let #(tbl1, dir_layouts, root_layout, not_found) =
@@ -658,6 +659,23 @@ fn load_all_ebin_dirs(build_erlang: String) -> Nil {
           False -> Nil
         }
       })
+  }
+}
+
+fn last_of(path: String) -> String {
+  result.unwrap(list.last(exact.split(path, "/")), "")
+}
+
+/// lyn.json's name, else .env's APP_NAME, else the folder's.
+fn shown_name(cfg: ProjectConfig) -> String {
+  case cfg.name, env.get("APP_NAME", "") {
+    "", "" ->
+      last_of(case cfg.root_dir {
+        "" | "." -> ffi.cwd()
+        root -> root
+      })
+    "", name -> name
+    name, _ -> name
   }
 }
 

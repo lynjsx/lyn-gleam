@@ -1216,6 +1216,17 @@ pub fn old_and_odd_files_test() {
   )
   list.length(messages(b)) |> should.equal(1)
   ffi.is_file(folder <> old <> "-00000000.json") |> should.be_false
+  // A file with another name isn't Lyn's: it stays, however old it is
+  let others = ["1-report.json", "a.json", "notes.tmp", old <> "-x.json"]
+  list.each(others, fn(name) {
+    ffi.write_file_utf8(folder <> name, text) |> should.be_ok
+    make_old(folder <> name)
+  })
+  messages(b)
+  post(b, "mail/clear", []).0 |> should.equal(200)
+  ffi.list_dir(folder)
+  |> result.map(list.sort(_, string.compare))
+  |> should.equal(Ok(list.sort(others, string.compare)))
 }
 
 pub fn no_mail_in_production_test() {

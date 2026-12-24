@@ -12,41 +12,51 @@ import lyn/env
 import lyn/exact
 import lyn/ffi
 import lyn/json.{JStr}
+import lyn/source_file
 
-/// Writes a new project into a folder that is empty or isn't there. Gives its files.
+/// The folders of priv/starters that make up a preset. Of two files with the same name the
+/// later folder's counts.
+const presets = [
+  #("default", ["base", "account"]),
+  #("minimal", ["base"]),
+  #("api", ["base", "api"]),
+  #("saas", ["base", "account", "saas"]),
+]
+
+/// Writes a new project into a folder that is empty, holds only `.git`, or isn't there.
+/// Gives its files.
 pub fn new_project(
   folder: String,
   framework: String,
   extension: String,
+  preset: String,
 ) -> Result(List(String), String) {
   use <- bool.guard(
     ffi.file_exists(folder) && !ffi.is_dir(folder),
     Error(folder <> " is a file"),
   )
-  use <- bool.guard(
-    result.unwrap(ffi.list_dir(folder), []) != [],
-    Error(folder <> " isn't empty"),
+  let there =
+    result.unwrap(ffi.list_dir(folder), [])
+    |> list.filter(fn(name) { name != ".git" })
+  use <- bool.guard(there != [], Error(folder <> " isn't empty"))
+  use folders <- result.try(
+    list.key_find(presets, preset)
+    |> result.replace_error("There is no preset " <> preset),
   )
   let name = app_name(folder)
+  use starter <- result.try(starter_files(folders, folder, name, extension))
   let files =
-    list.append(
-      [
-        #("lyn.json", config.standard_file(name, extension)),
-        #(".gitignore", gitignore),
-        #("gleam.toml", gleam_toml(package_name(folder), framework)),
-        #("src/boot.gleam", boot),
-        #("ui/pages/layout." <> extension, layout),
-        #("ui/pages/index." <> extension, index),
-        #("ui/components/greeter." <> extension, greeter),
-        #("public/app.css", css),
-        #("test/" <> package_name(folder) <> "_test.gleam", app_test),
-        #("database/migrations/.gitkeep", ""),
-      ],
-      case manifest(framework) {
-        Ok(text) -> [#("manifest.toml", text)]
-        Error(_) -> []
-      },
-    )
+    [
+      #("lyn.json", config.standard_file(name, extension)),
+      #(".gitignore", gitignore),
+      #("gleam.toml", gleam_toml(package_name(folder), framework)),
+      #("database/migrations/.gitkeep", ""),
+    ]
+    |> list.append(starter)
+    |> list.append(case manifest(framework) {
+      Ok(text) -> [#("manifest.toml", text)]
+      Error(_) -> []
+    })
   use _ <- result.try(
     list.try_each(files, fn(f) {
       ffi.write_file_utf8(folder <> "/" <> f.0, f.1)
@@ -61,6 +71,94 @@ pub fn new_project(
   list.map(files, fn(f) { f.0 })
   |> list.append([".env"])
   |> list.sort(string.compare)
+}
+
+/// Whether apps of this preset start with /login and /register.
+pub fn has_sign_in(preset: String) -> Bool {
+  list.key_find(presets, preset)
+  |> result.unwrap([])
+  |> list.contains("account")
+}
+
+/// The files of a preset under their names in the app, filled in.
+fn starter_files(
+  folders: List(String),
+  folder: String,
+  name: String,
+  extension: String,
+) -> Result(List(#(String, String)), String) {
+  let root = ffi.priv_dir() <> "/starters/"
+  let found =
+    list.fold(folders, [], fn(found, preset) {
+      ffi.walk_files(root <> preset)
+      |> list.fold(found, fn(found, file) {
+        let place = exact.drop_start(file, exact.length(root <> preset) + 1)
+        list.key_set(found, place, file)
+      })
+    })
+    |> list.sort(fn(a, b) { string.compare(a.0, b.0) })
+  use <- bool.guard(found == [], Error("The starters are missing: " <> root))
+  let saas = list.contains(folders, "saas")
+  use #(files, _) <- result.map(
+    list.try_fold(found, #([], []), fn(done, entry) {
+      let #(files, times) = done
+      use text <- result.map(ffi.read_file_utf8(entry.1))
+      let #(place, times) = target(entry.0, folder, extension, times)
+      #([#(place, filled(text, name, saas)), ..files], times)
+    }),
+  )
+  list.reverse(files)
+}
+
+/// `1_create_users.sql`, `2_create_projects.sql`: they get the time, in that order.
+fn target(
+  place: String,
+  folder: String,
+  extension: String,
+  times: List(String),
+) -> #(String, List(String)) {
+  case exact.split_once(place, "database/migrations/") {
+    Ok(#(_, numbered)) -> {
+      let what = exact.drop_start(numbered, 2)
+      let file = ffi.migration_time(times) <> "_" <> what
+      #("database/migrations/" <> file, [file, ..times])
+    }
+    Error(_) if place == "test/app_test.gleam" -> #(
+      "test/" <> package_name(folder) <> "_test.gleam",
+      times,
+    )
+    Error(_) ->
+      case source_file.is(place) {
+        True -> #(
+          source_file.without_extension(place) <> "." <> extension,
+          times,
+        )
+        False -> #(place, times)
+      }
+  }
+}
+
+fn filled(text: String, name: String, saas: Bool) -> String {
+  let #(links, modules, register) = case saas {
+    True -> #(
+      "      <p><a href=\"/projects\">Projects</a> · <a href=\"/settings\">Settings</a></p>\n",
+      "import projects\n",
+      "  projects.register()\n",
+    )
+    False -> #("", "", "")
+  }
+  exact.replace(text, "{{name}}", in_markup(name))
+  |> exact.replace("{{links}}", links)
+  |> exact.replace("{{modules}}", modules)
+  |> exact.replace("{{register}}", register)
+}
+
+/// A folder's name can have anything in it: in the page's source it is a text, not code.
+fn in_markup(name: String) -> String {
+  case ffi.regex_match(name, "\\A[\\p{L}\\p{N} ]*\\z") {
+    True -> name
+    False -> "your new app"
+  }
 }
 
 /// "my-shop" is "My Shop".
@@ -101,6 +199,7 @@ const gitignore =
   ".env
 .lyn-cache/
 /build/
+/dist/
 /database/*.sqlite*
 /storage/
 erl_crash.dump
@@ -161,113 +260,3 @@ gleam_stdlib = { version = \">= 1.0.0 and < 2.0.0\" }
 lyn_gleam = { path = " <> quoted(framework) <> " }
 "
 }
-
-const boot =
-  "//// Runs when the app starts, before the first request (lyn.json's \"bootstrap\").
-
-import lyn/app
-import lyn/http
-import lyn/json.{JBool, JObj}
-import lyn/rpc
-
-/// The database of lyn.json opens by itself on the first query. What else an app needs
-/// from the start belongs here: endpoints, sign-in, jobs, permissions.
-pub fn boot(app_id: String, _project_dir: String) -> Nil {
-  let open = rpc.empty_attrs()
-  app.add_endpoint(app_id, \"GET\", \"/api/health\", \"health\", open, [], health)
-}
-
-fn health(_req, _params) -> http.Response {
-  http.response_json(JObj([#(\"ok\", JBool(True))]), 200)
-}
-"
-
-const app_test =
-  "//// `lyngl test` runs this program. When a check in it fails, so do the tests.
-
-import gleam/io
-import gleam/string
-import lyn/app
-import lyn/json.{JStr}
-import lyn/testing
-
-pub fn main() -> Nil {
-  let id = app.create(\".\")
-  let assert Ok(_) = app.boot(id)
-  let visitor = testing.client(id)
-
-  let home = testing.get(visitor, \"/\")
-  assert home.status == 200
-  assert string.contains(testing.body_str(home), \"Hello from Lyn\")
-
-  // A server function, as a page calls it
-  let answer = testing.rpc_result(visitor, \"greet\", [JStr(\"Ann\")])
-  assert answer == JStr(\"Hello, Ann!\")
-
-  io.println(\"The tests passed\")
-}
-"
-
-const css =
-  "body { font-family: system-ui, sans-serif; max-width: 40rem; margin: 3rem auto; padding: 0 1rem }
-"
-
-const layout =
-  "module app/pages
-
-pub fn Layout(children: String = \"\") {
-  Page.head(\"<link rel=\\\"stylesheet\\\" href=\\\"/app.css\\\">\")
-
-  return <main>{children}</main>
-}
-"
-
-const index =
-  "module app/pages
-
-import app/components.{Greeter}
-
-pub fn Home() {
-  Page.title(\"Hello\")
-
-  return (
-    <section>
-      <h1>Hello from Lyn</h1>
-      <Greeter />
-    </section>
-  )
-}
-"
-
-const greeter =
-  "module app/components
-
-/// @Server
-pub fn greet(name: String) -> String {
-  case name {
-    \"\" -> \"Who are you?\"
-    _ -> \"Hello, \" <> name <> \"!\"
-  }
-}
-
-pub fn Greeter() {
-  let name = state(\"\")
-  let answer = state(\"\")
-
-  if answer != \"\" {
-    return (
-      <p>
-        <strong>{answer}</strong>
-        {\" \"}<button type=\"button\" onClick={fn() { answer = \"\" }}>Again</button>
-      </p>
-    )
-  }
-
-  return (
-    <p>
-      <input value={name} placeholder=\"Your name\" onInput={fn(e) { name = e.target.value }} />
-      {\" \"}<button type=\"button\" onClick={fn() { answer = greet(name) }}>Greet</button>
-    </p>
-  )
-}
-"

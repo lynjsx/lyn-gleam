@@ -8,7 +8,7 @@
 %% Fails in one of these ways, with a secret among the arguments of the call
 failing(<<"function_clause">>) -> lists:nth(<<"s3cret-argument">>, [1]);
 failing(<<"undef">>) -> erlang:apply(no_such_module, call, [<<"s3cret-argument">>]);
-failing(<<"badarg">>) -> binary_to_integer(<<"s3cret-argument">>);
+failing(<<"badarg">>) -> binary_to_integer(iolist_to_binary([<<"s3cret">>, <<"-argument">>]));
 failing(<<"noproc">>) -> gen_server:call(nobody_has_this_name, {password, <<"s3cret-argument">>});
 failing(<<"exit">>) -> exit({{shutdown, 1}, {some, call, [<<"s3cret-argument">>]}});
 failing(<<"throw">>) -> throw({failed, [{m, f, [<<"s3cret-argument">>], []}]}).
