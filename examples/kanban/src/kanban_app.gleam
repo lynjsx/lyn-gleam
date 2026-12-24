@@ -22,14 +22,15 @@ import lyn/rpc.{type ParamSpec, type RouteAttrs, ParamSpec, RouteAttrs, RpcSpec}
 import lyn/ssr
 import lyn/validation
 
-const data_dir_key = "kanban:data_dir"
+const files_dir_key = "kanban:files_dir"
 
 pub fn boot(app_id: String, project_dir: String) -> Nil {
   let data_dir = env.data_dir(project_dir)
   let _ = ffi.mkdir_p(data_dir)
-  let _ = ffi.mkdir_p(data_dir <> "/attachments")
-  let _ = ffi.mkdir_p(data_dir <> "/exports")
-  ffi.kv_put(data_dir_key, data_dir)
+  let files_dir = files_dir_of(project_dir)
+  let _ = ffi.mkdir_p(files_dir <> "/attachments")
+  let _ = ffi.mkdir_p(files_dir <> "/exports")
+  ffi.kv_put(files_dir_key, files_dir)
 
   let assert Ok(_) = db.connect("sqlite:" <> data_dir <> "/kanban.sqlite")
     as "The database can't be opened"
@@ -45,8 +46,17 @@ pub fn boot(app_id: String, project_dir: String) -> Nil {
   register_admin(app_id)
 }
 
-fn data_dir() -> String {
-  case ffi.kv_get(data_dir_key) {
+/// What people upload and export goes to `storage` in the project; with `LYN_DATA_DIR` it is
+/// in that folder, with the database.
+fn files_dir_of(project_dir: String) -> String {
+  case string.trim(env.get("LYN_DATA_DIR", "")) {
+    "" -> project_dir <> "/storage"
+    _ -> env.data_dir(project_dir)
+  }
+}
+
+fn files_dir() -> String {
+  case ffi.kv_get(files_dir_key) {
     Ok(v) -> ffi.unsafe_coerce(v)
     Error(_) -> "/tmp/lyn-gleam-kanban-data"
   }
@@ -1116,7 +1126,7 @@ fn job_export_csv(payload: JVal, job_id: Int) -> Result(JVal, String) {
       csv_rows,
     )
   let out_path =
-    data_dir() <> "/exports/job_" <> int.to_string(job_id) <> ".csv"
+    files_dir() <> "/exports/job_" <> int.to_string(job_id) <> ".csv"
   let _ = ffi.write_file_utf8(out_path, csv)
   let dl = "/api/exports/" <> int.to_string(job_id) <> "/download"
   let res =
@@ -2346,7 +2356,7 @@ fn register_endpoints(app_id: String) -> Nil {
                 crypto.random_hex(8)
                 <> "_"
                 <> string.replace(f.filename, "/", "_")
-              let save_path = data_dir() <> "/attachments/" <> safe_name
+              let save_path = files_dir() <> "/attachments/" <> safe_name
               let _ = ffi.write_file_bin(save_path, f.data)
               let uid = json.get_int(current_user(), "id", 1)
               let aid = case
@@ -2451,7 +2461,7 @@ fn register_endpoints(app_id: String) -> Nil {
       case batteries.queue_is_owner(jid, current_user()) {
         False -> http.response_json(JObj([#("error", JStr("Forbidden"))]), 403)
         True -> {
-          let p = data_dir() <> "/exports/job_" <> int.to_string(jid) <> ".csv"
+          let p = files_dir() <> "/exports/job_" <> int.to_string(jid) <> ".csv"
           case ffi.read_file_utf8(p) {
             Error(_) -> http.response_text("Export not found", 404)
             Ok(csv) ->

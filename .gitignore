@@ -9,5 +9,6 @@ erl_crash.dump
 .lyn-cache/
 # what the example apps write (data/: until the standard layout)
 examples/*/database/
+examples/*/storage/
 examples/*/data/
 node_modules/
