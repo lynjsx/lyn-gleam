@@ -78,11 +78,12 @@ pub fn help_and_version_test() {
   list.each(["version", "--version", "-v"], fn(a) {
     says([a], ["lyn-gleam " <> batteries.version])
   })
-  fails(["nope"], "Unknown command: nope")
+  fails(["nope"], "There is no command nope (see lyngl help)")
+  fails(["new"], "Say how the folder is called: lyngl new my-app")
   list.each(
     [
-      "new", "make:page", "make:component", "make:crud", "make:migration",
-      "make:model", "ui:add", "ui:export", "ui:install",
+      "make:page", "make:component", "make:crud", "make:migration", "make:model",
+      "ui:export", "ui:install",
     ],
     fn(c) { fails([c], c <> " needs a name") },
   )
@@ -271,7 +272,8 @@ pub fn new_files_test() {
   code |> should.equal(0)
   list.each(
     [
-      "ui/pages/", "_create_teas.sql", "Next: lyngl migrate, then open /tea",
+      "ui/pages/", "_create_teas.sql",
+      "Next:\n  lyngl migrate\n  lyngl dev\nThen open http://127.0.0.1:8080/teas",
       ".manage",
     ],
     bench.contains(out, _),
@@ -279,7 +281,10 @@ pub fn new_files_test() {
   says(["migrate", dir], ["Migrated: "])
   let #(code, out) = lyngl(["make:crud", "Tea", "--force", "--virtual", dir])
   code |> should.equal(0)
-  bench.contains(out, "Next: open /tea")
+  bench.contains(
+    out,
+    "Next:\n  lyngl dev\nThen open http://127.0.0.1:8080/teas",
+  )
   fails(["make:crud", "Tea", dir], "is there already")
   fails(["make:crud", "Pot", "--fields", "a:nope", dir], "nope")
   says(["check", dir], ["0 errors"])
@@ -323,9 +328,11 @@ pub fn sharing_components_test() {
 pub fn a_new_project_test() {
   use dir <- with([#("full/mine.txt", "mine"), #("file", "x")])
   ffi.mkdir_p(dir <> "/empty") |> should.be_ok
-  says(["new", dir <> "/empty"], ["Next: lyngl dev " <> dir <> "/empty"])
+  says(["new", dir <> "/empty"], [
+    "Next:\n  cd '" <> dir <> "/empty'\n  lyngl migrate\n  lyngl dev\n",
+  ])
   let shop = dir <> "/my café-shop 2"
-  says(["new", shop], ["Created " <> shop <> "/lyn.json", "/.env"])
+  says(["new", shop], ["Made " <> shop, "  lyn.json\n", "  .env\n"])
   let cfg = config.load(shop)
   cfg.name |> should.equal("My Café Shop 2")
   config.check(cfg) |> should.equal(Ok(Nil))
@@ -379,7 +386,7 @@ fn serving(
 pub fn a_new_project_runs_test() {
   use dir <- with([])
   let shop = dir <> "/shop"
-  says(["new", shop], ["Next: lyngl dev"])
+  says(["new", shop], ["  lyngl dev\n"])
   serving(["dev", "--port", "0", shop], fn(printed, ask) {
     bench.contains(printed, " (dev)")
     ask("/") |> should.equal(200)
@@ -420,7 +427,10 @@ pub fn a_port_that_is_taken_or_none_test() {
   let assert Ok(handle) = app.serve(id, "127.0.0.1", 0)
   let taken = int.to_string(handle.port)
   use <- bench.after_all(fn() { stop_listening(handle.port) })
-  fails(["dev", "--port", taken, dir], "The server didn't start: ")
+  fails(
+    ["dev", "--port", taken, dir],
+    "address already in use. Something runs there already: stop it, or take another port with --port ",
+  )
   list.each(["x", "-1", "65536", "80.5"], fn(p) {
     fails(["dev", "--port", p, dir], "\"" <> p <> "\" isn't a port")
   })

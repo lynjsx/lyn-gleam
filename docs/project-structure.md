@@ -109,15 +109,24 @@ Projects made before this layout keep working unchanged:
 ## What `lyngl new` writes
 
 `lyn.json` with every key above, `.env` with a random `APP_KEY`, `.gitignore`, `gleam.toml` and `manifest.toml`, `src/boot.gleam`,
-`ui/pages/layout.lyngl`, `ui/pages/index.lyngl`, `ui/components/greeter.lyngl`, `public/app.css`, a first test in `test/` and
-`database/migrations/` (with a `.gitkeep`). lyn-gleam has one preset.
+`ui/pages/layout.lyngl`, `ui/pages/index.lyngl`, `ui/components/greeter.lyngl`, `public/style.css`, a first test in `test/` and
+`database/migrations/` (with a `.gitkeep`). `.env` can be read by its owner only. The presets add:
+
+| | |
+| --- | --- |
+| `lyngl new my-shop` | `/register`, `/login`, `/dashboard`, `src/accounts.gleam` and the migration of `users` |
+| `--saas` | the same, `/projects` (everybody sees their own), `/settings` and `src/projects.gleam` |
+| `--api` | `/api/items`: `src/items.gleam` and its migration |
+| `--minimal` | nothing |
+
+No account is there from the start. Whoever signs up has the role `member`; the role `admin` may do everything.
 
 The app's name comes from its folder: `lyngl new my-shop` names it "My Shop" in `lyn.json` and `.env`. `lyngl new` makes a new folder, or
-fills an empty one; it never writes into a folder that has files in it.
+fills one that is empty or has only `.git` in it; it never writes into a folder that has files.
 
 ## Upgrading an existing project
 
-The old layout keeps working; [what an app from 0.3 can notice](#what-an-app-from-03-can-notice) is below. To use the standard layout:
+The old layout keeps working; what an app [from 0.4](#what-an-app-from-04-can-notice) or [from 0.3](#what-an-app-from-03-can-notice) can notice is below. To use the standard layout:
 
 1. Write `"bootstrap": "src/my_app.gleam"` instead of `"boot_module": "my_app"`. The file may keep its name; `src/boot.gleam` is found
    without the key.
@@ -126,6 +135,16 @@ The old layout keeps working; [what an app from 0.3 can notice](#what-an-app-fro
    `/database/*.sqlite*` to `.gitignore`. Or leave it, and name it: `"database": "data/app.sqlite"`.
 4. Rename `"title"` to `"name"`, set `"sources": ["ui"]`, and add the keys you want: `components`, `database`, `migrations`, `port`.
 5. `"navigation": "ssr"` may become `"mpa"`; both work.
+
+## What an app from 0.4 can notice
+
+- **A page without a title** has the app's name (lyn.json's `name`, else `.env`'s `APP_NAME`, else the folder's). It was "Lyn-Gleam App".
+- **Commands** refuse options that they don't have (they were taken and did nothing), and a folder without an app: `lyngl check` in an empty
+  folder was "0 errors". In a folder below the app's they work on the app.
+- **`lyngl make:crud`**: new pages of tables with a `_` are at `/log-entries` instead of `/log_entries`. While a migration that makes the
+  table waits, a second one is refused. Pages that are there stay as they are.
+- **New migrations** are called `2026_12_22_101500_…`, as in the other ports, instead of `20261222_101500_…`, and two made in one second run in
+  the order in which they were made. Files that are there keep their names, and new ones run after them.
 
 ## What an app from 0.3 can notice
 

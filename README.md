@@ -4,7 +4,9 @@ Write a web app in Gleam: pages, the parts that react in the browser, and server
 HTML. Event handlers are translated to JavaScript, and a handler that calls a server function makes the HTTP request for you. The database,
 mail, jobs and endpoints are plain Gleam.
 
-Version 0.4.0 is an early release. Read [Limits](docs/limits.md) and [Security](docs/security.md#check-these-first) before you put an app
+**[Lyn Gleam on lynjsx.com](https://lynjsx.com/gleam)** · [Guides](https://lynjsx.com/gleam/docs) · [Live demos](https://lynjsx.com/gleam/demo)
+
+Version 0.5.0 is an early release. Read [Limits](docs/limits.md) and [Security](docs/security.md#check-these-first) before you put an app
 online.
 
 Lyn Gleam belongs to the [LynJSX](https://lynjsx.com) family, with the same ideas for other languages.
@@ -145,16 +147,31 @@ fn add(args) {
 ## Quickstart
 
 ```bash
+# Ubuntu (its own Erlang is too old, and it has no Gleam)
+sudo add-apt-repository -y ppa:rabbitmq/rabbitmq-erlang
+sudo apt-get install -y git curl erlang gcc libc6-dev libsqlite3-dev
+curl -fsSL https://github.com/gleam-lang/gleam/releases/download/v1.19.2/gleam-v1.19.2-$(uname -m)-unknown-linux-musl.tar.gz |
+  sudo tar xz -C /usr/local/bin gleam
+# macOS (with Apple's command line tools: xcode-select --install)
+brew install gleam
+```
+
+```bash
 git clone https://github.com/lynjsx/lyn-gleam
 export PATH="$PWD/lyn-gleam/bin:$PATH"
-
 lyngl new hello
-lyngl dev hello           # http://127.0.0.1:8080, Studio at /_lyn/studio
+cd hello
+lyngl migrate
+lyngl dev
 ```
+
+Open http://127.0.0.1:8080, and make your account at http://127.0.0.1:8080/register. http://127.0.0.1:8080/_lyn/studio is Studio.
+`lyngl new` also takes `--minimal`, `--api` and `--saas`: [Getting Started](docs/getting-started.md) goes on from here.
 
 To look at one of the example apps:
 
 ```bash
+cd ..
 lyngl dev lyn-gleam/examples/kanban --port 8764
 ```
 

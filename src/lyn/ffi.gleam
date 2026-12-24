@@ -459,8 +459,13 @@ pub fn bytes_as_text(bytes: BitArray) -> String
 pub fn delete_file(path: String) -> Result(Nil, String)
 
 /// Now in UTC, for a file's name: `20261222_101500`.
-@external(erlang, "lyn_beam_ffi", "file_time")
-pub fn file_time() -> String
+/// Every file in a folder and those below it, sorted.
+@external(erlang, "lyn_beam_ffi", "walk_files")
+pub fn walk_files(dir: String) -> List(String)
+
+/// The time (UTC) that a new migration's name starts with, later than those in `names`.
+@external(erlang, "lyn_beam_ffi", "migration_time")
+pub fn migration_time(names: List(String)) -> String
 
 /// The name of a function's module as Gleam writes it, and its own name ("" for one
 /// without a name).

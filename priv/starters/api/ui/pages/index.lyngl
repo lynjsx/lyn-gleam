@@ -1,0 +1,10 @@
+module app/pages
+
+pub fn Home() {
+  return (
+    <section>
+      <h1>{{name}}</h1>
+      <p>A JSON API: <a href="/api/items">/api/items</a>. Its functions are in src/items.gleam.</p>
+    </section>
+  )
+}

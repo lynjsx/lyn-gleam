@@ -1,10 +1,38 @@
 #!/usr/bin/env bash
 set -euo pipefail
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+
+# Also when this file is started through a link, such as one in /usr/local/bin
+SELF="${BASH_SOURCE[0]}"
+while [ -L "$SELF" ]; do
+  TARGET="$(readlink "$SELF")"
+  case "$TARGET" in /*) SELF="$TARGET" ;; *) SELF="$(dirname "$SELF")/$TARGET" ;; esac
+done
+ROOT="$(cd "$(dirname "$SELF")/.." && pwd)"
 export LYN_FRAMEWORK_ROOT="$ROOT"
+
+# What the computer needs, said before anything is compiled or written
+needs() {
+  echo "lyngl: $1" >&2
+  echo "  Ubuntu: sudo add-apt-repository -y ppa:rabbitmq/rabbitmq-erlang && sudo apt-get install -y erlang gcc libc6-dev libsqlite3-dev" >&2
+  echo "          and Gleam from https://github.com/gleam-lang/gleam/releases (docs/getting-started.md has the lines)" >&2
+  echo "  macOS:  brew install gleam" >&2
+  exit 1
+}
+command -v erl >/dev/null 2>&1 || needs "Lyn Gleam needs Erlang/OTP 27 or newer, and erl isn't there."
+
+# How this command is called from another folder: by its name if that is this file, else by its path
+NAMED="$(command -v lyngl || true)"
+case "$NAMED" in
+  /*) if [ "$NAMED" -ef "$ROOT/bin/lyngl" ]; then LYN_COMMAND=lyngl; else LYN_COMMAND="$ROOT/bin/lyngl"; fi ;;
+  *) LYN_COMMAND="$ROOT/bin/lyngl" ;;
+esac
+export LYN_COMMAND
 
 STAMP="$ROOT/build/.lyngl-built"
 if [ ! -f "$ROOT/build/dev/erlang/lyn_gleam/ebin/lyn_gleam.beam" ]; then
+  command -v gleam >/dev/null 2>&1 || needs "Lyn Gleam needs Gleam 1.x, and gleam isn't there."
+  OTP="$(cd / && erl -noshell -noinput -eval 'io:put_chars(erlang:system_info(otp_release)), halt().')"
+  if [ "${OTP%%[!0-9]*}" -lt 27 ] 2>/dev/null; then needs "Lyn Gleam needs Erlang/OTP 27 or newer, and this is $OTP."; fi
   (cd "$ROOT" && gleam build >/dev/null)
   touch "$STAMP"
 elif [ "${LYN_PREBUILT:-}" != "1" ] && [ -w "$ROOT/build" ] && command -v gleam >/dev/null &&

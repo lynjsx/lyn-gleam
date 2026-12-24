@@ -127,7 +127,7 @@ An `Error` or a crash undoes everything. A transaction inside another is a savep
 ## Migrations
 
 ```sql
--- database/migrations/20261219_104500_create_teas.sql
+-- database/migrations/2026_12_19_104500_create_teas.sql
 CREATE TABLE teas (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, price INTEGER NOT NULL);
 CREATE INDEX teas_price ON teas (price);
 -- down

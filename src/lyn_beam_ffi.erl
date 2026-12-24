@@ -22,7 +22,7 @@
     mkdir_p/1, rm_rf/1, list_dir/1, file_mtime/1, file_size/1, realpath/1,
     cwd/0, env_get/1, env_set/2, env_unset/1, env_all/0,
     now_sec/0, now_ms/0, now_us/0, clock/0, next_number/0, memory_mb/0, utf8_prefix/2, date_iso/0, date_add_days/1, date_add_days_from/2,
-    day_of_week/1, datetime_iso/0, file_time/0, iso_time/1, function_name/1, delete_file/1, amz_date/0,
+    day_of_week/1, datetime_iso/0, migration_time/1, walk_files/1, iso_time/1, function_name/1, delete_file/1, amz_date/0,
     %% Raw TCP client + DNS
     tcp_exchange/3, dns_lookup_ips/1, url_host/1,
     %% Process / CLI / Node runner / Dynamic BEAM app bootstrap
@@ -411,9 +411,29 @@ function_name(_) -> {<<>>, <<>>}.
 iso_time(Seconds) ->
     list_to_binary(calendar:system_time_to_rfc3339(Seconds, [{offset, "Z"}])).
 
-file_time() ->
-    {{Y, Mo, D}, {H, Mi, S}} = calendar:universal_time(),
-    list_to_binary(io_lib:format("~4..0B~2..0B~2..0B_~2..0B~2..0B~2..0B", [Y, Mo, D, H, Mi, S])).
+walk_files(Dir0) ->
+    Dir = to_list(Dir0),
+    [to_bin(F) || Name <- filelib:wildcard("**", Dir), F <- [filename:join(Dir, Name)], filelib:is_regular(F)].
+
+%% 2026_12_22_101500, a second after the newest one there when that one isn't older. Names of older versions
+%% (20261222_101500_…) come before these, as their fifth character is a digit
+migration_time(Names) ->
+    Now = stamp(calendar:universal_time()),
+    Stamps = [S || F <- Names, {match, [S]} <- [re:run(F, <<"^\\d{4}_\\d\\d_\\d\\d_\\d{6}(?=_)">>, [{capture, first, binary}])]],
+    case lists:max([<<>> | Stamps]) of
+        Newest when Newest >= Now -> second_after(Newest);
+        _ -> Now
+    end.
+
+second_after(<<Y:4/binary, $_, Mo:2/binary, $_, D:2/binary, $_, H:2/binary, Mi:2/binary, S:2/binary>>) ->
+    [Year, Month, Day, Hour, Minute, Second] = [binary_to_integer(N) || N <- [Y, Mo, D, H, Mi, S]],
+    %% (a name made by hand may say a day or an hour that there isn't)
+    Date = case calendar:valid_date(Year, Month, Day) of true -> {Year, Month, Day}; false -> {Year, max(1, min(12, Month)), 28} end,
+    Seconds = calendar:datetime_to_gregorian_seconds({Date, {0, 0, 0}}) + Hour * 3600 + Minute * 60 + Second + 1,
+    stamp(calendar:gregorian_seconds_to_datetime(Seconds)).
+
+stamp({{Y, Mo, D}, {H, Mi, S}}) ->
+    iolist_to_binary(io_lib:format("~4..0B_~2..0B_~2..0B_~2..0B~2..0B~2..0B", [Y, Mo, D, H, Mi, S])).
 
 delete_file(Path) ->
     case file:delete(Path) of

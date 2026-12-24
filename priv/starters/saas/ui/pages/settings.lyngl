@@ -1,0 +1,65 @@
+module app/pages
+
+/// @Server
+/// @Auth
+/// @RateLimit(10, 300)
+pub fn save_name(name: String) {
+  return call("save_name", name)
+}
+
+/// @Server
+/// @Auth
+/// @RateLimit(10, 300)
+pub fn save_password(old: String, fresh: String) {
+  return call("save_password", old, fresh)
+}
+
+/// @Auth
+pub fn Settings() {
+  Page.title("Settings")
+  let user = prop(call("me"))
+  let name = state(user.name)
+  let old = state("")
+  let fresh = state("")
+  let message = state("")
+
+  fn rename(e) {
+    e.preventDefault();
+    try {
+      message = save_name(name).message;
+    } catch (err) {
+      message = err.message;
+    }
+  }
+
+  fn change(e) {
+    e.preventDefault();
+    try {
+      const answer = save_password(old, fresh);
+      message = answer.message;
+      if (answer.ok) {
+        old = "";
+        fresh = "";
+      }
+    } catch (err) {
+      message = err.message;
+    }
+  }
+
+  return (
+    <section>
+      <h1>Settings</h1>
+      <form class="form" onSubmit={rename}>
+        <label>Name <input autocomplete="name" value={name} onInput={fn(e) { name = e.target.value }} required /></label>
+        <button type="submit">Save</button>
+      </form>
+      <form class="form" onSubmit={change}>
+        <label>Current password <input type="password" autocomplete="current-password" value={old} onInput={fn(e) { old = e.target.value }} required /></label>
+        <label>New password, at least 8 characters <input type="password" autocomplete="new-password" minlength="8" value={fresh} onInput={fn(e) { fresh = e.target.value }} required /></label>
+        <button type="submit">Change the password</button>
+      </form>
+      <p role="status">{message}</p>
+      <p><a href="/dashboard">Dashboard</a></p>
+    </section>
+  )
+}

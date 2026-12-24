@@ -1,5 +1,6 @@
 //// What the command line writes works: each generated project and file compiles.
 
+import bench
 import gleam/int
 import gleam/list
 import gleam/result
@@ -36,11 +37,14 @@ pub fn generated_projects_and_files_compile_test() {
     fn(args) { cli.run(list.append(args, [dir])) |> should.equal(0) },
   )
   errors(dir) |> should.equal("")
-  // its own test passes, and fails when the page says something else
+  // its own test passes, and fails when the page is broken
   cli.run(["test", dir]) |> should.equal(0)
   let home = dir <> "/ui/pages/index.lyngl"
   let assert Ok(text) = ffi.read_file_utf8(home)
-  ffi.write_file_utf8(home, string.replace(text, "Hello from", "Bye from"))
+  ffi.write_file_utf8(
+    home,
+    string.replace(text, "<Greeter />", "{nothing_here}"),
+  )
   |> should.be_ok
   cli.run(["test", dir]) |> should.equal(1)
   // nothing that exists is overwritten, and a name can't leave the folder
@@ -48,6 +52,8 @@ pub fn generated_projects_and_files_compile_test() {
   cli.run(["make:page", "Orders", dir]) |> should.equal(1)
   cli.run(["make:page", "../../x", dir]) |> should.equal(1)
   cli.run(["ui:add", "Nothing", dir]) |> should.equal(1)
+  // (make:crud started the app here: its sign-in and roles aren't for the next test)
+  bench.clean()
   ffi.rm_rf(dir)
 }
 
@@ -76,7 +82,7 @@ pub fn the_editor_gets_the_errors_of_the_text_it_has_test() {
   ask(text) |> should.equal("[]")
   let answer = ask(string.replace(text, "<Greeter />", "<Greter />"))
   string.contains(answer, "Greter") |> should.be_true
-  string.contains(answer, "\"line\":10") |> should.be_true
+  string.contains(answer, "\"line\":9") |> should.be_true
   batteries.lsp_answers(
     JObj([#("id", JInt(4)), #("method", JStr("shutdown"))]),
     cli.lsp_problems,

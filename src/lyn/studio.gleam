@@ -1667,6 +1667,7 @@ fn crud_page(c: Context) -> Result(Response, Refused) {
         fields: fields,
         virtual: virtual,
         auth: with_auth,
+        public: False,
         overwrite: force,
       ),
     )),

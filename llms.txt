@@ -1,17 +1,18 @@
-# Lyn Gleam (.lyngl · v0.4.0)
+# Lyn Gleam (.lyngl · v0.5.0)
 
-> Version: v0.4.0 · Repository: https://github.com/lynjsx/lyn-gleam
+> Version: v0.5.0 · Repository: https://github.com/lynjsx/lyn-gleam
 > Full-stack web framework for Gleam on Erlang/OTP 27+. A `.lyngl` file holds components (functions that start with a capital and return markup) and `/// @Server` functions. The server renders HTML; event handlers, derived values and changing markup are translated to JavaScript. A handler calls a server function like a local one (`POST /_lyn/rpc`), without `await`. Database, jobs, mail and endpoints are Gleam modules in `src/`.
 
 ## Commands
 
 ```bash
 export PATH="/path/to/lyn-gleam/bin:$PATH"     # not on Hex: clone the repository
-lyngl new my-app && lyngl dev my-app           # http://127.0.0.1:8080, Studio at /_lyn/studio
-lyngl check my-app                             # errors in .lyngl files; `gleam build` checks src/
-lyngl list my-app                              # pages, endpoints, server functions
+lyngl new my-app && cd my-app                  # sign-up, sign-in, /dashboard; --minimal, --api, --saas
+lyngl migrate && lyngl dev                     # http://127.0.0.1:8080, Studio at /_lyn/studio
+lyngl check                                    # errors in .lyngl files; `gleam build` checks src/
+lyngl list                                     # pages, endpoints, server functions
 lyngl migrate | queue:work | schedule:work     # see docs/cli.md
-APP_ENV=production APP_KEY=… lyngl serve my-app
+APP_ENV=production APP_KEY=… lyngl serve
 ```
 
 `lyn.json`: `{"name": "My App", "sources": ["ui"], "pages": "ui/pages", "components": "ui/components", "navigation": "spa", "bootstrap": "src/boot.gleam", "database": "database/app.sqlite", "migrations": "database/migrations", "port": 8080}`; every key may be left out. `src/boot.gleam` has `pub fn boot(app_id: String, project_dir: String) -> Nil`, which runs once before the first request.

@@ -1,0 +1,14 @@
+module app/pages
+
+import app/components.{Greeter}
+
+pub fn Home() {
+  let user = call("me")
+  return (
+    <section>
+      <h1>Hello from {{name}}</h1>
+      <Greeter />
+      {user ? <p><a href="/dashboard">Dashboard</a></p> : <p><a href="/login">Sign in</a> or <a href="/register">sign up</a></p>}
+    </section>
+  )
+}
