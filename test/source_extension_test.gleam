@@ -290,6 +290,7 @@ pub fn generators_test() {
       fields: "name:string",
       virtual: False,
       auth: False,
+      public: False,
       overwrite: False,
     )
   let assert Ok(made) = crud.generate("Gadget", cfg, options)
@@ -363,7 +364,7 @@ pub fn new_apps_test() {
     let cfg = config.load(app)
     let files = project.discover_lyngl_files(cfg)
     #(cfg.extension, cfg.problems, list.length(files), problems(app))
-    |> should.equal(#(extension, [], 3, []))
+    |> should.equal(#(extension, [], 7, []))
     list.each(files, fn(f) {
       string.ends_with(f, "." <> extension) |> should.be_true
     })

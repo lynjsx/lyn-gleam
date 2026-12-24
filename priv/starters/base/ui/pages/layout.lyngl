@@ -1,0 +1,8 @@
+module app/pages
+
+/// Around every page
+pub fn Layout(children: String = "") {
+  Page.head("<link rel=\"stylesheet\" href=\"/style.css\">")
+
+  return <main>{children}</main>
+}

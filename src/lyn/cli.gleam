@@ -35,31 +35,134 @@ type Args {
   Args(words: List(String), flags: List(#(String, String)))
 }
 
-/// The flags with a value; every other one stands alone.
-const valued = [
-  "--host", "--port", "-p", "--queue", "--fields", "--name", "--author",
-  "--version", "--description", "--tags", "--out", "--ext",
-]
+/// What a command takes besides its options: a word, and maybe the app's folder after it.
+type Takes {
+  /// The app's folder.
+  Folder
+  /// A name, then the app's folder.
+  Name
+  /// The folder of the new app.
+  NewFolder
+  /// Any number of names, then the app's folder.
+  Names
+  Nothing
+}
 
-fn read_args(args: List(String), read: Args) -> Args {
+/// An option stands alone, or has a value.
+type Option {
+  Switch(String)
+  Value(String)
+}
+
+fn commands() -> List(#(String, #(Takes, List(Option)))) {
+  let serve = #(Folder, [Value("--host"), Value("--port")])
+  [
+    #(
+      "new",
+      #(NewFolder, [
+        Value("--ext"),
+        Value("--preset"),
+        Switch("--minimal"),
+        Switch("--api"),
+        Switch("--saas"),
+      ]),
+    ),
+    #("check", #(Folder, [])),
+    #("list", #(Folder, [])),
+    #("build", #(Folder, [])),
+    #("serve", serve),
+    #("dev", serve),
+    #("migrate", #(Folder, [])),
+    #("migrate:rollback", #(Folder, [])),
+    #("migrate:status", #(Folder, [])),
+    #("queue:status", #(Folder, [])),
+    #("queue:failed", #(Folder, [])),
+    #("queue:work", #(Folder, [Value("--queue"), Switch("--once")])),
+    #("schedule:list", #(Folder, [])),
+    #("schedule:run", #(Folder, [Switch("--all")])),
+    #("schedule:work", #(Folder, [])),
+    #("make:page", #(Name, [])),
+    #("make:component", #(Name, [])),
+    #("make:migration", #(Name, [])),
+    #("make:model", #(Name, [])),
+    #(
+      "make:crud",
+      #(Names, [
+        Value("--fields"),
+        Switch("--virtual"),
+        Switch("--auth"),
+        Switch("--public"),
+        Switch("--force"),
+      ]),
+    ),
+    #("ui:list", #(Folder, [])),
+    #("ui:init", #(Folder, [])),
+    #("ui:add", #(Names, [Switch("--all"), Switch("--force")])),
+    #(
+      "ui:export",
+      #(Name, [
+        Value("--name"),
+        Value("--version"),
+        Value("--author"),
+        Value("--description"),
+        Value("--tags"),
+        Value("--out"),
+      ]),
+    ),
+    #("ui:install", #(Name, [Switch("--force")])),
+    #("split:plan", #(Folder, [])),
+    #("service:keygen", #(Nothing, [])),
+    #("test", #(Folder, [])),
+    #("version", #(Nothing, [])),
+  ]
+}
+
+fn read_args(
+  args: List(String),
+  allowed: List(Option),
+  read: Args,
+) -> Result(Args, String) {
   let flag = fn(name, value, rest) {
-    read_args(rest, Args(..read, flags: [#(name, value), ..read.flags]))
+    read_args(
+      rest,
+      allowed,
+      Args(..read, flags: [#(name, value), ..read.flags]),
+    )
   }
   case args {
-    [] -> Args(..read, words: list.reverse(read.words))
+    [] -> Ok(Args(..read, words: list.reverse(read.words)))
     [a, ..rest] ->
-      case
-        string.starts_with(a, "-"),
-        exact.split_once(a, "="),
-        list.contains(valued, a),
-        rest
-      {
-        False, _, _, _ ->
-          read_args(rest, Args(..read, words: [a, ..read.words]))
-        _, Ok(#(name, value)), _, _ -> flag(name, value, rest)
-        _, _, True, [value, ..rest] -> flag(a, value, rest)
-        _, _, _, _ -> flag(a, "true", rest)
+      case string.starts_with(a, "-") && a != "-" {
+        False ->
+          read_args(rest, allowed, Args(..read, words: [a, ..read.words]))
+        True -> {
+          let #(name, given) = case exact.split_once(a, "=") {
+            Ok(#(name, value)) -> #(name, Ok(value))
+            Error(_) -> #(a, Error(Nil))
+          }
+          let name = case name {
+            "-p" -> "--port"
+            _ -> name
+          }
+          case
+            list.find(allowed, fn(o) { option_name(o) == name }),
+            given,
+            rest
+          {
+            Error(_), _, _ -> Error(name)
+            Ok(_), Ok(value), _ -> flag(name, value, rest)
+            Ok(Switch(_)), _, _ -> flag(name, "true", rest)
+            Ok(Value(_)), _, [value, ..rest] -> flag(name, value, rest)
+            Ok(Value(_)), _, [] -> flag(name, "", rest)
+          }
+        }
       }
+  }
+}
+
+fn option_name(option: Option) -> String {
+  case option {
+    Switch(name) | Value(name) -> name
   }
 }
 
@@ -71,83 +174,193 @@ fn has(args: Args, name: String) -> Bool {
   flag(args, name, "false") != "false"
 }
 
-/// The project's folder: the first word, or where the command was typed.
-fn folder(words: List(String)) -> String {
-  case words {
-    [dir, ..] -> dir
-    [] -> ffi.cwd()
-  }
-}
-
 pub fn run(args: List(String)) -> Int {
   let #(command, rest) = case args {
     [] -> #("help", [])
+    ["--version", ..] | ["-v", ..] -> #("version", [])
+    ["-h", ..] | ["--help", ..] -> #("help", [])
     [first, ..rest] -> #(first, rest)
   }
-  let a = read_args(rest, Args([], []))
-  let dir = folder(a.words)
-  case command, a.words {
-    "help", _ | "--help", _ | "-h", _ -> {
-      print_help()
-      0
+  let helps = list.contains(rest, "--help") || list.contains(rest, "-h")
+  case command, list.key_find(commands(), command) {
+    "help", _ -> print_help()
+    "lsp", _ -> cmd_lsp()
+    _, Error(_) ->
+      wrong("There is no command " <> command <> " (see " <> me() <> " help)")
+    _, Ok(_) if helps -> print_help()
+    _, Ok(#(takes, options)) ->
+      case read_args(rest, options, Args([], [])) {
+        Error(option) -> wrong(no_option(command, option, options))
+        Ok(a) -> run_command(command, takes, a)
+      }
+  }
+}
+
+fn no_option(command: String, option: String, options: List(Option)) -> String {
+  "There is no option "
+  <> option
+  <> " for "
+  <> command
+  <> case options {
+    [] -> ", it has none"
+    _ -> "; it has " <> string.join(list.map(options, option_name), ", ")
+  }
+  <> " (see "
+  <> me()
+  <> " help)"
+}
+
+/// The words of a command: names, and the app's folder.
+fn run_command(command: String, takes: Takes, a: Args) -> Int {
+  case takes, a.words {
+    NewFolder, [folder] -> cmd_new(folder, a)
+    NewFolder, [] ->
+      wrong("Say how the folder is called: " <> me() <> " new my-app")
+    Name, [] | Names, [] if command != "ui:add" ->
+      wrong(command <> " needs a name (see " <> me() <> " help)")
+    Folder, [] -> in_folder(command, ffi.cwd(), a)
+    Folder, [dir] -> in_folder(command, dir, a)
+    Nothing, [] -> alone(command)
+    Name, [name] -> with_name(command, name, ffi.cwd(), a)
+    Name, [name, dir] -> with_name(command, name, dir, a)
+    Names, words -> {
+      // (`make:crud Tea name:string shop`: the last one is the app's folder if there is one,
+      // or if it is a path)
+      let last = result.unwrap(list.last(words), "")
+      let #(names, dir) = case
+        list.length(words) > 1 || command == "ui:add",
+        ffi.is_dir(last) || string.contains(last, "/")
+      {
+        True, True -> #(list.take(words, list.length(words) - 1), last)
+        _, _ -> #(words, ffi.cwd())
+      }
+      case command, names {
+        "make:crud", [name, ..fields] -> cmd_make_crud(name, fields, a, dir)
+        _, _ -> cmd_ui_add(names, a, dir)
+      }
     }
-    "--version", _ | "-v", _ | "version", _ -> {
+    _, words ->
+      wrong(
+        command
+        <> " takes less than this: "
+        <> string.join(words, " ")
+        <> " (see "
+        <> me()
+        <> " help)",
+      )
+  }
+}
+
+fn alone(command: String) -> Int {
+  case command {
+    "service:keygen" -> cmd_service_keygen()
+    _ -> {
       io.println("lyn-gleam " <> batteries.version)
       0
-    }
-    "new", [dir, ..] -> cmd_new(dir, flag(a, "--ext", source_file.default))
-    "check", _ -> cmd_check(dir)
-    "list", _ -> cmd_list(dir)
-    "build", _ -> cmd_build(dir)
-    "serve", _ -> cmd_serve(a, dir, False)
-    "dev", _ -> cmd_serve(a, dir, True)
-    "migrate", _ -> cmd_migrate(dir, False)
-    "migrate:rollback", _ -> cmd_migrate(dir, True)
-    "migrate:status", _ -> cmd_migrate_status(dir)
-    "queue:status", _ -> cmd_queue_status(dir)
-    "queue:work", _ -> cmd_queue_work(a, dir)
-    "schedule:list", _ -> cmd_schedule_list(dir)
-    "schedule:run", _ -> cmd_schedule_run(a, dir)
-    "schedule:work", _ -> cmd_schedule_work(dir)
-    "make:page", [name, ..rest] -> cmd_make_page(name, folder(rest))
-    "make:component", [name, ..rest] -> cmd_make_component(name, folder(rest))
-    "make:crud", [name, ..rest] -> cmd_make_crud(name, a, folder(rest))
-    "make:migration", [name, ..rest] -> cmd_make_migration(name, folder(rest))
-    "make:model", [name, ..rest] -> cmd_make_model(name, folder(rest))
-    "ui:list", _ | "ui:init", _ -> cmd_ui_list()
-    "ui:add", [name, ..rest] -> cmd_ui_add(name, a, folder(rest))
-    "ui:export", [file, ..] -> cmd_ui_export(file, a)
-    "ui:install", [file, ..rest] -> cmd_ui_install(file, a, folder(rest))
-    "split:plan", _ -> cmd_split_plan(dir)
-    "service:keygen", _ -> cmd_service_keygen()
-    "lsp", _ -> cmd_lsp()
-    "test", _ -> cmd_test(dir)
-    "new", []
-    | "make:page", []
-    | "make:component", []
-    | "make:crud", []
-    | "make:migration", []
-    | "make:model", []
-    | "ui:add", []
-    | "ui:export", []
-    | "ui:install", []
-    -> {
-      ffi.write_stderr(command <> " needs a name (see lyngl help)\n")
-      1
-    }
-    other, _ -> {
-      io.println("Unknown command: " <> other)
-      print_help()
-      1
     }
   }
 }
 
-fn print_help() -> Nil {
+fn in_folder(command: String, dir: String, a: Args) -> Int {
+  case command {
+    "ui:list" | "ui:init" -> cmd_ui_list()
+    _ -> {
+      use dir <- app_folder(dir)
+      case command {
+        "check" -> cmd_check(dir)
+        "list" -> cmd_list(dir)
+        "build" -> cmd_build(dir)
+        "serve" -> cmd_serve(a, dir, False)
+        "dev" -> cmd_serve(a, dir, True)
+        "migrate" -> cmd_migrate(dir, False)
+        "migrate:rollback" -> cmd_migrate(dir, True)
+        "migrate:status" -> cmd_migrate_status(dir)
+        "queue:status" -> cmd_queue_status(dir)
+        "queue:failed" -> cmd_queue_failed(dir)
+        "queue:work" -> cmd_queue_work(a, dir)
+        "schedule:list" -> cmd_schedule_list(dir)
+        "schedule:run" -> cmd_schedule_run(a, dir)
+        "schedule:work" -> cmd_schedule_work(dir)
+        "split:plan" -> cmd_split_plan(dir)
+        _ -> cmd_test(dir)
+      }
+    }
+  }
+}
+
+fn with_name(command: String, name: String, dir: String, a: Args) -> Int {
+  case command {
+    "ui:export" -> cmd_ui_export(name, a)
+    _ -> {
+      use dir <- app_folder(dir)
+      case command {
+        "make:page" -> cmd_make_page(name, dir)
+        "make:component" -> cmd_make_component(name, dir)
+        "make:migration" -> cmd_make_migration(name, dir)
+        "make:model" -> cmd_make_model(name, dir)
+        _ -> cmd_ui_install(name, a, dir)
+      }
+    }
+  }
+}
+
+/// The app's folder: the one that was named or the command was typed in, or the nearest
+/// above it with a lyn.json. (An app may have no lyn.json: then its folder has ui/.)
+fn app_folder(dir: String, run: fn(String) -> Int) -> Int {
+  use <- bool.lazy_guard(!ffi.is_dir(dir), fn() {
+    wrong("There is no folder " <> dir)
+  })
+  use <- bool.lazy_guard(is_app(dir), fn() { run(dir) })
+  let full = ffi.realpath(dir)
+  case above(full) {
+    Ok(folder) -> run(folder)
+    Error(_) ->
+      wrong(
+        "There is no lyn.json in "
+        <> full
+        <> " or above: "
+        <> me()
+        <> " new my-app makes an app",
+      )
+  }
+}
+
+fn is_app(dir: String) -> Bool {
+  ffi.is_file(dir <> "/lyn.json") || ffi.is_dir(dir <> "/ui")
+}
+
+fn above(dir: String) -> Result(String, Nil) {
+  let up = ffi.regex_replace_all(dir, "/[^/]*\\z", "")
+  case up == dir || up == "", ffi.is_file(up <> "/lyn.json") {
+    True, _ -> Error(Nil)
+    _, True -> Ok(up)
+    _, False -> above(up)
+  }
+}
+
+/// This program as a person types it: its name when that is this program, else its path
+/// (bin/lyngl says which).
+fn me() -> String {
+  case ffi.env_get("LYN_COMMAND") {
+    Ok(set) if set != "" -> shell_word(set)
+    _ -> "lyngl"
+  }
+}
+
+/// One word for a shell.
+fn shell_word(text: String) -> String {
+  case ffi.regex_match(text, "\\A[A-Za-z0-9_./:@%+,=-]+\\z") {
+    True -> text
+    False -> "'" <> exact.replace(text, "'", "'\\''") <> "'"
+  }
+}
+
+fn print_help() -> Int {
   io.println(
     "lyngl: the command line of lyn-gleam
 
-  new <folder>                a new project: a page, a component, a server function
+  new <folder>                a new project with sign-in: pages, a component, a server function
+      --minimal: one page; --api: a JSON API; --saas: projects and settings as well
       --ext lgleam: its source files end in .lgleam, not in .lyngl
   check [folder]              compile every source file (.lyngl, .lgleam) and report what is wrong
   list [folder]               pages, endpoints and server functions
@@ -162,18 +375,22 @@ fn print_help() -> Nil {
   queue:work [folder]         run queued jobs until stopped
       --queue default,mail    which queues; --once: only those that wait now
   queue:status [folder]       how many jobs wait, run, are done, failed
+  queue:failed [folder]       the jobs that failed, and why
   schedule:work [folder]      run the scheduled tasks at their times until stopped
   schedule:run [folder]       run those of this minute (for cron); --all: every task
   schedule:list [folder]      the scheduled tasks
   make:page Name [folder]     ui/pages/name.lyngl
   make:component Name         ui/components/name.lyngl
-  make:crud Name              a page to list, search, add, change and delete the rows
+  make:crud Name              a page to list, search, add, change and delete the rows,
+                              for accounts with its permission
       --fields title:string,price:float,done:bool   of a table that isn't there yet
-      --virtual: one long list; --auth: signed-in people only; --force: write it again
+      --public: for everybody; --auth: signed-in people only (they are anyway)
+      --virtual: one long list; --force: write it again
   make:migration name         database/migrations/<time>_name.sql
   make:model Name             src/models/name.gleam
   ui:list                     components to copy into your project
-  ui:add Name                 copies one; --force: also over the one that is there
+  ui:add Name                 copies one, or several; --all: every one
+      --force: also over those that are there
   ui:export <file>            a component as a file for other projects
       --name, --version, --author, --description, --tags a,b, --out file
   ui:install <file>           installs such a file; --force
@@ -183,6 +400,7 @@ fn print_help() -> Nil {
   test [folder]               gleam test
   version, help",
   )
+  0
 }
 
 /// What went wrong, for a person; the command fails.
@@ -214,11 +432,38 @@ fn named(name: String, run: fn(String) -> Int) -> Int {
   }
 }
 
-fn cmd_new(dir: String, extension: String) -> Int {
+fn cmd_new(dir: String, a: Args) -> Int {
+  let extension = flag(a, "--ext", source_file.default)
+  let presets =
+    list.filter(["minimal", "api", "saas"], fn(p) { has(a, "--" <> p) })
+    |> list.append(case flag(a, "--preset", "") {
+      "" -> []
+      preset -> [preset]
+    })
+    |> list.unique
   use <- bool.lazy_guard(
     !list.contains(source_file.extensions, extension),
     fn() { wrong("--ext must be lyngl or lgleam") },
   )
+  let known = ["default", "minimal", "api", "saas"]
+  case presets {
+    [] -> make_app(dir, extension, "default")
+    [preset] ->
+      case list.contains(known, preset) {
+        True -> make_app(dir, extension, preset)
+        False ->
+          wrong(
+            "There is no preset "
+            <> preset
+            <> "; there are "
+            <> string.join(known, ", "),
+          )
+      }
+    _ -> wrong("Take one preset: " <> string.join(presets, " or "))
+  }
+}
+
+fn make_app(dir: String, extension: String, preset: String) -> Int {
   let root = case string.starts_with(dir, "/") {
     True -> dir
     False -> ffi.cwd() <> "/" <> dir
@@ -231,11 +476,31 @@ fn cmd_new(dir: String, extension: String) -> Int {
         path -> path
       }
     }
-  case scaffold.new_project(root, framework, extension) {
+  case scaffold.new_project(root, framework, extension, preset) {
     Error(e) -> wrong(e)
     Ok(files) -> {
-      list.each(files, fn(f) { made(root <> "/" <> f) })
-      io.println("\nNext: lyngl dev " <> dir)
+      io.println("Made " <> root)
+      list.each(files, fn(f) { io.println("  " <> f) })
+      let address = "http://127.0.0.1:8080"
+      io.println(
+        "\nNext:\n  cd "
+        <> shell_word(dir)
+        <> case preset {
+          "minimal" -> ""
+          _ -> "\n  " <> me() <> " migrate"
+        }
+        <> "\n  "
+        <> me()
+        <> " dev\n\nThe app: "
+        <> address
+        <> case scaffold.has_sign_in(preset) {
+          True -> " (sign up at " <> address <> "/register)"
+          False -> ""
+        }
+        <> "\nStudio:  "
+        <> address
+        <> "/_lyn/studio",
+      )
       0
     }
   }
@@ -243,9 +508,6 @@ fn cmd_new(dir: String, extension: String) -> Int {
 
 /// The project in a folder, when the folder is there and lyn.json is right.
 fn with_project(dir: String, run: fn(ProjectConfig) -> Int) -> Int {
-  use <- bool.lazy_guard(!ffi.is_dir(dir), fn() {
-    wrong("There is no folder " <> dir)
-  })
   let cfg = project.load_config(dir)
   case config.check(cfg) {
     Ok(_) -> run(cfg)
@@ -311,13 +573,10 @@ fn cmd_list(dir: String) -> Int {
 }
 
 fn cmd_serve(args: Args, dir: String, is_dev: Bool) -> Int {
-  use <- bool.lazy_guard(!ffi.is_dir(dir), fn() {
-    wrong("There is no folder " <> dir)
-  })
   let host = flag(args, "--host", "127.0.0.1")
   let app_id = app.create(dir)
   let cfg = app.config(app_id)
-  let given = flag(args, "--port", flag(args, "-p", ""))
+  let given = flag(args, "--port", "")
   let port = case given, int.parse(given) {
     "", _ -> Ok(cfg.port)
     _, Ok(n) if n >= 0 && n <= 65_535 -> Ok(n)
@@ -364,7 +623,17 @@ fn serve(
     False -> Nil
   }
   case app.serve(app_id, host, port) {
-    Error(e) -> wrong("The server didn't start: " <> e)
+    Error(e) ->
+      wrong(
+        "The server didn't start: "
+        <> e
+        <> case string.contains(e, "address already in use") {
+          True ->
+            ". Something runs there already: stop it, or take another port with --port "
+            <> int.to_string(port % 65_535 + 1)
+          False -> ""
+        },
+      )
     Ok(handle) -> {
       let address =
         "http://" <> handle.host <> ":" <> int.to_string(handle.port)
@@ -443,9 +712,6 @@ fn cmd_migrate_status(dir: String) -> Int {
 
 /// Starts the app without a server, for a command. A broken app stops the command.
 fn with_app(dir: String, run: fn(String) -> Int) -> Int {
-  use <- bool.lazy_guard(!ffi.is_dir(dir), fn() {
-    wrong("There is no folder " <> dir)
-  })
   let app_id = app.create(dir)
   case app.boot(app_id) {
     Error(e) -> wrong("The app didn't start: " <> e)
@@ -468,6 +734,33 @@ fn cmd_queue_status(dir: String) -> Int {
   use _ <- with_db(dir)
   io.println(json.encode(batteries.queue_status()))
   0
+}
+
+fn cmd_queue_failed(dir: String) -> Int {
+  use _ <- with_db(dir)
+  case batteries.queue_failed_jobs(50) {
+    Error(e) -> wrong(e)
+    Ok([]) -> {
+      io.println("No failed jobs")
+      0
+    }
+    Ok(jobs) -> {
+      list.each(jobs, fn(job) {
+        io.println(
+          json.get_str(job, "id", "")
+          <> "  "
+          <> json.get_str(job, "queue", "")
+          <> "  "
+          <> json.get_str(job, "name", "")
+          <> " (attempts: "
+          <> json.get_str(job, "attempts", "")
+          <> "): "
+          <> json.get_str(job, "error_message", ""),
+        )
+      })
+      0
+    }
+  }
 }
 
 fn cmd_queue_work(args: Args, dir: String) -> Int {
@@ -493,6 +786,10 @@ fn cmd_queue_work(args: Args, dir: String) -> Int {
 
 fn cmd_schedule_list(dir: String) -> Int {
   use _ <- with_app(dir)
+  case batteries.schedule_list() {
+    [] -> io.println("No scheduled tasks")
+    _ -> Nil
+  }
   list.each(batteries.schedule_list(), fn(t) {
     io.println(
       string.pad_end(t.expression, 20, " ") <> t.name <> "  " <> t.description,
@@ -509,7 +806,7 @@ fn cmd_schedule_run(args: Args, dir: String) -> Int {
   use app_id <- with_app(dir)
   activity.keep_in(app.config(app_id))
   let #(runs, none) = case has(args, "--all") {
-    True -> #(batteries.schedule_runs_all(), "There are no scheduled tasks")
+    True -> #(batteries.schedule_runs_all(), "No scheduled tasks")
     False -> #(batteries.schedule_runs_due(), "No task is due this minute")
   }
   let #(well, failed) = list.partition(runs, fn(r) { { r.1 }.ran })
@@ -580,43 +877,97 @@ fn cmd_make_component(name: String, dir: String) -> Int {
   )
 }
 
-fn cmd_make_crud(name: String, args: Args, dir: String) -> Int {
+fn cmd_make_crud(
+  name: String,
+  words: List(String),
+  args: Args,
+  dir: String,
+) -> Int {
+  use dir <- app_folder(dir)
   use cfg <- with_project(dir)
   // (the app itself may connect its database; one that doesn't build yet has none)
   let app_id = app.create(dir)
   let _ = app.boot(app_id)
+  let given = flag(args, "--fields", "")
   let options =
     crud.Options(
-      fields: flag(args, "--fields", ""),
+      fields: string.join([given, ..words], ","),
       virtual: has(args, "--virtual"),
       auth: has(args, "--auth"),
+      public: has(args, "--public"),
       overwrite: has(args, "--force"),
     )
-  let done = case crud.generate(name, cfg, options), options.fields {
-    Error("There is no table" <> _), "" ->
+  let done = case crud.generate(name, cfg, options), given, words {
+    Error("There is no table" <> _), "", [] ->
       crud.generate(name, cfg, crud.Options(..options, fields: "name:string"))
-    done, _ -> done
+    done, _, _ -> done
   }
   case done {
     Error(e) -> wrong(e)
     Ok(page) -> {
       made(page.path)
+      let address = "http://127.0.0.1:" <> int.to_string(cfg.port)
+      let step = fn(command) { "  " <> me() <> " " <> command <> "\n" }
       case page.migration {
         Some(file) -> {
           made(file)
-          io.println("\nNext: lyngl migrate, then open " <> page.route)
+          io.println(
+            "\nNext:\n"
+            <> step("migrate")
+            <> step("dev")
+            <> "Then open "
+            <> address
+            <> page.route,
+          )
         }
-        None -> io.println("\nNext: open " <> page.route)
+        None ->
+          io.println(
+            "\nNext:\n" <> step("dev") <> "Then open " <> address <> page.route,
+          )
       }
-      io.println(
-        "It asks for the permission "
-        <> exact.drop_start(page.route, 1)
-        <> ".manage: permissions.define_role(\"editor\", [\""
-        <> exact.drop_start(page.route, 1)
-        <> ".manage\"])",
-      )
+      io.println(who_may_open(page, address, cfg))
       0
     }
+  }
+}
+
+/// Who may open a page of make:crud, and the way in.
+fn who_may_open(
+  page: crud.Written,
+  address: String,
+  cfg: ProjectConfig,
+) -> String {
+  use <- bool.guard(
+    page.permission == "",
+    "Everybody may open the page and change its rows, also signed out (--public).",
+  )
+  let pages = config.resolve(cfg.root_dir, cfg.pages_dir)
+  let has_page = fn(name) { result.is_ok(source_file.existing(pages, name)) }
+  "Only accounts with the permission "
+  <> page.permission
+  <> " may open the page and call its functions.\n"
+  <> case has_page("register"), has_page("login") {
+    False, False ->
+      "This app has no page /login yet: make one (`"
+      <> me()
+      <> " new` without --minimal starts with one), or make the page again with --public --force, open to everybody."
+    registers, _ ->
+      "The way in: "
+      <> case registers {
+        True -> "sign up at " <> address <> "/register"
+        False -> "sign in at " <> address <> "/login"
+      }
+      <> ", then give your account the role admin in Studio ("
+      <> address
+      <> "/_lyn/studio, Database, SQL Runner, with \"Allow write queries\" ticked):\n  UPDATE users SET role = 'admin' WHERE email = 'you@example.com'"
+      // (accounts are for admins: no line that opens them to everybody who signs up)
+      <> case string.lowercase(page.table) {
+        "users" -> ""
+        _ ->
+          "\nOr let everybody who signs up in: in src/boot.gleam, the role member gets the permission:\n  permissions.define_role(\"member\", [\""
+          <> page.permission
+          <> "\"])"
+      }
   }
 }
 
@@ -626,7 +977,10 @@ fn cmd_make_migration(name: String, dir: String) -> Int {
   create(
     config.resolve(cfg.root_dir, cfg.migrations_dir)
       <> "/"
-      <> crud.migration_name(slug),
+      <> crud.migration_name(
+      config.resolve(cfg.root_dir, cfg.migrations_dir),
+      slug,
+    ),
     "CREATE TABLE "
       <> slug
       <> " (id INTEGER PRIMARY KEY AUTOINCREMENT);\n-- down\nDROP TABLE "
@@ -653,11 +1007,30 @@ fn cmd_ui_list() -> Int {
   0
 }
 
-fn cmd_ui_add(name: String, args: Args, dir: String) -> Int {
+fn cmd_ui_add(names: List(String), args: Args, dir: String) -> Int {
+  use dir <- app_folder(dir)
   use cfg <- with_project(dir)
-  case ui_kit.add(name, cfg, has(args, "--force")) {
-    Ok(path) -> made(path)
-    Error(e) -> wrong(e)
+  let force = has(args, "--force")
+  let names = case has(args, "--all") {
+    False -> names
+    True ->
+      list.map(ui_kit.catalog(), fn(c) { c.name })
+      |> list.filter(fn(name) { force || !ui_kit.is_installed(cfg, name) })
+  }
+  case names, has(args, "--all") {
+    [], True -> {
+      io.println("Every component is there already (--force writes them again)")
+      0
+    }
+    [], False ->
+      wrong("Say which component, or --all: " <> me() <> " ui:list shows them")
+    _, _ ->
+      list.fold(names, 0, fn(code, name) {
+        case ui_kit.add(name, cfg, force) {
+          Ok(path) -> int.max(code, made(path))
+          Error(e) -> wrong(e)
+        }
+      })
   }
 }
 

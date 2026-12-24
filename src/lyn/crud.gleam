@@ -2,9 +2,9 @@
 //// make:crud` and Studio's CRUD generator.
 ////
 //// The page is one `.lyngl` file in lyn.json's `pages`. A table that is there is used as it
-//// is, by its own name and columns; for a new one a migration is written too. The page's
-//// server functions carry `@Permission("<table>.manage")`, because a browser can call them
-//// without the page.
+//// is, by its own name and columns; for a new one a migration is written too. The page and
+//// its server functions carry `@Permission("<table>.manage")`, because a browser can call
+//// the functions without the page. With `public` everybody may.
 
 import gleam/bool
 import gleam/int
@@ -30,12 +30,20 @@ pub type Options {
     virtual: Bool,
     /// `@Auth` as well.
     auth: Bool,
+    /// No guard at all: everybody may open the page and change the rows.
+    public: Bool,
     overwrite: Bool,
   )
 }
 
 pub const usual =
-  Options(fields: "", virtual: False, auth: False, overwrite: False)
+  Options(
+    fields: "",
+    virtual: False,
+    auth: False,
+    public: False,
+    overwrite: False,
+  )
 
 pub type Written {
   Written(
@@ -44,6 +52,8 @@ pub type Written {
     component: String,
     table: String,
     route: String,
+    /// What the page asks for, or "" when it is for everybody.
+    permission: String,
     mode: String,
     migration: Option(String),
   )
@@ -75,6 +85,10 @@ pub fn generate(
   use <- bool.guard(
     cfg.pages_dir == "",
     Error("lyn.json has \"pages\": false, so there is no folder for pages"),
+  )
+  use <- bool.guard(
+    options.public && options.auth,
+    Error("--public lets everybody in and --auth doesn't: take one of them"),
   )
   use given <- result.try(parse_fields(options.fields))
   use _ <- result.try(
@@ -135,6 +149,10 @@ pub fn generate(
     ffi.file_exists(file) && !options.overwrite,
     Error(is_there(shown)),
   )
+  use _ <- result.try(case exists || !db.is_configured() {
+    True -> Ok(Nil)
+    False -> no_second_migration(cfg, table)
+  })
   let source = page(table, slug, fields, key, kept, options)
   use _ <- result.try(
     project.check_new(cfg, file, source)
@@ -186,7 +204,11 @@ pub fn generate(
     path: shown,
     component: component_of(slug),
     table: table,
-    route: "/" <> slug,
+    route: route_of(slug),
+    permission: case options.public {
+      True -> ""
+      False -> slug <> ".manage"
+    },
     mode: case options.virtual {
       True -> "VirtualList"
       False -> "Paginated DataTable"
@@ -273,6 +295,11 @@ fn slug_of(table: String) -> String {
     True -> slug <> "_rows"
     False -> slug
   }
+}
+
+/// `log_entries` is shown at `/log-entries`.
+fn route_of(slug: String) -> String {
+  "/" <> exact.replace(slug, "_", "-")
 }
 
 fn component_of(slug: String) -> String {
@@ -456,7 +483,7 @@ fn write_migration(
   cfg: ProjectConfig,
 ) -> Result(String, String) {
   let folder = config.resolve(cfg.root_dir, cfg.migrations_dir)
-  let file = folder <> "/" <> migration_name("create_" <> table)
+  let file = folder <> "/" <> migration_name(folder, "create_" <> table)
   let columns =
     list.map(fields, fn(f) {
       "    "
@@ -491,9 +518,38 @@ fn write_migration(
   })
 }
 
-/// A new migration's file: `20261222_101500_create_posts.sql`.
-pub fn migration_name(what: String) -> String {
-  ffi.file_time() <> "_" <> what <> ".sql"
+/// The table isn't there, but a migration that makes it may be waiting: a second one would
+/// fail when they run.
+fn no_second_migration(
+  cfg: ProjectConfig,
+  table: String,
+) -> Result(Nil, String) {
+  let waiting =
+    ffi.list_dir(config.resolve(cfg.root_dir, cfg.migrations_dir))
+    |> result.unwrap([])
+    |> list.find(string.ends_with(_, "_create_" <> table <> ".sql"))
+  case waiting {
+    Error(_) -> Ok(Nil)
+    Ok(file) ->
+      Error(
+        cfg.migrations_dir
+        <> "/"
+        <> file
+        <> " makes the table "
+        <> table
+        <> " and hasn't run: `lyngl migrate` first, then make the page without fields",
+      )
+  }
+}
+
+/// A new migration's file in this folder: `2026_12_22_101500_create_posts.sql`. They run in
+/// the order of their names, so when the newest one there isn't older than now (UTC), this
+/// one is called a second after it.
+pub fn migration_name(folder: String, what: String) -> String {
+  ffi.migration_time(result.unwrap(ffi.list_dir(folder), []))
+  <> "_"
+  <> what
+  <> ".sql"
 }
 
 // --- The page ---
@@ -553,14 +609,15 @@ fn page(
   options: Options,
 ) -> String {
   let permission = slug <> ".manage"
-  let guards =
-    "/// @Permission(\""
-    <> permission
-    <> "\")\n"
-    <> case options.auth {
-      True -> "/// @Auth\n"
-      False -> ""
-    }
+  let guards = case options.public, options.auth {
+    True, _ -> ""
+    _, True -> "/// @Permission(\"" <> permission <> "\")\n/// @Auth\n"
+    _, False -> "/// @Permission(\"" <> permission <> "\")\n"
+  }
+  let address = case route_of(slug) == "/" <> slug {
+    True -> ""
+    False -> "/// @Route(\"" <> route_of(slug) <> "\")\n"
+  }
   let title = crud_rows.label(table)
   let columns =
     list.map(fields, fn(f) { text(f.name) })
@@ -612,10 +669,19 @@ fn page(
     " ",
   ) <> ", made by `lyngl make:crud` or Lyn Studio. It is yours to change.
 //
-// The server functions carry the permission themselves: a browser can call them without
+" <> case options.public {
+    True ->
+      "// Everybody may open this page and change the rows, also signed out (--public). A guard
+// belongs above the page and above each server function: a browser can call them without it.
+"
+    False ->
+      "// The server functions carry the permission themselves: a browser can call them without
 // the page. Give it to a role in your bootstrap:
-//   permissions.define_role(\"editor\", [\"" <> permission <> "\"])
-
+//   permissions.define_role(\"editor\", [\""
+      <> permission
+      <> "\"])
+"
+  } <> "
 /// The columns that this page shows and may write.
 " <> left_out(kept) <> "fn " <> slug <> "_columns() {
   return [" <> columns <> "]
@@ -637,7 +703,7 @@ fn page(
   return call(\"crud_delete\", " <> text(table) <> ", key)
 }
 
-" <> guards <> "pub fn " <> component_of(slug) <> "() {
+" <> address <> guards <> "pub fn " <> component_of(slug) <> "() {
   Page.title(" <> text(title) <> ")
   let query = state({ page: " <> first <> ", search: \"\", sort: \"\", down: false })
   let found = state(call(\"crud_list\", " <> text(table) <> ", " <> slug <> "_columns(), { page: " <> first <> " }))

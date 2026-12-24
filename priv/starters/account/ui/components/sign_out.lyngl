@@ -1,0 +1,10 @@
+module app/components
+
+/// @Server
+pub fn sign_out() {
+  return call("sign_out")
+}
+
+pub fn SignOut() {
+  return <button type="button" onClick={() => { sign_out(); navigate("/", { reload: true }); }}>Sign out</button>
+}

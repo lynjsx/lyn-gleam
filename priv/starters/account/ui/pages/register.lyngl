@@ -1,0 +1,43 @@
+module app/pages
+
+/// @Server
+/// @RateLimit(10, 300)
+pub fn sign_up(name: String, email: String, password: String) {
+  return call("sign_up", name, email, password)
+}
+
+pub fn Register() {
+  Page.title("Sign up")
+  let name = state("")
+  let email = state("")
+  let password = state("")
+  let error = state("")
+
+  fn send(e) {
+    e.preventDefault();
+    try {
+      const answer = sign_up(name, email, password);
+      if (answer.ok) {
+        navigate("/dashboard", { reload: true });
+      } else {
+        error = answer.message;
+      }
+    } catch (err) {
+      error = err.message;
+    }
+  }
+
+  return (
+    <section>
+      <h1>Sign up</h1>
+      <form class="form" onSubmit={send}>
+        <label>Name <input autocomplete="name" value={name} onInput={fn(e) { name = e.target.value }} required /></label>
+        <label>Email <input type="email" autocomplete="username" value={email} onInput={fn(e) { email = e.target.value }} required /></label>
+        <label>Password, at least 8 characters <input type="password" autocomplete="new-password" minlength="8" value={password} onInput={fn(e) { password = e.target.value }} required /></label>
+        <button type="submit">Sign up</button>
+      </form>
+      <p class="error" role="alert">{error}</p>
+      <p>Have an account? <a href="/login">Sign in</a></p>
+    </section>
+  )
+}

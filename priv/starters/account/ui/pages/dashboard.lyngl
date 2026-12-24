@@ -1,0 +1,17 @@
+module app/pages
+
+import app/components.{SignOut}
+
+/// Signed-in people only: others are sent to /login
+/// @Auth
+pub fn Dashboard() {
+  Page.title("Dashboard")
+  let user = call("me")
+  return (
+    <section>
+      <h1>Hello {user.name}</h1>
+      <p>You are signed in as {user.email}.</p>
+{{links}}      <SignOut />
+    </section>
+  )
+}

@@ -59,6 +59,8 @@ pub type RouteTable {
     root_layout: String,
     not_found: String,
     navigation_mode: String,
+    /// The title of a page that sets none.
+    app_name: String,
   )
 }
 
@@ -69,6 +71,7 @@ pub fn new_table() -> RouteTable {
     root_layout: "",
     not_found: "",
     navigation_mode: "spa",
+    app_name: "",
   )
 }
 
@@ -611,9 +614,10 @@ pub fn render_page(
         case wrap_layouts(req, list.reverse(layouts), body0, []) {
           Error(resp) -> resp
           Ok(#(final_body, chain)) -> {
-            let final_title = case page_title != "" {
-              True -> page_title
-              False -> runtime.page_get_title()
+            let final_title = case page_title, runtime.page_get_title() {
+              "", "" -> tbl.app_name
+              "", of_layout -> of_layout
+              title, _ -> title
             }
             let doc =
               runtime.document(

@@ -194,7 +194,8 @@ whole(#{<<"sentAt">> := At, <<"to">> := To, <<"subject">> := S, <<"transport">> 
 whole(_) -> false.
 
 clear_mails(Dir) ->
-    [file:delete(F) || F <- files(filename:join(unicode:characters_to_list(Dir), "mail"), ".json") ++ files(filename:join(unicode:characters_to_list(Dir), "mail"), ".tmp")],
+    Folder = filename:join(unicode:characters_to_list(Dir), "mail"),
+    [file:delete(F) || F <- ours(Folder, ".json") ++ ours(Folder, ".tmp")],
     nil.
 
 %% Deletes the mails that are too old or too many; the files that stay, newest first
@@ -202,9 +203,17 @@ prune(Dir) ->
     Folder = filename:join(Dir, "mail"),
     Now = erlang:system_time(second),
     %% (of a process that died while it wrote)
-    [file:delete(F) || F <- files(Folder, ".tmp"), filelib:last_modified(F) =/= 0, age(F, Now) > 60],
+    [file:delete(F) || F <- ours(Folder, ".tmp"), filelib:last_modified(F) =/= 0, age(F, Now) > 60],
     Oldest = digits((Now - ?KEEP_SECONDS) * 1000000),
-    prune(lists:reverse(files(Folder, ".json")), Oldest, 0, 0).
+    prune(lists:reverse(ours(Folder, ".json")), Oldest, 0, 0).
+
+%% The files that Lyn itself wrote, by their names: another file in this folder is somebody else's and stays
+ours(Folder, Extension) ->
+    Name = case Extension of
+        ".json" -> <<"^\\d{16}-[0-9a-f]{8}\\.json\\z">>;
+        ".tmp" -> <<"^[0-9a-f]{12}\\.tmp\\z">>
+    end,
+    [F || F <- files(Folder, Extension), re:run(filename:basename(F), Name, [{capture, none}]) =:= match].
 
 prune([], _, _, _) -> [];
 prune([F | Rest], Oldest, Count, Bytes0) ->

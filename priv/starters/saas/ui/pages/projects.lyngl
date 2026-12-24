@@ -1,0 +1,78 @@
+module app/pages
+
+// Everybody sees and changes their own projects only (src/projects.gleam). A browser can call
+// these functions without the page, so each has the guard itself.
+
+/// @Server
+/// @Auth
+/// @RateLimit(60, 60)
+pub fn add_project(name: String, plan: String) {
+  return call("add_project", name, plan)
+}
+
+/// @Server
+/// @Auth
+/// @RateLimit(60, 60)
+pub fn remove_project(id: Int) {
+  return call("remove_project", id)
+}
+
+/// @Auth
+pub fn Projects() {
+  Page.title("Projects")
+  let rows = state(call("my_projects").rows)
+  let name = state("")
+  let plan = state("free")
+  let error = state("")
+
+  fn add(e) {
+    e.preventDefault();
+    try {
+      const answer = add_project(name, plan);
+      rows = answer.rows;
+      error = answer.error;
+      if (answer.error === "") {
+        name = "";
+      }
+    } catch (err) {
+      error = err.message;
+    }
+  }
+
+  fn remove(id) {
+    try {
+      const answer = remove_project(id);
+      rows = answer.rows;
+      error = answer.error;
+    } catch (err) {
+      error = err.message;
+    }
+  }
+
+  return (
+    <section>
+      <h1>Projects</h1>
+      <form class="form" onSubmit={add}>
+        <label>Name <input value={name} onInput={fn(e) { name = e.target.value }} required /></label>
+        <label>Plan <select value={plan} onChange={fn(e) { plan = e.target.value }}>
+          <option value="free">Free</option>
+          <option value="pro">Pro</option>
+        </select></label>
+        <button type="submit">Add</button>
+      </form>
+      <p class="error" role="alert">{error}</p>
+      <table>
+        <tbody>
+          {rows.map(r => (
+            <tr key={r.id}>
+              <td>{r.name}</td>
+              <td>{r.plan}</td>
+              <td><button type="button" onClick={() => remove(r.id)}>Remove</button></td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p><a href="/dashboard">Dashboard</a></p>
+    </section>
+  )
+}

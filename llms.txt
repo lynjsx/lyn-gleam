@@ -7,11 +7,12 @@
 
 ```bash
 export PATH="/path/to/lyn-gleam/bin:$PATH"     # not on Hex: clone the repository
-lyngl new my-app && lyngl dev my-app           # http://127.0.0.1:8080, Studio at /_lyn/studio
-lyngl check my-app                             # errors in .lyngl files; `gleam build` checks src/
-lyngl list my-app                              # pages, endpoints, server functions
+lyngl new my-app && cd my-app                  # sign-up, sign-in, /dashboard; --minimal, --api, --saas
+lyngl migrate && lyngl dev                     # http://127.0.0.1:8080, Studio at /_lyn/studio
+lyngl check                                    # errors in .lyngl files; `gleam build` checks src/
+lyngl list                                     # pages, endpoints, server functions
 lyngl migrate | queue:work | schedule:work     # see docs/cli.md
-APP_ENV=production APP_KEY=… lyngl serve my-app
+APP_ENV=production APP_KEY=… lyngl serve
 ```
 
 `lyn.json`: `{"name": "My App", "sources": ["ui"], "pages": "ui/pages", "components": "ui/components", "navigation": "spa", "bootstrap": "src/boot.gleam", "database": "database/app.sqlite", "migrations": "database/migrations", "port": 8080}`; every key may be left out. `src/boot.gleam` has `pub fn boot(app_id: String, project_dir: String) -> Nil`, which runs once before the first request.

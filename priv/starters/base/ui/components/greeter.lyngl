@@ -1,0 +1,30 @@
+module app/components
+
+/// @Server
+pub fn greeting(name: String) -> String {
+  case name {
+    "" -> "Who are you?"
+    _ -> "Hello, " <> name <> "!"
+  }
+}
+
+pub fn Greeter() {
+  let name = state("")
+  let answer = state("")
+
+  if answer != "" {
+    return (
+      <p>
+        <strong>{answer}</strong>
+        {" "}<button type="button" onClick={fn() { answer = "" }}>Again</button>
+      </p>
+    )
+  }
+
+  return (
+    <p>
+      <input value={name} aria-label="Your name" placeholder="Your name" onInput={fn(e) { name = e.target.value }} />
+      {" "}<button type="button" onClick={fn() { answer = greeting(name) }}>Greet</button>
+    </p>
+  )
+}

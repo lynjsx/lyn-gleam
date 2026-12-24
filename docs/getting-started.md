@@ -3,32 +3,45 @@
 A component is a function in a `.lyngl` file that returns markup. The server renders it to HTML; the parts that react to state are compiled
 to a small piece of JavaScript. Everything else of your app is ordinary Gleam in `src/`.
 
-## Requirements
+## What the computer needs
 
-- **Gleam 1.x** and **Erlang/OTP 27 or newer**.
-- **A C compiler and SQLite 3 with its header** (`libsqlite3-dev` on Debian and Ubuntu; macOS has them with the Xcode command line tools),
-  if you use the database. Its driver is compiled the first time.
-- **Node.js** for Lyn's browser tests only. Apps don't need it.
+**Gleam 1.x**, **Erlang/OTP 27 or newer**, a C compiler and SQLite with its header (for the database's driver, which is compiled the first
+time):
 
-## Install
+```bash
+# Ubuntu (its own Erlang is too old, and it has no Gleam)
+sudo add-apt-repository -y ppa:rabbitmq/rabbitmq-erlang
+sudo apt-get install -y git curl erlang gcc libc6-dev libsqlite3-dev
+curl -fsSL https://github.com/gleam-lang/gleam/releases/download/v1.19.2/gleam-v1.19.2-$(uname -m)-unknown-linux-musl.tar.gz |
+  sudo tar xz -C /usr/local/bin gleam
+# macOS (with Apple's command line tools: xcode-select --install)
+brew install gleam
+```
 
-The package isn't on Hex. Clone the repository and put its `bin` folder on your `PATH`:
+Node.js is for Lyn's own browser tests. Apps don't need it.
+
+## Install, and make an app
+
+The package isn't on Hex: you use it from a clone. `lyngl` compiles itself when it first runs.
 
 ```bash
 git clone https://github.com/lynjsx/lyn-gleam
 export PATH="$PWD/lyn-gleam/bin:$PATH"
-lyngl version
-# lyn-gleam 0.4.0
-```
-
-## Make an app
-
-```bash
 lyngl new hello
-lyngl dev hello
+cd hello
+lyngl migrate
+lyngl dev
 # Lyn-Gleam listening on http://127.0.0.1:8080 (dev)
 # Studio: http://127.0.0.1:8080/_lyn/studio  Admin: http://127.0.0.1:8080/_lyn/admin
 ```
+
+Open http://127.0.0.1:8080 and make your account at http://127.0.0.1:8080/register.
+
+The `export` counts for this terminal. To type `lyngl` in every one, link it into a folder of your `PATH`:
+`ln -s "$PWD/lyn-gleam/bin/lyngl" ~/.local/bin/lyngl`.
+
+`lyngl new` starts an app with sign-up, sign-in and a page for signed-in people. `--minimal` has one page only, `--api` is a JSON API, and
+`--saas` adds projects (everybody sees their own) and a settings page.
 
 ## The first page
 
@@ -76,20 +89,23 @@ Save it, and the open page shows it. What happens here:
 
 ## Add Gleam code
 
-`src/boot.gleam` runs once, before the first request: lyn.json names it as `"bootstrap"`. Let it register a function:
+`src/boot.gleam` runs once, before the first request: lyn.json names it as `"bootstrap"`. Write a module with a function that pages may
+call:
 
 ```gleam
-// src/boot.gleam
+// src/teas.gleam
 import gleam/list
 import lyn/json.{JArr, JStr}
 import lyn/ssr
 
-pub fn boot(_app_id: String, _project_dir: String) -> Nil {
+pub fn register() -> Nil {
   ssr.register_fn("teas", fn(_args) {
     JArr(list.map(["Assam", "Sencha"], JStr))
   })
 }
 ```
+
+In `src/boot.gleam`, add `import teas` at the top and `teas.register()` as the first line of `boot`.
 
 A page reads it with `call`:
 
@@ -112,11 +128,11 @@ hello/
   lyn.json              configuration
   gleam.toml            the app's Gleam package
   .env                  secrets and settings of this computer (don't commit it)
-  src/                  Gleam: boot.gleam, endpoints, jobs
+  src/                  Gleam: boot.gleam, accounts.gleam (sign-up and sign-in), endpoints, jobs
   ui/
     components/         components
     pages/              one file per page
-  public/               files served as they are: /app.css is public/app.css
+  public/               files served as they are: /style.css is public/style.css
   database/
     app.sqlite          the database, made on first use (don't commit it)
     migrations/         SQL files for lyngl migrate
@@ -169,8 +185,8 @@ pub fn is_live() -> Bool {
 ## Check the code
 
 ```bash
-lyngl check hello
-# OK: Checked 3 source files (3 components), 0 errors.
+lyngl check
+# OK: Checked 8 source files (8 components), 0 errors.
 ```
 
 `lyngl check` finds mistakes in markup, unknown names, guards that nobody defined, and code the browser can't run. Gleam's own compiler checks

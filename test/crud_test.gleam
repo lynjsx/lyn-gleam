@@ -261,15 +261,15 @@ pub fn the_page_works_in_a_browser_test() {
   sql("INSERT INTO \"order-items\" VALUES ('n/1 é', 'x', 9007199254740993)")
   made(b, [#("model", JStr("order-items")), #("auth", JBool(True))])
   |> json.get("route")
-  |> should.equal(JStr("/order_items"))
+  |> should.equal(JStr("/order-items"))
   reload(b)
   be(["order_items.manage"])
-  let page = testing.get(b.tc, "/order_items")
+  let page = testing.get(b.tc, "/order-items")
   bench.is(page, 200)
   let assert Ok(seen) =
     testing.browser_eval(
-      [#("/order_items", page)],
-      "/order_items",
+      [#("/order-items", page)],
+      "/order-items",
       [#("save_order_items", JStr("Order Id is taken: another row has it"))],
       "const all = s => [...document.querySelectorAll(s)];
       const press = async text => { all('button').find(x => x.textContent === text).click(); await settle(5); };
@@ -696,6 +696,7 @@ pub fn a_database_that_cannot_be_read_test() {
       fields: "title:string",
       virtual: False,
       auth: False,
+      public: False,
       overwrite: False,
     )
   crud.generate("Post", config.load(b.dir), options)
