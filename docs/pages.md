@@ -74,6 +74,9 @@ pub fn Old(to: String = "") {
 }
 ```
 
+A condition on `Page.path()` in the markup is decided in the browser, which follows links, so what it chooses from is in the source of every page:
+`{Page.path() == "/staff" ? phone : ""}` sends `phone` everywhere. Leave such a value out on the server (`rpc.register`, or a page of its own).
+
 `Page.redirect` without a number is a 302. The text of `Page.head` goes into the page as it is: never put a visitor's text in it.
 
 ## Layouts
