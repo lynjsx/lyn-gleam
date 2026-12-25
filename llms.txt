@@ -1,6 +1,6 @@
-# Lyn Gleam (.lyngl · v0.5.0)
+# Lyn Gleam (.lyngl · v0.5.1)
 
-> Version: v0.5.0 · Repository: https://github.com/lynjsx/lyn-gleam
+> Version: v0.5.1 · Repository: https://github.com/lynjsx/lyn-gleam
 > Full-stack web framework for Gleam on Erlang/OTP 27+. A `.lyngl` file holds components (functions that start with a capital and return markup) and `/// @Server` functions. The server renders HTML; event handlers, derived values and changing markup are translated to JavaScript. A handler calls a server function like a local one (`POST /_lyn/rpc`), without `await`. Database, jobs, mail and endpoints are Gleam modules in `src/`.
 
 ## Commands
@@ -64,7 +64,7 @@ pub fn boot(_app_id: String, _project_dir: String) -> Nil {
 
 - **Files**: `ui/pages/index.lyngl` is `/`, `ui/pages/blog/[slug].lyngl` is `/blog/{slug}`; or `/// @Route("/x/{id}")`. The page is the first component of the file. `layout.lyngl` wraps its folder, `not_found.lyngl` is the 404. Each file starts with `module a/b`; other components come with `import a/components.{Card, Badge}`. Component and server function names are unique in the app.
 - **Language**: JavaScript's expressions (`? :`, `&&`, `??`, `=>`, spread, `map`, `filter`) plus Gleam's `case`, `|>`, `<>`, `True`, `fn`. It is not checked by Gleam's compiler. No destructuring, no `{...props}` on elements, no `async`/`await`.
-- **State**: `state(x)`, `context("name", first)` (shared on the page), `prop(x)` (from the server, readable in the browser), `live("channel", first, "server_fn", [args])`. Assign new values: `items = [...items, x]`. Props don't follow the parent's state.
+- **State**: `state(x)`, `context("name", first)` (shared on the page), `prop(x)` (from the server, readable in the browser; like parameters it is sent only if this page can show it: in `may && open ? code : ""` not when `may` is false), `live("channel", first, "server_fn", [args])`. Assign new values: `items = [...items, x]`. Props don't follow the parent's state.
 - **Server functions**: `/// @Server` in `.lyngl`, or `rpc.register(rpc.RpcSpec(...))` in Gleam, whose `Error(#(422, "text"))` arrives as `err.status` and `err.message`. `call("name", …)` works only on the server.
 - **Guards**, as `///` lines above a page or server function: `@Auth`, `@Can("gate")`, `@Permission("orders.refund")`, `@Middleware("name")`, `@RateLimit(30, 60)`. A page's guard doesn't cover the functions it calls. Unknown or useless guards are compile errors.
 - **Endpoints**: `app.add_endpoint(app_id, "POST", "/api/x/{id}", "name", rpc.empty_attrs(), [#("id", "int")], fn(req, params) { http.response_json(value, 200) })`.

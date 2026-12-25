@@ -74,6 +74,10 @@ pub fn Old(to: String = "") {
 }
 ```
 
+A condition on `Page.path()` in the markup is decided in the browser, which follows links, so what it chooses from is in the source of every page:
+`{Page.path() == "/staff" ? phone : ""}` sends `phone` everywhere. To give it to that page only, ask for the address where the value is made:
+`let phone = Page.path() == "/staff" ? call("staff_phone") : ""` (inside `prop(…)` if the component has state), and show `{phone}`.
+
 `Page.redirect` without a number is a 302. The text of `Page.head` goes into the page as it is: never put a visitor's text in it.
 
 ## Layouts

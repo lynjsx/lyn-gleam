@@ -23,6 +23,7 @@ import lyn/lang.{
 import lyn/routing.{type RouteTable}
 import lyn/rpc.{type ParamSpec, type RouteAttrs, ParamSpec, RouteAttrs}
 import lyn/runtime.{ComponentEntry}
+import lyn/sent
 import lyn/ssr
 import lyn/trace
 
@@ -33,6 +34,8 @@ pub type CompiledComponent {
     params: List(ParamSpec),
     /// The file's own functions
     helpers: ssr.Env,
+    /// Those of them whose value isn't the same each time
+    loose: List(String),
     setup: List(Stmt),
     view: Node,
     mode: ssr.Mode,
@@ -2029,6 +2032,7 @@ fn component(
     name: name,
     params: specs(d),
     helpers: helpers_of(shared),
+    loose: sent.loose(list.map(shared, fn(s) { #(s.name, s.body) })),
     setup: setup,
     view: view,
     mode: mode,
@@ -2908,6 +2912,7 @@ pub fn register_compiled_file(
     }
   })
   list.fold(compiled.components, routes, fn(tbl, comp) {
+    sent.register(comp.name, shape(comp))
     runtime.component_register(ComponentEntry(
       name: comp.name,
       renderer: fn(props, ctx) { render_compiled_component(comp, props, ctx) },
@@ -3010,5 +3015,31 @@ pub fn render_compiled_component(
 ) -> #(runtime.RenderSignal, runtime.RenderCtx) {
   let #(env, ctx) = bound(comp, props, ctx0)
   ssr.render_component(comp.helpers, comp.setup, comp.view, comp.mode, env, ctx)
+  |> only_needed(comp)
   |> placed(comp)
+}
+
+fn shape(comp: CompiledComponent) -> sent.Shape {
+  sent.Shape(
+    params: list.map(comp.params, fn(p) { #(p.name, p.default) }),
+    helpers: comp.helpers,
+    loose: comp.loose,
+    setup: comp.setup,
+    view: comp.view,
+  )
+}
+
+/// The browser gets the values that this page can show, and no others.
+fn only_needed(
+  rendered: #(runtime.RenderSignal, runtime.RenderCtx),
+  comp: CompiledComponent,
+) -> #(runtime.RenderSignal, runtime.RenderCtx) {
+  case rendered {
+    #(runtime.RenderOk(_), ctx) if comp.is_interactive -> {
+      let names = sent.needed(shape(comp), comp.mode, ctx.props)
+      let props = list.filter(ctx.props, fn(p) { list.contains(names, p.0) })
+      #(rendered.0, runtime.RenderCtx(..ctx, props: props))
+    }
+    _ -> rendered
+  }
 }

@@ -6,7 +6,7 @@ mail, jobs and endpoints are plain Gleam.
 
 **[Lyn Gleam on lynjsx.com](https://lynjsx.com/gleam)** · [Guides](https://lynjsx.com/gleam/docs) · [Live demos](https://lynjsx.com/gleam/demo)
 
-Version 0.5.0 is an early release. Read [Limits](docs/limits.md) and [Security](docs/security.md#check-these-first) before you put an app
+Version 0.5.1 is an early release. Read [Limits](docs/limits.md) and [Security](docs/security.md#check-these-first) before you put an app
 online.
 
 Lyn Gleam belongs to the [LynJSX](https://lynjsx.com) family, with the same ideas for other languages.

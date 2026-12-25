@@ -263,7 +263,7 @@ fn compare(a: Val, b: Val, holds: fn(order.Order) -> Bool) -> Val {
   }
 }
 
-fn strict(a: Val, b: Val) -> Bool {
+pub fn strict(a: Val, b: Val) -> Bool {
   case a, b {
     VJson(x), VJson(y) -> x == y
     VFun(_), _ | _, VFun(_) -> False
@@ -1422,7 +1422,7 @@ fn render_all(kids: List(Node), env: Env) -> String {
   string.concat(list.map(kids, render(_, env)))
 }
 
-fn permitted(attrs: List(lang.Attr)) -> Bool {
+pub fn permitted(attrs: List(lang.Attr)) -> Bool {
   list.all(attrs, fn(a) {
     case a {
       Attr("permission", Plain(p), _) -> permissions.allowed(p)

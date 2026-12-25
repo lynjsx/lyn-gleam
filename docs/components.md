@@ -128,7 +128,7 @@ markup shows the state again, so give the field a handler that stores what it ho
 | Declaration | |
 | --- | --- |
 | `let n = state(0)` | A value of this component, in the browser |
-| `let name = prop(user.name)` | A value from the server that the browser code may read too |
+| `let name = prop(user.name)` | A value from the server that the browser code may read too. The page gets it when something on it can show it |
 | `let cart = context("cart", {})` | Shared by all components on the page: [Shared Context](context.md) |
 | `let rows = live("rows", first, "rows_list")` | Kept up to date: [Live Updates](live.md) |
 | `let double = n * 2` | Follows the state it is made of |
@@ -181,6 +181,36 @@ pub fn Secret() {
   return <p>The code is 1234</p>
 }
 ```
+
+A condition may have both in it. Then the server decides its own part:
+
+```gleam
+// ui/components/salary.lyngl
+module shop/components
+
+pub fn Salary(amount: Int, may_see: Bool = False) {
+  let open = state(False)
+  return (
+    <p>
+      <button onClick={fn() { open = !open }}>Salary</button>
+      {may_see && open ? <b>{fmtMoney(amount)}</b> : null}
+    </p>
+  )
+}
+```
+
+For somebody who may not see it, `amount` isn't in the page: not in its text, and not in its source either. It doesn't matter where the
+condition stands (`open && may_see`, `case`, an attribute, an `if` above the markup, a variable that holds it, a function). Whoever may see it
+gets the amount with the page, since the browser shows it without asking again.
+
+What is sent, also when a condition hides it:
+
+- What only state hides: `{open ? amount : ""}`. Everybody can look into the page's source.
+- What the condition itself reads before it comes to the server's part: write `may_see && note != ""`, not `note != "" && may_see`.
+- The rows of a list that the browser draws, whole, with all their fields. Leave out on the server what isn't for everybody. (A value from
+  outside the list is sent if at least one row may show it.)
+- An object, whole, when something reads a field of it.
+- With conditions in loops (`for`, `while`) and on rows that are held in state, everything that stands behind them.
 
 ## Events
 
