@@ -119,6 +119,31 @@ const forms = [
     "B",
   ),
   #("Fo", "", "{may ? a : b}{n}", "B"),
+  #(
+    "Fk8",
+    "",
+    "{((n < 5 ? rows : Nil) || rows.concat(rows.slice(9))).map(r => <b key={r.id}>{r.sees ? a : n}</b>)}",
+    "",
+  ),
+  #(
+    "Fk9",
+    "",
+    "{rows.concat(n < 5 ? rows.slice(9) : Nil, rows.slice(9)).map((r, i) => <b key={i}>{r == Nil ? b : n}</b>)}",
+    "B",
+  ),
+  #(
+    "Fk10",
+    "",
+    "{[..rows].map(r => <b key={r.id}>{r.sees && n < 5 ? a : n}</b>)}",
+    "",
+  ),
+  #(
+    "Fi5",
+    "",
+    "{(n < 5 ? may : False) ? a : \"\"}{((n < 5 && may) ?? False) ? a : \"\"}",
+    "",
+  ),
+  #("Fh5", "let show = !(n > 5 || !may)", "{show ? a : \"\"}", ""),
   #("Fp", "", "{n < 5 ? <Badge code={a} ok={may} /> : <i>later</i>}", ""),
   #("Fp2", "", "{n < 5 ? <i>first</i> : <Badge code={a} ok={may} />}", ""),
   #(

@@ -621,7 +621,7 @@ fn each_row(
   one: fn(Result(Val, Nil), Result(Val, Nil)) -> Set(String),
 ) -> Set(String) {
   let any = fn() { one(Error(Nil), Error(Nil)) }
-  case env.depth > 30 || inner.depth > 30, rows(of, env) {
+  case env.depth > 30 || inner.depth > 30, rows(of, env, False) {
     True, _ | _, Error(_) -> any()
     _, Ok(#(_, [])) -> set.new()
     _, Ok(#(in_order, xs)) -> {
@@ -644,27 +644,36 @@ fn each_row(
 }
 
 /// Every row that a list can have, whatever the state is, and whether they are these in this order.
-fn rows(e: Expr, env: Env) -> Result(#(Bool, List(Val)), Nil) {
+/// `added`: it is given to `concat`, where what isn't a list is a row.
+fn rows(e: Expr, env: Env, added: Bool) -> Result(#(Bool, List(Val)), Nil) {
   let some = fn(parts: List(#(Expr, Env))) {
-    list.try_map(parts, fn(p) { rows(p.0, p.1) })
+    list.try_map(parts, fn(p) { rows(p.0, p.1, added) })
     |> result.map(fn(all) { #(False, list.flat_map(all, fn(r) { r.1 })) })
   }
   case known(e, env) {
     Ok(ssr.VList(xs)) -> Ok(#(True, xs))
     Ok(ssr.VJson(JArr(xs))) -> Ok(#(True, list.map(xs, ssr.from_json)))
+    Ok(ssr.VNull) | Ok(ssr.VUndef) | Ok(ssr.VJson(JNull)) if !added ->
+      Ok(#(False, []))
     Ok(_) -> Error(Nil)
     Error(_) ->
       case e {
         Name(n, _) ->
           case dict.get(env.seen, n) {
             Ok(Seen(from: Ok(#(e, from)), ..)) ->
-              rows(e, from) |> result.map(fn(r) { #(False, r.1) })
+              rows(e, from, added) |> result.map(fn(r) { #(False, r.1) })
             _ -> Error(Nil)
           }
         Call(Member(of, m, _, _), args, _) ->
           case m {
             "filter" | "slice" | "sort" | "reverse" -> some([#(of, env)])
-            "concat" -> some(list.map([of, ..args], fn(a) { #(a, env) }))
+            "concat" -> {
+              use own <- result.try(rows(of, env, added))
+              use more <- result.map(
+                list.try_map(args, fn(a) { rows(a, env, True) }),
+              )
+              #(False, list.flat_map([own, ..more], fn(r) { r.1 }))
+            }
             _ -> Error(Nil)
           }
         Cond(c, a, b) -> {
